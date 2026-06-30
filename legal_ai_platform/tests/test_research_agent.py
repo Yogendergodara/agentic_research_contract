@@ -8,7 +8,11 @@ import asyncio
 import pytest
 from langchain_core.messages import AIMessage
 
-from legal_ai_platform.agents.research.research_agent import ResearchAgent
+from legal_ai_platform.agents.research.research_agent import (
+    ResearchAgent,
+    _ConfidenceMarkerStreamFilter,
+    _strip_confidence_markers,
+)
 from legal_ai_platform.models.agent import AgentRequest
 from legal_ai_platform.models.research import ResearchMode
 
@@ -176,3 +180,67 @@ async def test_timeout_returns_error_response():
 def test_missing_session_id_allowed_for_guest():
     req = AgentRequest(query="guest query")
     assert req.session_id is None
+
+
+def test_strip_confidence_markers_removes_inline_tags():
+    text = (
+        "## Direct Answer\n\n"
+        "**[ESTABLISHED]** Section 302 IPC defines murder [Indian Kanoon:1].\n"
+        "[LIKELY] The court will follow precedent. [NOT FOUND] No data.\n"
+        "[UNCERTAIN] Outcome unclear.\n"
+        "## Key Authorities\n\n"
+        "[Indian Kanoon:1] [VERIFIED] — Alpha v Beta\n"
+        "[Indian Kanoon:2] [SNIPPET] — Gamma v Delta\n"
+    )
+    cleaned = _strip_confidence_markers(text)
+    assert "[ESTABLISHED]" not in cleaned
+    assert "[LIKELY]" not in cleaned
+    assert "[NOT FOUND]" not in cleaned
+    assert "[UNCERTAIN]" not in cleaned
+    assert "[VERIFIED]" not in cleaned
+    assert "[SNIPPET]" not in cleaned
+    # Legitimate citations are preserved.
+    assert "[Indian Kanoon:1]" in cleaned
+    assert "Section 302 IPC defines murder" in cleaned
+
+
+def test_report_in_response_is_stripped():
+    state = {
+        "final_report": "**[ESTABLISHED]** Murder is defined in s.302.",
+        "messages": [],
+    }
+    agent = _make_agent(state)
+
+    async def _run():
+        return await agent.execute(
+            AgentRequest(query="s302?", session_id="session-abc")
+        )
+
+    response = asyncio.run(_run())
+    assert "[ESTABLISHED]" not in response.output
+    assert response.output.startswith("Murder is defined")
+
+
+@pytest.mark.parametrize(
+    "chunks",
+    [
+        ["**[ESTABLISHED]** ", "Section 302 defines murder."],
+        ["**[", "ESTABLISHED]", "** Section 302 defines murder."],
+        ["**", "[EST", "ABL", "ISHED]", "** Section 302 defines murder."],
+        ["[LIKELY] ", "Section 302 defines murder."],
+    ],
+)
+def test_stream_filter_strips_markers_across_chunk_boundaries(chunks):
+    flt = _ConfidenceMarkerStreamFilter()
+    out = "".join(flt.push(c) for c in chunks) + flt.flush()
+    assert "ESTABLISHED" not in out
+    assert "LIKELY" not in out
+    assert "[" not in out
+    assert "Section 302 defines murder." in out
+
+
+def test_stream_filter_preserves_citations_and_bold():
+    flt = _ConfidenceMarkerStreamFilter()
+    chunks = ["**Murder** is ", "defined ", "[Indian Kanoon:1]", " in s.302."]
+    out = "".join(flt.push(c) for c in chunks) + flt.flush()
+    assert out == "**Murder** is defined [Indian Kanoon:1] in s.302."

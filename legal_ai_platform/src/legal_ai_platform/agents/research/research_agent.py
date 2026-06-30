@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import re
 import time
 import uuid
@@ -31,16 +32,47 @@ from legal_ai_platform.observability.hooks import HookRegistry
 
 logger = logging.getLogger(__name__)
 
+# Hard wall-clock ceilings for SSE streaming per mode.
+# Deep research can legitimately take several minutes; normal research is capped lower.
+# Override via env vars if needed.
+_SSE_TIMEOUT_NORMAL: float = float(os.environ.get("NORMAL_SSE_TIMEOUT_SECONDS") or "120")
+_SSE_TIMEOUT_DEEP: float = float(os.environ.get("DEEP_SSE_TIMEOUT_SECONDS") or "660")
+
+# Sentinel used to signal that the producer task has finished
+_STREAM_DONE = object()
+
 
 # LangGraph nodes that produce LLM tokens we want to forward to the client in real-time.
-_STREAM_NODES: frozenset[str] = frozenset(
-    {"generate_normal_answer", "finalize_report", "final_report_generation"}
-)
-
 # Progress events emitted by the research graph (see status_stream.py).
 _PROGRESS_EVENTS: frozenset[str] = frozenset(
     {"group_start", "sub_step", "group_end", "done"}
 )
+
+
+def _extract_content_chunk(event: dict[str, Any]) -> str | None:
+    """Pull a live answer token from a LangGraph custom-stream payload."""
+    evt = event.get("event", "")
+
+    if evt == "on_custom_event":
+        data = event.get("data") or {}
+        if isinstance(data, dict) and data.get("content"):
+            return str(data["content"])
+        return None
+
+    if evt != "on_chain_stream":
+        return None
+
+    chunk = (event.get("data") or {}).get("chunk")
+    if chunk is None:
+        return None
+
+    payload: Any = chunk
+    if isinstance(chunk, tuple) and len(chunk) == 2 and chunk[0] == "custom":
+        payload = chunk[1]
+
+    if isinstance(payload, dict) and payload.get("content"):
+        return str(payload["content"])
+    return None
 
 
 def _extract_progress_payload(event: dict[str, Any]) -> dict[str, Any] | None:
@@ -110,20 +142,79 @@ def _build_run_config(request: AgentRequest, session_id: str) -> dict[str, Any]:
     auth_token = request.context.get("auth_token")
     if auth_token:
         configurable["auth_token"] = auth_token
+    # Pass context-awareness fields so the research graph can adapt response format
+    if request.response_strategy:
+        configurable["response_strategy"] = request.response_strategy
+    if request.response_max_length:
+        configurable["response_max_length"] = request.response_max_length
+    if request.response_required_sections:
+        configurable["required_sections"] = request.response_required_sections
+    if request.conversation_history:
+        configurable["conversation_history"] = request.conversation_history
+    original_query = request.context.get("original_query")
+    if original_query:
+        configurable["original_query"] = original_query
+    resolved_entity = request.context.get("resolved_entity")
+    if resolved_entity:
+        configurable["resolved_entity"] = resolved_entity
     # LangGraph default recursion_limit is 25, which is too low for the deep
     # research supervisor loop (up to 15 iterations × 3 nodes = 45+ steps).
     return {"configurable": configurable, "recursion_limit": 150}
 
 
-def _chunk_text(chunk_content: Any) -> str:
-    """Extract a plain-string token from an AIMessageChunk content field."""
-    if isinstance(chunk_content, str):
-        return chunk_content
-    if isinstance(chunk_content, list):
-        return "".join(
-            b.get("text", "") for b in chunk_content if isinstance(b, dict)
-        )
-    return ""
+from deep_research_from_scratch.report_sources import strip_status_tags
+
+
+def _strip_confidence_markers(text: str) -> str:
+    """Remove inline status/confidence tags from user-facing report text."""
+    return strip_status_tags(text)
+
+
+class _ConfidenceMarkerStreamFilter:
+    """Strip status/confidence markers from streamed tokens across chunk boundaries.
+
+    Markers may be split across LLM tokens (e.g. ``[VER`` + ``IFIED]``), so a
+    naive per-chunk regex misses them. This buffers any tail that could still be
+    the start of a marker (an unclosed ``[`` or trailing ``*`` that may precede
+    ``**[``) and only flushes text that is safe to emit.
+    """
+
+    def __init__(self) -> None:
+        self._pending = ""
+
+    def push(self, chunk: str) -> str:
+        if not chunk:
+            return ""
+        self._pending = _strip_confidence_markers(self._pending + chunk)
+        return self._flush_safe()
+
+    def flush(self) -> str:
+        remaining = _strip_confidence_markers(self._pending)
+        self._pending = ""
+        return remaining
+
+    def _flush_safe(self) -> str:
+        pending = self._pending
+        hold_start = len(pending)
+
+        # Hold back from an unclosed '[' — it may complete into a marker. Also
+        # back up over up to two '*' wrapping the bracket (e.g. '**[').
+        idx = pending.rfind("[")
+        if idx != -1 and "]" not in pending[idx:]:
+            k = idx
+            while k > 0 and pending[k - 1] == "*" and idx - k < 2:
+                k -= 1
+            hold_start = min(hold_start, k)
+
+        # Hold back up to two trailing '*' that could begin a '**[' wrapper.
+        j = len(pending)
+        while j > 0 and pending[j - 1] == "*":
+            j -= 1
+        if 0 < len(pending) - j <= 2:
+            hold_start = min(hold_start, j)
+
+        flush, self._pending = pending[:hold_start], pending[hold_start:]
+        return flush
 
 
 class ResearchAgent(BaseAgent):
@@ -205,6 +296,7 @@ class ResearchAgent(BaseAgent):
             research_directions = result.get("research_directions") or []
             latency_ms = (time.perf_counter() - started) * 1000
             metric_fields = self._metrics_from_response(research_response)
+            retrieval_rounds = int(result.get("retrieval_round_count") or 0)
 
             self.hooks.emit(
                 Latency(operation="research_agent.execute", latency_ms=latency_ms)
@@ -212,6 +304,7 @@ class ResearchAgent(BaseAgent):
             self.hooks.emit(
                 ResearchCompleted(
                     mode=mode.value,
+                    retrieval_rounds=retrieval_rounds,
                     citations_found=len(research_response.sources),
                     output_length=len(research_response.report),
                     latency_ms=latency_ms,
@@ -302,6 +395,7 @@ class ResearchAgent(BaseAgent):
         started = time.perf_counter()
         streaming_started = False
         progress_done_emitted = False
+        marker_filter = _ConfidenceMarkerStreamFilter()
 
         logger.info(
             "research sse stream start mode=%s session_id=%s query_len=%d",
@@ -310,31 +404,118 @@ class ResearchAgent(BaseAgent):
             len(request.query),
         )
 
+        stream_timeout = (
+            _SSE_TIMEOUT_DEEP if mode == ResearchMode.DEEP else _SSE_TIMEOUT_NORMAL
+        )
+
+        # Feed graph events into a queue via a background task so we can apply a
+        # total wall-clock deadline without corrupting the async generator state.
+        event_queue: asyncio.Queue[Any] = asyncio.Queue()
+
+        async def _producer() -> None:
+            try:
+                async for ev in graph.astream_events(
+                    {"messages": [HumanMessage(content=request.query)]},
+                    config=run_config,
+                    version="v2",
+                    stream_mode=["updates", "custom"],
+                ):
+                    await event_queue.put(ev)
+            except Exception as exc:  # noqa: BLE001
+                await event_queue.put(exc)
+            finally:
+                await event_queue.put(_STREAM_DONE)
+
+        producer_task = asyncio.create_task(_producer())
+        deadline = asyncio.get_event_loop().time() + stream_timeout
+
+        # Batch content chunks: yield only when buffer reaches 150 chars
+        # or 80 ms have elapsed. Prevents flooding the browser with one
+        # React re-render per LLM token (can be 6 000+ events per response).
+        _BATCH_CHARS = 150
+        _BATCH_SECS = 0.08
+        content_buffer: list[str] = []
+        last_content_yield: float = time.perf_counter()
+
+        # Keepalive idle threshold: 15 s for normal mode, 60 s for deep mode
+        # (deep mode post-write validation can block for several seconds).
+        _keepalive_idle = 60.0 if mode == ResearchMode.DEEP else 15.0
+
         try:
-            async for event in graph.astream_events(
-                {"messages": [HumanMessage(content=request.query)]},
-                config=run_config,
-                version="v2",
-                stream_mode=["updates", "custom"],
-            ):
+            while True:
+                remaining = deadline - asyncio.get_event_loop().time()
+                if remaining <= 0:
+                    producer_task.cancel()
+                    raise asyncio.TimeoutError()
+                try:
+                    item = await asyncio.wait_for(
+                        event_queue.get(),
+                        timeout=min(remaining, _keepalive_idle),
+                    )
+                except asyncio.TimeoutError:
+                    # Deep-mode writer/verifier can run several minutes without
+                    # LangGraph stream events. Do not cancel the producer on idle;
+                    # emit a keepalive so the UI and proxies stay connected.
+                    if remaining <= 0:
+                        producer_task.cancel()
+                        raise
+                    # Flush any buffered content before the keepalive event so
+                    # partial answer text reaches the browser.
+                    if content_buffer:
+                        yield {"content": "".join(content_buffer)}
+                        content_buffer.clear()
+                        last_content_yield = time.perf_counter()
+                    yield {
+                        "event": "sub_step",
+                        "group_id": "write",
+                        "sub_icon": "think",
+                        "sub_text": "Still writing memorandum…",
+                        "timestamp_ms": int(time.time() * 1000),
+                    }
+                    continue
+
+                if item is _STREAM_DONE:
+                    break
+                if isinstance(item, BaseException):
+                    raise item
+
+                event = item
                 progress = _extract_progress_payload(event)
                 if progress is not None:
+                    # Flush content buffer before a progress event so the browser
+                    # receives answer text in the right order.
+                    if content_buffer:
+                        yield {"content": "".join(content_buffer)}
+                        content_buffer.clear()
+                        last_content_yield = time.perf_counter()
                     if progress.get("event") == "done":
                         progress_done_emitted = True
                     yield progress
                     continue
 
-                evt = event.get("event", "")
-                metadata = event.get("metadata", {})
-                node = metadata.get("langgraph_node") or event.get("name", "")
+                content_chunk = _extract_content_chunk(event)
+                if content_chunk:
+                    streaming_started = True
+                    cleaned = marker_filter.push(content_chunk)
+                    if cleaned:
+                        content_buffer.append(cleaned)
+                        now = time.perf_counter()
+                        if (
+                            len("".join(content_buffer)) >= _BATCH_CHARS
+                            or now - last_content_yield >= _BATCH_SECS
+                        ):
+                            yield {"content": "".join(content_buffer)}
+                            content_buffer.clear()
+                            last_content_yield = now
 
-                if evt == "on_chat_model_stream" and node in _STREAM_NODES:
-                    chunk = (event.get("data") or {}).get("chunk")
-                    if chunk:
-                        text = _chunk_text(getattr(chunk, "content", ""))
-                        if text:
-                            streaming_started = True
-                            yield {"content": text}
+            # Flush any remaining buffered content before the tail flush.
+            if content_buffer:
+                yield {"content": "".join(content_buffer)}
+                content_buffer.clear()
+
+            tail = marker_filter.flush()
+            if tail:
+                yield {"content": tail}
 
             snapshot = await graph.aget_state(run_config)
             final_state: dict[str, Any] = (
@@ -352,12 +533,14 @@ class ResearchAgent(BaseAgent):
 
             latency_ms = (time.perf_counter() - started) * 1000
             metric_fields = self._metrics_from_response(research_response)
+            retrieval_rounds = int(final_state.get("retrieval_round_count") or 0)
             self.hooks.emit(
                 Latency(operation="research_agent.execute_sse_stream", latency_ms=latency_ms)
             )
             self.hooks.emit(
                 ResearchCompleted(
                     mode=mode.value,
+                    retrieval_rounds=retrieval_rounds,
                     citations_found=len(research_response.sources),
                     output_length=len(final_report or ""),
                     latency_ms=latency_ms,
@@ -376,16 +559,37 @@ class ResearchAgent(BaseAgent):
             }
 
         except asyncio.TimeoutError:
+            latency_ms = (time.perf_counter() - started) * 1000
+            logger.warning(
+                "research sse stream timed out mode=%s session_id=%s timeout_s=%.0f latency_ms=%.0f",
+                mode.value,
+                session_id,
+                stream_timeout,
+                latency_ms,
+            )
             self.hooks.emit(
                 Failure(
                     operation="research_agent.execute_sse_stream",
-                    error=f"timed out after {self._timeout_seconds}s",
+                    error=f"stream timed out after {stream_timeout:.0f}s",
                     recoverable=False,
                 )
             )
-            yield {
-                "content": f"Research timed out after {self._timeout_seconds}s",
-            }
+            yield {"event": "timeout", "timeout_seconds": stream_timeout}
+            if streaming_started:
+                yield {
+                    "content": (
+                        f"\n\n---\n*Research timed out after {stream_timeout:.0f} s — "
+                        "the response above may be incomplete.*"
+                    )
+                }
+            else:
+                yield {
+                    "content": (
+                        f"Research exceeded the {stream_timeout:.0f} s time limit before "
+                        "generating an answer. Please retry, or switch to Normal mode for faster results."
+                    )
+                }
+            yield {"event": "done", "timestamp_ms": int(time.time() * 1000)}
         except Exception as exc:  # noqa: BLE001
             logger.exception(
                 "research sse stream failed mode=%s session_id=%s",
@@ -400,6 +604,13 @@ class ResearchAgent(BaseAgent):
                 )
             )
             yield {"content": f"Error: {exc}"}
+        finally:
+            if not producer_task.done():
+                producer_task.cancel()
+                try:
+                    await producer_task
+                except (asyncio.CancelledError, Exception):
+                    pass
 
     def _build_research_response(self, state: dict[str, Any]) -> ResearchResponse:
         """Map LangGraph final state to ResearchResponse."""
@@ -431,7 +642,7 @@ class ResearchAgent(BaseAgent):
 
         final_report = state.get("final_report")
         awaiting_input = not bool(final_report)
-        report = final_report or self._last_ai_text(state)
+        report = _strip_confidence_markers(final_report or self._last_ai_text(state))
 
         sources = self._map_retrieved_sources(state.get("retrieved_sources") or [])
 
@@ -447,12 +658,16 @@ class ResearchAgent(BaseAgent):
         )
 
     @staticmethod
-    def _metrics_from_response(response: ResearchResponse) -> dict[str, float]:
+    def _metrics_from_response(response: ResearchResponse) -> dict[str, object]:
         """Extract observability metric fields from a research response."""
         metrics = response.metrics or {}
         if not metrics and response.verification:
             metrics = response.verification.get("metrics") or {}
         return {
+            "research_type": str(metrics.get("research_type", "") or ""),
+            "research_type_confidence": float(
+                metrics.get("research_type_confidence", 0.0) or 0.0
+            ),
             "citation_coverage_pct": float(metrics.get("citation_coverage_pct", 0.0)),
             "unsupported_claim_pct": float(metrics.get("unsupported_claim_pct", 0.0)),
             "hallucination_rate_pct": float(metrics.get("hallucination_rate_pct", 0.0)),

@@ -29,6 +29,7 @@ from legal_ai_platform.auth.principal import Principal
 from legal_ai_platform.container import PlatformContainer, get_container
 from legal_ai_platform.db.session import init_db
 from legal_ai_platform.gateway.auth_routes import router as auth_router
+from legal_ai_platform.gateway.v1_routes import router as v1_router
 from legal_ai_platform.gateway.sse import (
     sse_response_headers,
     stream_query,
@@ -69,6 +70,7 @@ app = FastAPI(
 )
 
 app.include_router(auth_router)
+app.include_router(v1_router)
 
 
 @app.get("/health")

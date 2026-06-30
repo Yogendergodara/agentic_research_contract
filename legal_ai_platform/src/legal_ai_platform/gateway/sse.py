@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 from collections.abc import AsyncGenerator
@@ -21,6 +22,16 @@ _SSE_HEADERS = {
     "X-Accel-Buffering": "no",
 }
 
+# Deep-mode research can run for several minutes and stays completely silent
+# during the report synthesis/verification phase (no events are yielded while
+# the LLM writes the report). Without traffic, an intermediary's idle/read
+# timeout (the Java proxy, nginx, the browser) drops the connection and the UI
+# shows "Unable to connect…" even though the backend finished successfully. We
+# emit an SSE comment line on a fixed cadence during silent periods to keep the
+# connection warm. Comment lines (": ...") are ignored by the EventSource spec
+# and by our client parser, so they are a safe no-op payload.
+_HEARTBEAT_INTERVAL_S = 15.0
+
 
 def wants_sse_stream(request: Request) -> bool:
     """Return True when the client requested an SSE response."""
@@ -36,6 +47,62 @@ def sse_line(payload: dict) -> str:
 def sse_done() -> str:
     """Terminal SSE event."""
     return "data: [DONE]\n\n"
+
+
+def sse_comment(text: str = "keepalive") -> str:
+    """Format an SSE comment line.
+
+    Comment lines keep the TCP connection alive without emitting a ``data:``
+    event, so clients and proxies treat them as a no-op heartbeat.
+    """
+    return f": {text}\n\n"
+
+
+async def _drain_with_heartbeat(
+    agen: AsyncGenerator[dict, None],
+    request: Request,
+) -> AsyncGenerator[str, None]:
+    """Yield SSE lines from ``agen``, injecting heartbeat comments while silent.
+
+    The agent's ``__anext__`` runs as a single persistent task across heartbeat
+    ticks; we never cancel it mid-flight (which would corrupt the generator),
+    we only wait on it with a timeout and emit a comment when it has not yet
+    produced the next event.
+    """
+    pending: asyncio.Future | None = None
+    try:
+        while True:
+            if pending is None:
+                pending = asyncio.ensure_future(agen.__anext__())
+            done, _ = await asyncio.wait({pending}, timeout=_HEARTBEAT_INTERVAL_S)
+            if not done:
+                if await request.is_disconnected():
+                    break
+                yield sse_comment()
+                continue
+            try:
+                event = pending.result()
+            except StopAsyncIteration:
+                pending = None
+                break
+            pending = None
+            if await request.is_disconnected():
+                break
+            if not event:
+                continue
+            if "content" in event and not str(event.get("content") or ""):
+                continue
+            yield sse_line(event)
+            await asyncio.sleep(0)
+    finally:
+        if pending is not None:
+            pending.cancel()
+            with contextlib.suppress(BaseException):
+                await pending
+        aclose = getattr(agen, "aclose", None)
+        if aclose is not None:
+            with contextlib.suppress(Exception):
+                await aclose()
 
 
 def agent_response_to_sse_events(response: AgentResponse) -> list[dict]:
@@ -60,19 +127,33 @@ async def stream_query(
 
         execute_sse = getattr(agent, "execute_sse_stream", None)
         if execute_sse is not None:
-            async for event in execute_sse(body):
-                if await request.is_disconnected():
-                    break
-                if not event:
-                    continue
-                if "content" in event and not str(event.get("content") or ""):
-                    continue
-                yield sse_line(event)
-                await asyncio.sleep(0)
+            async for line in _drain_with_heartbeat(execute_sse(body), request):
+                yield line
         else:
             yield sse_line({"status": "thinking", "label": "Analyzing your query…"})
             await asyncio.sleep(0)
-            response = await agent.execute(body)
+            # agent.execute() can be slow and emits nothing until it returns;
+            # heartbeat the connection while we wait for it.
+            exec_task = asyncio.ensure_future(agent.execute(body))
+            try:
+                while True:
+                    done, _ = await asyncio.wait(
+                        {exec_task}, timeout=_HEARTBEAT_INTERVAL_S
+                    )
+                    if exec_task in done:
+                        break
+                    if await request.is_disconnected():
+                        exec_task.cancel()
+                        with contextlib.suppress(BaseException):
+                            await exec_task
+                        return
+                    yield sse_comment()
+            finally:
+                if not exec_task.done():
+                    exec_task.cancel()
+                    with contextlib.suppress(BaseException):
+                        await exec_task
+            response = exec_task.result()
             response.task_type = task_type
             for event in agent_response_to_sse_events(response):
                 yield sse_line(event)

@@ -1,0 +1,218 @@
+"""Routing engine — maps intent to agent decision and parameters."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+from legal_ai_platform.intent_classification.enums import RoutingDecision, UserIntent
+from legal_ai_platform.intent_classification.intent_classifier import IntentResult
+from legal_ai_platform.intent_classification.llm_client import LlmClient
+
+ROUTING_TO_TASK_TYPE: dict[RoutingDecision, str | None] = {
+    RoutingDecision.RESEARCH_AGENT: "research",
+    RoutingDecision.CONTRACT_REVIEW_AGENT: "contract",
+    RoutingDecision.CASE_PREPARATION_AGENT: "litigation",
+    RoutingDecision.DRAFTING_AGENT: "drafting",
+    RoutingDecision.DOC_PARSING_AGENT: "summary",
+    RoutingDecision.CONFLICT_CHECK: None,
+    RoutingDecision.DIRECT_LLM: None,
+    RoutingDecision.CLARIFY_USER: None,
+    RoutingDecision.OUT_OF_SCOPE: None,
+}
+
+
+@dataclass
+class RoutingResult:
+    """Output of routing engine."""
+
+    decision: RoutingDecision
+    agent_name: str | None
+    web_retrieval_enabled: bool
+    guardrails_level: str
+    timeout_seconds: int
+    direct_response: str | None = None
+    reason: str = ""
+
+
+class RoutingEngine:
+    """Maps intent → routing decision + parameters."""
+
+    INTENT_TO_AGENT: dict[UserIntent, RoutingDecision] = {
+        UserIntent.LEGAL_RESEARCH: RoutingDecision.RESEARCH_AGENT,
+        UserIntent.CASE_LAW_SEARCH: RoutingDecision.RESEARCH_AGENT,
+        UserIntent.STATUTE_INTERPRETATION: RoutingDecision.RESEARCH_AGENT,
+        UserIntent.PRECEDENT_SEARCH: RoutingDecision.RESEARCH_AGENT,
+        UserIntent.CONTRACT_REVIEW: RoutingDecision.CONTRACT_REVIEW_AGENT,
+        UserIntent.CONTRACT_ANALYSIS: RoutingDecision.CONTRACT_REVIEW_AGENT,
+        UserIntent.CONTRACT_COMPARISON: RoutingDecision.CONTRACT_REVIEW_AGENT,
+        UserIntent.CLAUSE_EXTRACTION: RoutingDecision.CONTRACT_REVIEW_AGENT,
+        UserIntent.CASE_PREPARATION: RoutingDecision.CASE_PREPARATION_AGENT,
+        UserIntent.ARGUMENT_BUILDING: RoutingDecision.CASE_PREPARATION_AGENT,
+        UserIntent.EVIDENCE_ANALYSIS: RoutingDecision.CASE_PREPARATION_AGENT,
+        UserIntent.STRATEGY_DEVELOPMENT: RoutingDecision.CASE_PREPARATION_AGENT,
+        UserIntent.WITNESS_PREP: RoutingDecision.CASE_PREPARATION_AGENT,
+        UserIntent.PLEADING_DRAFT: RoutingDecision.DRAFTING_AGENT,
+        UserIntent.MEMO_DRAFT: RoutingDecision.DRAFTING_AGENT,
+        UserIntent.LETTER_DRAFT: RoutingDecision.DRAFTING_AGENT,
+        UserIntent.DOC_PARSING: RoutingDecision.DOC_PARSING_AGENT,
+        UserIntent.DOC_SUMMARIZATION: RoutingDecision.DOC_PARSING_AGENT,
+        UserIntent.DOC_TRANSLATION: RoutingDecision.DOC_PARSING_AGENT,
+        UserIntent.CONFLICT_CHECK: RoutingDecision.CONFLICT_CHECK,
+        UserIntent.GENERAL_LEGAL_INFO: RoutingDecision.DIRECT_LLM,
+        UserIntent.DEFINITION_LOOKUP: RoutingDecision.DIRECT_LLM,
+        UserIntent.LEGAL_CONCEPT: RoutingDecision.DIRECT_LLM,
+        UserIntent.FAQ: RoutingDecision.DIRECT_LLM,
+        UserIntent.UNCLEAR: RoutingDecision.CLARIFY_USER,
+        UserIntent.OUT_OF_SCOPE: RoutingDecision.OUT_OF_SCOPE,
+    }
+
+    def __init__(self, llm_client: LlmClient | None) -> None:
+        self.llm = llm_client
+
+    async def route(
+        self,
+        intent_result: IntentResult,
+        query: str,
+        tenant_context: dict[str, Any] | None = None,
+    ) -> RoutingResult:
+        """Main routing method."""
+        ctx = tenant_context or {}
+
+        decision = self.INTENT_TO_AGENT.get(
+            intent_result.primary_intent,
+            RoutingDecision.CLARIFY_USER,
+        )
+
+        decision, precondition_msg = self._check_preconditions(decision, intent_result, ctx)
+
+        web_retrieval = intent_result.requires_web_retrieval
+        guardrails = self._determine_guardrails(decision)
+        timeout = self._set_timeout(decision)
+
+        agent_name = ROUTING_TO_TASK_TYPE.get(decision)
+
+        direct_response = None
+        if decision == RoutingDecision.DIRECT_LLM:
+            direct_response = await self._generate_direct_response(query)
+
+        if precondition_msg:
+            reason = precondition_msg
+        elif decision == RoutingDecision.CLARIFY_USER:
+            reason = (
+                "I couldn't quite tell what you need. Could you rephrase or add a "
+                "bit more detail? For example, ask about a law or section, a court "
+                "case, or upload a document for review."
+            )
+        else:
+            reason = f"Intent: {intent_result.primary_intent.name}"
+
+        return RoutingResult(
+            decision=decision,
+            agent_name=agent_name,
+            web_retrieval_enabled=web_retrieval,
+            guardrails_level=guardrails,
+            timeout_seconds=timeout,
+            direct_response=direct_response,
+            reason=reason,
+        )
+
+    def _check_preconditions(
+        self,
+        decision: RoutingDecision,
+        intent_result: IntentResult,
+        tenant_context: dict[str, Any],
+    ) -> tuple[RoutingDecision, str]:
+        """Check if preconditions are met for routing decision."""
+        _ = intent_result
+
+        has_file = tenant_context.get("uploaded_file", False)
+        has_parties = tenant_context.get("parties_mentioned", False)
+
+        if decision == RoutingDecision.CONTRACT_REVIEW_AGENT and not has_file:
+            return (
+                RoutingDecision.CLARIFY_USER,
+                "Please upload the contract or agreement you want reviewed.",
+            )
+
+        if decision == RoutingDecision.CASE_PREPARATION_AGENT and not has_file:
+            return (
+                RoutingDecision.CLARIFY_USER,
+                "Please upload your case documents (FIR, chargesheet, etc.)",
+            )
+
+        if decision == RoutingDecision.DOC_PARSING_AGENT and not has_file:
+            return (
+                RoutingDecision.CLARIFY_USER,
+                "Please upload the document you want me to analyze.",
+            )
+
+        if decision == RoutingDecision.CONFLICT_CHECK and not has_parties:
+            return (
+                RoutingDecision.CLARIFY_USER,
+                "Please specify the parties involved in your matter.",
+            )
+
+        return (decision, "")
+
+    def _determine_guardrails(self, decision: RoutingDecision) -> str:
+        """Set guardrails strictness based on agent type."""
+        strict_agents = [
+            RoutingDecision.CASE_PREPARATION_AGENT,
+            RoutingDecision.DRAFTING_AGENT,
+            RoutingDecision.CONFLICT_CHECK,
+        ]
+
+        standard_agents = [
+            RoutingDecision.RESEARCH_AGENT,
+            RoutingDecision.CONTRACT_REVIEW_AGENT,
+        ]
+
+        if decision in strict_agents:
+            return "strict"
+        if decision in standard_agents:
+            return "standard"
+        return "minimal"
+
+    def _set_timeout(self, decision: RoutingDecision) -> int:
+        """Set timeout based on expected execution time."""
+        timeouts = {
+            RoutingDecision.DIRECT_LLM: 10,
+            RoutingDecision.RESEARCH_AGENT: 45,
+            RoutingDecision.CONTRACT_REVIEW_AGENT: 60,
+            RoutingDecision.CASE_PREPARATION_AGENT: 90,
+            RoutingDecision.DRAFTING_AGENT: 45,
+            RoutingDecision.DOC_PARSING_AGENT: 30,
+            RoutingDecision.CONFLICT_CHECK: 15,
+            RoutingDecision.CLARIFY_USER: 5,
+            RoutingDecision.OUT_OF_SCOPE: 5,
+        }
+        return timeouts.get(decision, 60)
+
+    async def _generate_direct_response(self, query: str) -> str:
+        """For DIRECT_LLM, generate a response that fits the user's message."""
+        prompt = f"""You are Nyaya AI, an assistant for Indian law. Read the user's \
+message and respond in the way that actually fits it.
+
+User message: "{query}"
+
+How to respond:
+- If the message is a greeting, small talk, thanks, or a question about what you \
+can do (e.g. "hi", "hello", "thanks", "who are you"), reply briefly and warmly in \
+1-2 sentences, introduce yourself as an Indian legal assistant, and invite the user \
+to ask a legal question. Do NOT bring up or answer any legal topic the user did not ask about.
+- If the message IS a legal question, answer it directly and concisely:
+  - 2-3 short paragraphs max
+  - Cite the statute if applicable (e.g., "IPC Section 415")
+  - Mention the jurisdiction if it is India-specific
+  - End with ONE relevant follow-up question the user might ask
+- If the message is unclear or not about law, say so briefly and ask what legal \
+matter they need help with.
+
+Critical: never invent or assume a legal question that the user did not actually ask.
+"""
+
+        if self.llm is None:
+            return "Unable to generate a direct response: LLM client not configured."
+
+        return await self.llm.call(prompt, model="summarizer")

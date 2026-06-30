@@ -1,0 +1,204 @@
+"""Context aggregation: score conversation history, detect follow-ups and references."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+
+from legal_ai_platform.intent_classification.reference_terms import REFERENCE_TERMS as _REFERENCE_TERMS
+
+# Legal domain keywords used for topic continuity scoring
+_LEGAL_KEYWORDS: frozenset[str] = frozenset(
+    {
+        "case",
+        "court",
+        "ipc",
+        "bns",
+        "bnss",
+        "crpc",
+        "section",
+        "act",
+        "law",
+        "legal",
+        "petition",
+        "fir",
+        "property",
+        "contract",
+        "bail",
+        "judgment",
+        "judgement",
+        "dispute",
+        "charge",
+        "evidence",
+        "lawyer",
+        "advocate",
+        "plaintiff",
+        "defendant",
+        "appeal",
+        "tribunal",
+        "civil",
+        "criminal",
+        "suit",
+        "filing",
+        "limitation",
+        "period",
+        "statute",
+        "clause",
+        "damages",
+        "injunction",
+        "remedy",
+        "relief",
+        "writ",
+        "notice",
+        "affidavit",
+        "pleading",
+        "hearing",
+        "order",
+        "decree",
+    }
+)
+
+_MAX_HISTORY_MESSAGES = 5
+_RELEVANCE_THRESHOLD = 0.15
+_SHORT_QUERY_TOKEN_LIMIT = 12
+
+
+@dataclass
+class ContextSummary:
+    """Processed conversation context ready for downstream use."""
+
+    recent_messages: list[dict[str, str]] = field(default_factory=list)
+    current_topic: str = ""
+    is_follow_up: bool = False
+    detected_references: list[str] = field(default_factory=list)
+    relevance_scores: dict[int, float] = field(default_factory=dict)
+
+
+class ContextManager:
+    """Aggregates conversation history, scores relevance, detects follow-up intent."""
+
+    def process(
+        self,
+        query: str,
+        history: list[dict[str, str]],
+    ) -> ContextSummary:
+        """
+        Score history messages for relevance to the current query, detect
+        reference terms, and determine whether the query is a follow-up.
+
+        Args:
+            query: Current user query.
+            history: List of dicts with 'role' ('user'|'assistant') and 'content'.
+
+        Returns:
+            ContextSummary with scored history, topic, and follow-up flag.
+        """
+        if not history:
+            return ContextSummary()
+
+        detected_refs = self._detect_reference_terms(query)
+        scores = self._score_messages(query, history)
+
+        # Keep top-K above threshold, preserving original order
+        ordered_scored = sorted(
+            [(i, s) for i, s in scores.items() if s >= _RELEVANCE_THRESHOLD],
+            key=lambda x: x[1],
+            reverse=True,
+        )
+        top_indices = sorted(
+            [i for i, _ in ordered_scored[:_MAX_HISTORY_MESSAGES]]
+        )
+        recent_messages = [history[i] for i in top_indices]
+
+        is_follow_up = self._is_follow_up(query, detected_refs, history)
+        current_topic = self._extract_topic(history)
+
+        return ContextSummary(
+            recent_messages=recent_messages,
+            current_topic=current_topic,
+            is_follow_up=is_follow_up,
+            detected_references=detected_refs,
+            relevance_scores=scores,
+        )
+
+    # ------------------------------------------------------------------
+    # Private helpers
+    # ------------------------------------------------------------------
+
+    def _tokenize(self, text: str) -> list[str]:
+        return re.findall(r"\b\w+\b", text.lower())
+
+    def _score_messages(
+        self,
+        query: str,
+        history: list[dict[str, str]],
+    ) -> dict[int, float]:
+        """Score each history message by keyword overlap with the query."""
+        query_tokens = set(self._tokenize(query))
+        n = len(history)
+        scores: dict[int, float] = {}
+
+        for i, msg in enumerate(history):
+            content = msg.get("content", "")
+            msg_tokens = set(self._tokenize(content))
+            if not msg_tokens:
+                scores[i] = 0.0
+                continue
+
+            overlap = len(query_tokens & msg_tokens)
+            base_score = overlap / max(len(query_tokens), len(msg_tokens))
+
+            # Recency boost: more recent messages score higher
+            recency_weight = 1.0 + 0.25 * ((i + 1) / n)
+
+            # Legal keyword boost: shared legal terms strengthen relevance
+            shared_legal = len((query_tokens | msg_tokens) & _LEGAL_KEYWORDS)
+            legal_boost = min(0.2, shared_legal * 0.04)
+
+            scores[i] = min(1.0, base_score * recency_weight + legal_boost)
+
+        return scores
+
+    def _detect_reference_terms(self, query: str) -> list[str]:
+        """Find reference terms present in the query."""
+        query_lower = query.lower()
+        found = []
+        for term in _REFERENCE_TERMS:
+            # Word/phrase boundary check
+            pattern = r"(?<!\w)" + re.escape(term) + r"(?!\w)"
+            if re.search(pattern, query_lower):
+                found.append(term)
+        return found
+
+    def _is_follow_up(
+        self,
+        query: str,
+        detected_refs: list[str],
+        history: list[dict[str, str]],
+    ) -> bool:
+        """Determine if the query is a follow-up to the conversation."""
+        if not history:
+            return False
+
+        # Explicit reference terms always indicate follow-up
+        if detected_refs:
+            return True
+
+        # Short queries with no standalone legal topic are likely follow-ups
+        tokens = self._tokenize(query)
+        if len(tokens) <= _SHORT_QUERY_TOKEN_LIMIT:
+            legal_hits = sum(1 for t in tokens if t in _LEGAL_KEYWORDS)
+            # If the short query has very few (≤1) legal keywords, it's contextual
+            if legal_hits <= 1:
+                return True
+
+        return False
+
+    def _extract_topic(self, history: list[dict[str, str]]) -> str:
+        """Extract a short topic label from the most recent user message."""
+        for msg in reversed(history):
+            if msg.get("role") == "user":
+                content = msg.get("content", "")
+                # Return first 80 chars as a rough topic label
+                return content[:80].strip()
+        return ""

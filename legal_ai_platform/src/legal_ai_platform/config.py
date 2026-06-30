@@ -19,11 +19,11 @@ class PlatformSettings(BaseSettings):
     )
 
     retrieval_server_url: str = "http://localhost:8001"
-    retrieval_timeout_seconds: float = 60.0
+    retrieval_timeout_seconds: float = 8.0
     retrieval_max_retries: int = 3
     legal_search_backend: str = "custom"
-    # Upper bound on a single agent run (the full pipeline can be long). 0 = no limit.
-    agent_timeout_seconds: float = 300.0
+    # Upper bound on a single agent run. 45 s enforces the <30 s target with margin.
+    agent_timeout_seconds: float = 45.0
     platform_host: str = "0.0.0.0"
     platform_port: int = 8000
     platform_log_level: str = "INFO"

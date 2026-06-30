@@ -71,11 +71,45 @@ class ResearchModeSelected(ObservabilityEvent):
     query_length: int = 0
 
 
+class IntentClassified(ObservabilityEvent):
+    """Emitted when intent classification completes."""
+
+    event_type: Literal["intent_classified"] = "intent_classified"
+    session_id: str = ""
+    intent: str = ""
+    confidence: float = 0.0
+    reasoning: str = ""
+
+
+class RoutingDecided(ObservabilityEvent):
+    """Emitted when routing decision is made."""
+
+    event_type: Literal["routing_decided"] = "routing_decided"
+    session_id: str = ""
+    decision: str = ""
+    web_retrieval: bool = False
+    guardrails: str = "minimal"
+    timeout_seconds: int = 60
+
+
+class QueryCompleted(ObservabilityEvent):
+    """Emitted when v1 orchestration flow completes."""
+
+    event_type: Literal["query_completed"] = "query_completed"
+    session_id: str = ""
+    path: str = ""
+    status: str = ""
+    intent: str = ""
+    total_time_ms: int = 0
+
+
 class ResearchCompleted(ObservabilityEvent):
     """Emitted when a research run finishes, capturing key analytics dimensions."""
 
     event_type: Literal["research_completed"] = "research_completed"
     mode: str = ""
+    research_type: str = ""
+    research_type_confidence: float = 0.0
     retrieval_rounds: int = 0
     citations_found: int = 0
     output_length: int = 0

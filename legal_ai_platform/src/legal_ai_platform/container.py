@@ -13,11 +13,17 @@ import os
 
 from legal_ai_platform.agents.research.research_agent import ResearchAgent
 from legal_ai_platform.config import PlatformSettings, get_settings
+from legal_ai_platform.context.context_manager import ContextManager
+from legal_ai_platform.context.query_rewriter import QueryRewriter
+from legal_ai_platform.entity_resolution.service import EntityResolutionService
+from legal_ai_platform.intent_classification.llm_client import LangChainLlmClient
 from legal_ai_platform.mcp.retrieval_client import RetrievalMCPClient
 from legal_ai_platform.observability.hooks import HookRegistry
 from legal_ai_platform.orchestration.classifier import TaskClassifier
+from legal_ai_platform.orchestration.intent_orchestration import OrchestrationFlow
 from legal_ai_platform.orchestration.orchestrator import QueryOrchestrator
 from legal_ai_platform.orchestration.registry import AgentRegistry
+from legal_ai_platform.response.strategy_selector import ResponseStrategySelector
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +50,21 @@ class PlatformContainer:
             registry=self.registry,
             classifier=self.classifier,
             hooks=self.hooks,
+        )
+        self.llm_client = LangChainLlmClient()
+        self.context_manager = ContextManager()
+        self.query_rewriter = QueryRewriter(llm_client=self.llm_client)
+        self.strategy_selector = ResponseStrategySelector()
+        self.entity_resolution = EntityResolutionService()
+        self.intent_flow = OrchestrationFlow(
+            llm_client=self.llm_client,
+            registry=self.registry,
+            hooks=self.hooks,
+            context_manager=self.context_manager,
+            query_rewriter=self.query_rewriter,
+            strategy_selector=self.strategy_selector,
+            entity_resolution=self.entity_resolution,
+            retrieval_client=self.retrieval_client,
         )
 
     def _register_agents(self) -> None:

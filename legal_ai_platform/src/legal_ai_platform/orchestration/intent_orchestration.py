@@ -1,0 +1,507 @@
+"""Intent-based orchestration flow for v1 API."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from collections.abc import AsyncGenerator
+from typing import Any
+
+from legal_ai_platform.context.context_manager import ContextManager
+from legal_ai_platform.context.query_rewriter import QueryRewriter
+from legal_ai_platform.entity_resolution.service import EntityResolutionService
+from legal_ai_platform.intent_classification.enums import RoutingDecision
+from legal_ai_platform.intent_classification.intent_classifier import (
+    IntentClassifier,
+    IntentResult,
+)
+from legal_ai_platform.intent_classification.llm_client import LlmClient
+from legal_ai_platform.intent_classification.routing_engine import (
+    RoutingEngine,
+    RoutingResult,
+)
+from legal_ai_platform.models.agent import AgentRequest
+from legal_ai_platform.models.research import ResearchMode
+from legal_ai_platform.observability.events import (
+    Failure,
+    IntentClassified,
+    QueryCompleted,
+    RoutingDecided,
+)
+from legal_ai_platform.observability.hooks import HookRegistry
+from legal_ai_platform.orchestration.registry import AgentRegistry
+from legal_ai_platform.response.strategy_selector import ResponseStrategySelector
+
+logger = logging.getLogger(__name__)
+
+
+def build_agent_request(
+    *,
+    query: str,
+    session_id: str | None,
+    tenant_id: str | None,
+    intent_result: IntentResult,
+    routing_result: RoutingResult,
+    research_type: str,
+    conversation_history: list[dict[str, Any]] | None = None,
+    response_strategy: str | None = None,
+    response_max_length: str | None = None,
+    response_required_sections: list[str] | None = None,
+    original_query: str | None = None,
+    resolved_entity: dict[str, Any] | None = None,
+) -> AgentRequest:
+    """Bridge routing output to the existing AgentRequest model."""
+    mode = (
+        ResearchMode(research_type)
+        if research_type in ("normal", "deep")
+        else ResearchMode.NORMAL
+    )
+    return AgentRequest(
+        query=query,
+        session_id=session_id,
+        tenant_id=tenant_id,
+        mode=mode,
+        context={
+            "primary_intent": intent_result.primary_intent.name,
+            "confidence": intent_result.confidence,
+            "web_retrieval_enabled": routing_result.web_retrieval_enabled,
+            "guardrails_level": routing_result.guardrails_level,
+            "timeout_seconds": routing_result.timeout_seconds,
+            "original_query": original_query or query,
+            "resolved_entity": resolved_entity,
+        },
+        conversation_history=conversation_history,
+        response_strategy=response_strategy,
+        response_max_length=response_max_length,
+        response_required_sections=response_required_sections,
+    )
+
+
+class OrchestrationFlow:
+    """Main orchestration: classify intent → route → execute."""
+
+    def __init__(
+        self,
+        llm_client: LlmClient | None,
+        registry: AgentRegistry,
+        hooks: HookRegistry | None = None,
+        context_manager: ContextManager | None = None,
+        query_rewriter: QueryRewriter | None = None,
+        strategy_selector: ResponseStrategySelector | None = None,
+        entity_resolution: EntityResolutionService | None = None,
+        retrieval_client: Any | None = None,
+    ) -> None:
+        self._llm_client = llm_client
+        self.intent_classifier = IntentClassifier(llm_client)
+        self.routing_engine = RoutingEngine(llm_client)
+        self.registry = registry
+        self.hooks = hooks or HookRegistry()
+        self.context_manager = context_manager or ContextManager()
+        self.query_rewriter = query_rewriter or QueryRewriter(llm_client)
+        self.strategy_selector = strategy_selector or ResponseStrategySelector()
+        self.entity_resolution = entity_resolution or EntityResolutionService()
+        self._retrieval_client = retrieval_client
+
+    async def _resolve_entity(self, query: str) -> dict[str, Any] | None:
+        resolved = await self.entity_resolution.resolve(
+            query,
+            retrieval_client=self._retrieval_client,
+        )
+        return EntityResolutionService.to_context_dict(resolved)
+
+    async def process_query(
+        self,
+        query: str,
+        session_id: str,
+        tenant_id: str | None,
+        uploaded_files: list[Any] | None = None,
+        research_type: str = "normal",
+        tenant_context: dict[str, Any] | None = None,
+        conversation_history: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """Process a user query through classify → route → execute."""
+        start_time = time.time()
+
+        ctx = dict(tenant_context or {})
+        ctx.setdefault("tenant_id", tenant_id)
+        ctx.setdefault("session_id", session_id)
+        ctx.setdefault("uploaded_file", uploaded_files is not None and len(uploaded_files) > 0)
+        ctx.setdefault("research_type", research_type)
+
+        # Context pipeline: aggregate history → rewrite follow-ups
+        history = conversation_history or []
+        context_summary = self.context_manager.process(query, history)
+        effective_query = await self.query_rewriter.rewrite(query, context_summary)
+        ctx["is_follow_up"] = context_summary.is_follow_up
+        ctx["original_query"] = query
+
+        # Resolve the entity and classify intent concurrently — intent
+        # classification does not depend on the resolved entity, so the parallel
+        # gather removes one serial LLM round-trip from the pre-research window.
+        resolved_entity, intent_result = await asyncio.gather(
+            self._resolve_entity(effective_query),
+            self.intent_classifier.classify(
+                query=effective_query,
+                tenant_context=ctx,
+                conversation_history=history,
+            ),
+        )
+        if resolved_entity:
+            ctx["resolved_entity"] = resolved_entity
+
+        self._emit_intent_classified(session_id, intent_result, start_time)
+
+        routing_result = await self.routing_engine.route(
+            intent_result=intent_result,
+            query=effective_query,
+            tenant_context=ctx,
+        )
+
+        self._emit_routing_decided(session_id, routing_result, start_time)
+
+        # Select response strategy based on intent + context
+        response_config = self.strategy_selector.select(
+            intent_result, effective_query, context_summary
+        )
+
+        result = await self._execute(
+            query=effective_query,
+            session_id=session_id,
+            tenant_id=tenant_id,
+            uploaded_files=uploaded_files,
+            research_type=research_type,
+            intent_result=intent_result,
+            routing_result=routing_result,
+            start_time=start_time,
+            conversation_history=context_summary.recent_messages,
+            response_strategy=response_config.strategy.value,
+            response_max_length=response_config.max_length,
+            response_required_sections=response_config.required_sections,
+            original_query=query,
+            resolved_entity=resolved_entity,
+        )
+
+        self.hooks.emit(
+            QueryCompleted(
+                session_id=session_id,
+                path=result.get("path", routing_result.decision.value),
+                status=result.get("status", ""),
+                intent=intent_result.primary_intent.name,
+                total_time_ms=int((time.time() - start_time) * 1000),
+            )
+        )
+
+        return result
+
+    async def process_query_stream(
+        self,
+        query: str,
+        session_id: str,
+        tenant_id: str | None,
+        uploaded_files: list[Any] | None = None,
+        research_type: str = "normal",
+        tenant_context: dict[str, Any] | None = None,
+        conversation_history: list[dict[str, Any]] | None = None,
+    ) -> AsyncGenerator[dict[str, Any], None]:
+        """Stream intent detection → routing → agent response as SSE payload dicts."""
+        start_time = time.time()
+        path = ""
+        status = "success"
+
+        ctx = dict(tenant_context or {})
+        ctx.setdefault("tenant_id", tenant_id)
+        ctx.setdefault("session_id", session_id)
+        ctx.setdefault("uploaded_file", uploaded_files is not None and len(uploaded_files) > 0)
+        ctx.setdefault("research_type", research_type)
+
+        # Open a progress group immediately so the UI shows an active step right
+        # away instead of a silent "Starting research…" spinner while pre-flight
+        # (rewrite → entity resolution → intent → routing) runs.
+        yield {
+            "event": "group_start",
+            "group_id": "prepare",
+            "group_title": "Understanding your request",
+            "group_icon": "think",
+            "timestamp_ms": int(time.time() * 1000),
+        }
+
+        # Context pipeline: aggregate history → rewrite follow-ups
+        history = conversation_history or []
+        context_summary = self.context_manager.process(query, history)
+        effective_query = await self.query_rewriter.rewrite(query, context_summary)
+        ctx["is_follow_up"] = context_summary.is_follow_up
+        ctx["original_query"] = query
+
+        try:
+            # Stage 1: resolve the entity and classify intent concurrently.
+            # Intent classification does not depend on the resolved entity, so
+            # running them in parallel removes one serial LLM round-trip from the
+            # pre-research window.
+            resolved_entity, intent_result = await asyncio.gather(
+                self._resolve_entity(effective_query),
+                self.intent_classifier.classify(
+                    query=effective_query,
+                    tenant_context=ctx,
+                    conversation_history=history,
+                ),
+            )
+            if resolved_entity:
+                ctx["resolved_entity"] = resolved_entity
+            self._emit_intent_classified(session_id, intent_result, start_time)
+
+            yield {
+                "event": "intent_detected",
+                "intent": intent_result.primary_intent.name,
+                "confidence": round(intent_result.confidence, 3),
+                "reasoning": intent_result.reasoning,
+            }
+            yield {
+                "event": "sub_step",
+                "group_id": "prepare",
+                "sub_icon": "think",
+                "sub_text": f"Detected intent: {intent_result.primary_intent.name.replace('_', ' ').title()}",
+                "timestamp_ms": int(time.time() * 1000),
+            }
+
+            # Stage 2: route
+            routing_result = await self.routing_engine.route(
+                intent_result=intent_result, query=effective_query, tenant_context=ctx
+            )
+            self._emit_routing_decided(session_id, routing_result, start_time)
+
+            # Select response strategy
+            response_config = self.strategy_selector.select(
+                intent_result, effective_query, context_summary
+            )
+
+            yield {
+                "event": "routing_decided",
+                "decision": routing_result.decision.value,
+                "agent": routing_result.agent_name,
+            }
+            yield {
+                "event": "group_end",
+                "group_id": "prepare",
+                "group_summary": "Request understood",
+                "timestamp_ms": int(time.time() * 1000),
+            }
+
+            path = routing_result.decision.value
+            if routing_result.agent_name:
+                path = routing_result.agent_name
+
+            # Stage 3: execute based on routing decision
+            if routing_result.decision == RoutingDecision.DIRECT_LLM:
+                path = "direct_llm"
+                yield {"content": routing_result.direct_response or ""}
+                return
+
+            if routing_result.decision == RoutingDecision.CLARIFY_USER:
+                status = "clarification_needed"
+                yield {"content": routing_result.reason}
+                return
+
+            if routing_result.decision == RoutingDecision.OUT_OF_SCOPE:
+                status = "out_of_scope"
+                yield {"content": "This query is outside the scope of legal assistance."}
+                return
+
+            agent_name = routing_result.agent_name
+            if not agent_name:
+                status = "error"
+                yield {"content": f"Agent for '{routing_result.decision.value}' is not configured."}
+                return
+
+            agent = self.registry.get(agent_name)
+            if agent is None:
+                status = "error"
+                yield {"content": f"Agent '{agent_name}' is not available."}
+                return
+
+            request = build_agent_request(
+                query=effective_query,
+                session_id=session_id,
+                tenant_id=tenant_id,
+                intent_result=intent_result,
+                routing_result=routing_result,
+                research_type=research_type,
+                conversation_history=context_summary.recent_messages,
+                response_strategy=response_config.strategy.value,
+                response_max_length=response_config.max_length,
+                response_required_sections=response_config.required_sections,
+                original_query=query,
+                resolved_entity=resolved_entity,
+            )
+
+            execute_sse = getattr(agent, "execute_sse_stream", None)
+            try:
+                if execute_sse is not None:
+                    async for event in execute_sse(request):
+                        if event:
+                            yield event
+                        await asyncio.sleep(0)
+                else:
+                    yield {"event": "sub_step", "sub_text": "Processing your query…"}
+                    await asyncio.sleep(0)
+                    agent_response = await agent.execute(request)
+                    if agent_response.output:
+                        yield {"content": agent_response.output}
+                    if agent_response.artifacts:
+                        yield {"artifacts": agent_response.artifacts}
+            except Exception as exc:
+                status = "error"
+                self.hooks.emit(
+                    Failure(
+                        operation="intent_orchestration.stream",
+                        error=str(exc),
+                        recoverable=False,
+                    )
+                )
+                logger.exception("agent stream failed agent=%s", agent_name)
+                yield {"content": f"Error: {exc}"}
+        finally:
+            self.hooks.emit(
+                QueryCompleted(
+                    session_id=session_id,
+                    path=path or "unknown",
+                    status=status,
+                    intent=intent_result.primary_intent.name
+                    if "intent_result" in locals()
+                    else "",
+                    total_time_ms=int((time.time() - start_time) * 1000),
+                )
+            )
+
+    async def _execute(
+        self,
+        *,
+        query: str,
+        session_id: str,
+        tenant_id: str | None,
+        uploaded_files: list[Any] | None,
+        research_type: str,
+        intent_result: IntentResult,
+        routing_result: RoutingResult,
+        start_time: float,
+        conversation_history: list[dict[str, Any]] | None = None,
+        response_strategy: str | None = None,
+        response_max_length: str | None = None,
+        response_required_sections: list[str] | None = None,
+        original_query: str | None = None,
+        resolved_entity: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Execute routing decision and return v1 response dict."""
+        elapsed_ms = lambda: int((time.time() - start_time) * 1000)
+
+        if routing_result.decision == RoutingDecision.DIRECT_LLM:
+            return {
+                "status": "success",
+                "path": "direct_llm",
+                "response": routing_result.direct_response,
+                "execution_time_ms": elapsed_ms(),
+                "intent": intent_result.primary_intent.name,
+            }
+
+        if routing_result.decision == RoutingDecision.CLARIFY_USER:
+            return {
+                "status": "clarification_needed",
+                "message": routing_result.reason,
+                "execution_time_ms": elapsed_ms(),
+            }
+
+        if routing_result.decision == RoutingDecision.OUT_OF_SCOPE:
+            return {
+                "status": "out_of_scope",
+                "message": "This query is outside the scope of legal assistance.",
+                "execution_time_ms": elapsed_ms(),
+            }
+
+        agent_name = routing_result.agent_name
+        if not agent_name:
+            return {
+                "status": "error",
+                "message": f"Agent for decision '{routing_result.decision.value}' not configured",
+                "execution_time_ms": elapsed_ms(),
+            }
+
+        agent = self.registry.get(agent_name)
+        if agent is None:
+            return {
+                "status": "error",
+                "message": f"Agent '{agent_name}' not found",
+                "execution_time_ms": elapsed_ms(),
+            }
+
+        request = build_agent_request(
+            query=query,
+            session_id=session_id,
+            tenant_id=tenant_id,
+            intent_result=intent_result,
+            routing_result=routing_result,
+            research_type=research_type,
+            conversation_history=conversation_history,
+            response_strategy=response_strategy,
+            response_max_length=response_max_length,
+            response_required_sections=response_required_sections,
+            original_query=original_query,
+            resolved_entity=resolved_entity,
+        )
+
+        try:
+            agent_response = await agent.execute(request)
+        except Exception as exc:
+            self.hooks.emit(
+                Failure(
+                    operation="intent_orchestration.execute",
+                    error=str(exc),
+                    recoverable=False,
+                )
+            )
+            logger.exception("agent execute failed agent=%s", agent_name)
+            return {
+                "status": "error",
+                "message": str(exc),
+                "execution_time_ms": elapsed_ms(),
+            }
+
+        return {
+            "status": "success",
+            "path": agent_name,
+            "response": agent_response.output,
+            "execution_time_ms": elapsed_ms(),
+            "intent": intent_result.primary_intent.name,
+        }
+
+    def _emit_intent_classified(
+        self,
+        session_id: str,
+        intent_result: IntentResult,
+        start_time: float,
+    ) -> None:
+        self.hooks.emit(
+            IntentClassified(
+                session_id=session_id,
+                intent=intent_result.primary_intent.name,
+                confidence=intent_result.confidence,
+                reasoning=intent_result.reasoning,
+                metadata={"timestamp_ms": int((time.time() - start_time) * 1000)},
+            )
+        )
+
+    def _emit_routing_decided(
+        self,
+        session_id: str,
+        routing_result: RoutingResult,
+        start_time: float,
+    ) -> None:
+        self.hooks.emit(
+            RoutingDecided(
+                session_id=session_id,
+                decision=routing_result.decision.value,
+                web_retrieval=routing_result.web_retrieval_enabled,
+                guardrails=routing_result.guardrails_level,
+                timeout_seconds=routing_result.timeout_seconds,
+                metadata={"timestamp_ms": int((time.time() - start_time) * 1000)},
+            )
+        )

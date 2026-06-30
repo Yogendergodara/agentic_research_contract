@@ -48,6 +48,25 @@ class AgentRequest(BaseModel):
             "Reuse the same value on every turn; null for anonymous guests."
         ),
     )
+    conversation_history: list[dict[str, str]] | None = Field(
+        default=None,
+        description=(
+            "Prior conversation turns as [{role, content}] dicts. "
+            "Used for context-aware intent classification and response formatting."
+        ),
+    )
+    response_strategy: str | None = Field(
+        default=None,
+        description="Response format strategy chosen by ResponseStrategySelector.",
+    )
+    response_max_length: str | None = Field(
+        default=None,
+        description="Target response length: 'short', 'medium', or 'long'.",
+    )
+    response_required_sections: list[str] | None = Field(
+        default=None,
+        description="Ordered list of section names the response must include, from ResponseStrategySelector.",
+    )
 
 
 class AgentResponse(BaseModel):
