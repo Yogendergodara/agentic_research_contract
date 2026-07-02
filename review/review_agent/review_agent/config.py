@@ -158,6 +158,8 @@ class ReviewSettings(BaseSettings):
     mcp_http_max_connections: int = 100
     # MCP global in-flight cap (mirrors llm_global_concurrency; process-wide singleton)
     mcp_global_concurrency: int = 6
+    mcp_circuit_breaker_failure_threshold: int = 10
+    mcp_circuit_breaker_reset_seconds: float = 60.0
     mcp_semaphore_acquire_timeout_seconds: float = 60.0
     mcp_semaphore_acquire_warn_seconds: float = 30.0
 
@@ -194,6 +196,8 @@ class ReviewSettings(BaseSettings):
     obligation_extract_batch_size: int = 6
     obligation_extract_batch_retry_single: bool = True
     obligation_extract_max_section_chars: int = 8000
+    # IPC7-EX1 — ensure every reviewable section has ≥1 obligation when LLM omits sections
+    obligation_extract_backfill_missing_sections: bool = True
 
     semantic_planner_enabled: bool = True
     semantic_planner_batch_size: int = 10
@@ -262,6 +266,9 @@ class ReviewSettings(BaseSettings):
     evidence_min_semantic_overlap: float = 0.72
     # IPC3 — defer low_routing_confidence IPC when rerank + catalog candidates are strong
     evidence_low_routing_rerank_defer_enabled: bool = False
+    # IPC6-EV1 — after expand exhausted, marginal hits defer to compare LLM
+    evidence_expand_exhausted_defer_enabled: bool = True
+    evidence_expand_exhausted_min_score_ratio: float = 0.85
     # IPC4 — catalog fenced strong + retrieval hits → compare (planner confidence not required)
     evidence_catalog_strong_defer_enabled: bool = True
     obligation_section_cutover_mode: Literal["skip", "legacy_parallel", "ipc_fallback"] = "ipc_fallback"
@@ -273,7 +280,7 @@ class ReviewSettings(BaseSettings):
     max_obligations_per_section: int = 8
     obligation_cap_mode: Literal["round_robin", "sequential"] = "round_robin"
     max_planner_calls_per_review: int = 60
-    max_catalog_search_calls_per_review: int = 150
+    max_catalog_search_calls_per_review: int = 300
     routing_planner_max_catalog_policies: int = 12
     obligation_routing_tenant_allowlist: str = ""
     obligation_routing_tenant_denylist: str = ""

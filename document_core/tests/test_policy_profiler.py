@@ -75,6 +75,34 @@ async def test_policy_profiler_llm_mock(monkeypatch):
     assert profile.summary
 
 
+def test_policy_profiler_representative_sample_includes_tail_sections() -> None:
+    from document_core.services.policy_profiler import _representative_body_sample
+
+    intro = "A" * 5000
+    tail_marker = "tail_obligation_marker_xyz"
+    tree = sections_to_tree(
+        document_id=uuid4(),
+        title="Long DPA",
+        sections=[
+            IngestSectionInput(section_id="1", title="Intro", text=intro),
+            IngestSectionInput(
+                section_id="9",
+                title="Subprocessors",
+                text=f"Final section mentions {tail_marker} and audit rights.",
+            ),
+        ],
+    )
+    sample = _representative_body_sample(
+        tree,
+        max_chars=4000,
+        intro_chars=800,
+        min_section_chars=200,
+        max_section_chars=500,
+    )
+    assert tail_marker in sample
+    assert len(sample) <= 4000
+
+
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_catalog_vector_upsert_after_index_policy(store):

@@ -14,7 +14,13 @@ from review_agent.services.catalog_matcher import match_obligation_to_catalog
 from review_agent.services.catalog_registry import indexed_doc_id_set
 from review_agent.services.routing_scope import filter_catalog_entries, review_catalog_doc_ids
 from review_agent.services.routing_cache import get_catalog_snapshot
-from review_agent.services.routing_limits import catalog_search_calls, planner_calls, reset_routing_limits
+from review_agent.services.routing_limits import (
+    catalog_search_calls,
+    catalog_search_cap_hit,
+    catalog_search_cap_truncated_obligations,
+    planner_calls,
+    reset_routing_limits,
+)
 from review_agent.services.routing_tenant import obligation_routing_active
 from review_agent.services.ipc3_gates import boilerplate_obligation_routable
 from review_agent.services.semantic_routing_planner import _fallback_plan, plan_obligation_routing
@@ -217,6 +223,10 @@ async def catalog_match_node(
     compliance_stats = dict(state.get("compliance_stats") or {})
     compliance_stats["obligation_catalog_match_avg_candidates"] = avg_candidates
     compliance_stats["routing_catalog_search_calls"] = catalog_search_calls()
+    compliance_stats["routing_catalog_search_cap_hit"] = catalog_search_cap_hit()
+    compliance_stats["routing_catalog_search_cap_truncated_obligations"] = (
+        catalog_search_cap_truncated_obligations()
+    )
 
     updates: dict[str, Any] = {
         "obligation_catalog_match_by_id": {

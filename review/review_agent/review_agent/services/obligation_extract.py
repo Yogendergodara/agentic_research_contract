@@ -116,7 +116,7 @@ async def _extract_sections_batch(
     *,
     cfg: ReviewSettings,
     system_tpl: str,
-) -> list[ContractObligation]:
+) -> tuple[list[ContractObligation], int]:
     user = _sections_user_block(batch, cfg.obligation_extract_max_section_chars)
     if len(batch) == 1:
         user += (
@@ -141,10 +141,12 @@ async def _extract_sections_batch(
     )
     by_id = {section.section_id: section for section in batch}
     obligations: list[ContractObligation] = []
+    returned_ids: set[str] = set()
     for item in result.sections:
         section = by_id.get(item.section_id)
         if section is None:
             continue
+        returned_ids.add(item.section_id)
         if not item.obligations:
             obligations.extend(_fallback_obligations(section))
             continue
@@ -159,7 +161,13 @@ async def _extract_sections_batch(
                     extract_source="llm",
                 )
             )
-    return obligations
+    batch_backfill = 0
+    if cfg.obligation_extract_backfill_missing_sections:
+        for section in batch:
+            if section.section_id not in returned_ids:
+                obligations.extend(_fallback_obligations(section))
+                batch_backfill += 1
+    return obligations, batch_backfill
 
 
 async def extract_obligations_batch(
@@ -171,6 +179,8 @@ async def extract_obligations_batch(
     if not sections:
         return ObligationExtractResult()
 
+    sections = sorted(sections, key=lambda section: section.section_id)
+
     warnings: list[str] = []
     obligations: list[ContractObligation] = []
     extract_batch_failures = 0
@@ -179,12 +189,15 @@ async def extract_obligations_batch(
     template = _PROMPT_PATH.read_text(encoding="utf-8")
     system_tpl, _ = _split_prompt(template)
 
+    extract_section_backfill_count = 0
     for start in range(0, len(sections), cfg.obligation_extract_batch_size):
         batch = sections[start : start + cfg.obligation_extract_batch_size]
         try:
-            obligations.extend(
-                await _extract_sections_batch(batch, cfg=cfg, system_tpl=system_tpl)
+            batch_obs, batch_backfill = await _extract_sections_batch(
+                batch, cfg=cfg, system_tpl=system_tpl
             )
+            obligations.extend(batch_obs)
+            extract_section_backfill_count += batch_backfill
         except Exception as exc:  # noqa: BLE001
             extract_batch_failures += 1
             note_batch_llm_failure()
@@ -200,10 +213,11 @@ async def extract_obligations_batch(
                 for section in batch:
                     extract_single_retries += 1
                     try:
-                        recovered = await _extract_sections_batch(
+                        recovered, single_backfill = await _extract_sections_batch(
                             [section], cfg=cfg, system_tpl=system_tpl
                         )
                         obligations.extend(recovered)
+                        extract_section_backfill_count += single_backfill
                         if recovered and recovered[0].extract_source == "llm":
                             extract_single_recovered += len(recovered)
                     except Exception as single_exc:  # noqa: BLE001
@@ -221,10 +235,25 @@ async def extract_obligations_batch(
         for section in sections:
             obligations.extend(_fallback_obligations(section))
 
+    if cfg.obligation_extract_backfill_missing_sections:
+        covered = {ob.section_id for ob in obligations}
+        for section in sections:
+            if section.section_id in covered:
+                continue
+            obligations.extend(_fallback_obligations(section))
+            covered.add(section.section_id)
+            extract_section_backfill_count += 1
+
+    obligations.sort(key=lambda item: item.obligation_id)
+    extract_sections_covered = len({ob.section_id for ob in obligations})
+
     return ObligationExtractResult(
         obligations=obligations,
         warnings=warnings,
         extract_batch_failures=extract_batch_failures,
         extract_single_retries=extract_single_retries,
         extract_single_recovered=extract_single_recovered,
+        extract_section_backfill_count=extract_section_backfill_count,
+        extract_sections_expected=len(sections),
+        extract_sections_covered=extract_sections_covered,
     )

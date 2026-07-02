@@ -554,3 +554,108 @@ def test_low_routing_rerank_defer_compare():
     )
     assert result.decision == "compare"
     assert result.reason == "evidence_sufficient"
+
+
+def test_low_routing_rerank_defer_without_global_rerank_bypass():
+    """IPC5-D1 — marginal retrieval defer works when global rerank bypass is off."""
+    ob = _obligation(text="Notify within 8 hours of security incident.")
+    plan = ObligationRoutingPlan(
+        obligation_id=ob.obligation_id,
+        confidence=0.45,
+        concepts=["incident"],
+    )
+    match = CatalogMatchResult(
+        obligation_id=ob.obligation_id,
+        route_decision="expand",
+        candidate_doc_ids=["doc-1"],
+        candidate_scores={"doc-1": 0.8},
+    )
+    bundle = ObligationRetrievalBundle(
+        obligation_id=ob.obligation_id,
+        section_id=ob.section_id,
+        policy_hits=[_hit(score=0.88, title="incident notification timeline")],
+        candidate_doc_ids=["doc-1"],
+    )
+    result = evaluate_evidence_sufficiency(
+        obligation=ob,
+        plan=plan,
+        match=match,
+        bundle=bundle,
+        settings=ReviewSettings(
+            evidence_min_score=0.35,
+            evidence_min_concept_overlap=0.15,
+            evidence_rerank_bypass_enabled=False,
+            evidence_catalog_strong_defer_enabled=False,
+            evidence_low_routing_rerank_defer_enabled=True,
+            evidence_expand_max_rounds=0,
+        ),
+        expand_round=2,
+    )
+    assert result.decision == "compare"
+    assert result.reason == "evidence_sufficient"
+
+
+def test_expand_exhausted_marginal_defer_low_relevance():
+    """IPC6 — marginal score after expand defers to compare instead of low_relevance IPC."""
+    doc_id = str(uuid4())
+    ob = _obligation(text="Payment net thirty days from invoice.")
+    plan = ObligationRoutingPlan(obligation_id=ob.obligation_id, confidence=0.9)
+    match = CatalogMatchResult(
+        obligation_id=ob.obligation_id,
+        route_decision="expand",
+        candidate_doc_ids=[doc_id],
+        candidate_scores={doc_id: 0.7},
+    )
+    bundle = ObligationRetrievalBundle(
+        obligation_id=ob.obligation_id,
+        section_id=ob.section_id,
+        policy_hits=[_hit(score=0.32, title="billing terms unrelated xyz")],
+        candidate_doc_ids=[doc_id],
+    )
+    result = evaluate_evidence_sufficiency(
+        obligation=ob,
+        plan=plan,
+        match=match,
+        bundle=bundle,
+        settings=ReviewSettings(
+            evidence_min_score=0.35,
+            evidence_min_concept_overlap=0.25,
+            evidence_rerank_bypass_enabled=False,
+            evidence_expand_max_rounds=2,
+            evidence_expand_exhausted_defer_enabled=True,
+            evidence_expand_exhausted_min_score_ratio=0.85,
+        ),
+        expand_round=2,
+    )
+    assert result.decision == "compare"
+    assert result.reason == "evidence_sufficient"
+
+
+def test_expand_exhausted_defer_disabled_ipc():
+    ob = _obligation()
+    plan = ObligationRoutingPlan(obligation_id=ob.obligation_id, confidence=0.9)
+    match = CatalogMatchResult(
+        obligation_id=ob.obligation_id,
+        route_decision="expand",
+        candidate_doc_ids=["doc-1"],
+    )
+    bundle = ObligationRetrievalBundle(
+        obligation_id=ob.obligation_id,
+        section_id=ob.section_id,
+        policy_hits=[_hit(score=0.32)],
+        candidate_doc_ids=["doc-1"],
+    )
+    result = evaluate_evidence_sufficiency(
+        obligation=ob,
+        plan=plan,
+        match=match,
+        bundle=bundle,
+        settings=ReviewSettings(
+            evidence_min_score=0.35,
+            evidence_expand_exhausted_defer_enabled=False,
+            evidence_expand_max_rounds=2,
+        ),
+        expand_round=2,
+    )
+    assert result.decision == "ipc"
+    assert result.reason == "low_relevance_score"

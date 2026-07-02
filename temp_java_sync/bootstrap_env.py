@@ -143,6 +143,10 @@ def apply_golden_llm_profile_defaults() -> None:
         os.environ["LLM_RATE_LIMIT_PROFILE"] = "mistral_conservative"
     else:
         os.environ.setdefault("LLM_RATE_LIMIT_PROFILE", "mistral_conservative")
+    if provider in {"mistralai", "mistral"}:
+        os.environ.setdefault("MISTRAL_RATE_LIMIT_ENABLED", "true")
+        os.environ.setdefault("MISTRAL_RATE_LIMIT_PER_SECOND", "1")
+        os.environ.setdefault("MISTRAL_RATE_LIMIT_PER_MINUTE", "15")
 
 
 def apply_golden_review_defaults() -> None:
@@ -177,7 +181,7 @@ def apply_pr01_precision_defaults() -> None:
     os.environ.setdefault("EVIDENCE_EXPAND_MAX_EXTRA_DOCS", "3")
     os.environ.setdefault("CATALOG_MATCH_TOP_K", "12")
     os.environ.setdefault("CATALOG_MATCH_MAX_CANDIDATES", "8")
-    os.environ.setdefault("MAX_CATALOG_SEARCH_CALLS_PER_REVIEW", "150")
+    os.environ.setdefault("MAX_CATALOG_SEARCH_CALLS_PER_REVIEW", "300")
     os.environ.setdefault("OBLIGATION_RETRIEVAL_UNION_TOP_K", "20")
     os.environ.setdefault("OBLIGATION_RETRIEVAL_MAX_QUERIES", "4")
     os.environ.setdefault("OBLIGATION_COMPARE_MAX_OBLIGATION_CHARS", "3000")
@@ -204,6 +208,7 @@ def setup_pythonpath() -> None:
         str(legal / "review" / "review_agent"),
         str(legal / "Legal ai"),
         str(legal / "temp_java_sync"),
+        str(legal / "mistral_rate_limit"),
     ]
     existing = os.environ.get("PYTHONPATH", "")
     parts = [p for p in paths + ([existing] if existing else []) if p]

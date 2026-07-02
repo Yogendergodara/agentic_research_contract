@@ -203,9 +203,13 @@ def enrich_compliance_stats_with_posture(stats: dict[str, Any] | None) -> dict[s
     from review_agent.resilience.circuit_breaker import get_llm_breaker
 
     out = dict(stats or {})
+    limiter_stats = get_llm_limiter_stats()
+    out["llm_rate_limit_events"] = limiter_stats.get("rate_limit_events", 0)
+    for key, value in limiter_stats.items():
+        if key.startswith("mistral_rate_limit_"):
+            out[key] = value
     if not get_settings().llm_review_posture_enabled:
         return out
-    out["llm_rate_limit_events"] = get_llm_limiter_stats()["rate_limit_events"]
     out["llm_batches_failed"] = get_batch_failures()
     out["llm_hot_structure_splits_used"] = get_hot_structure_splits()
     out["llm_review_posture"] = review_posture(out, get_llm_breaker().state).value

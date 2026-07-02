@@ -84,20 +84,42 @@ def _render_executive_summary(
     guard_inference = ops.guard_inference_ok if ops else 0
     quote_repaired = ops.quote_repair_success if ops else 0
     downgrade_validate = 0
+    coverage_pct: float | None = None
+    incomplete_review = False
     if artifact and artifact.compliance_stats:
         rc = artifact.compliance_stats.get("review_confidence") or {}
         downgrade_validate = int(rc.get("downgrade_quote_validate") or 0)
+        stats = artifact.compliance_stats
+        expected = int(stats.get("extract_sections_expected") or 0)
+        covered = int(stats.get("extract_sections_covered") or 0)
+        if expected > 0:
+            coverage_pct = round(100.0 * covered / expected, 1)
+            incomplete_review = coverage_pct < 80.0
+    elif report.metadata:
+        rc = report.metadata.get("review_confidence") or {}
+        downgrade_validate = int(rc.get("downgrade_quote_validate") or 0)
 
-    return [
+    lines = [
         "## Executive summary",
         "",
         f"Reviewed **{reviewable_count}** contract sections against **{discovery_count}** discovered policies. "
         f"**{non_compliant}** non-compliant, **{critical}** critical, **{policy_conflict}** policy conflicts.",
+    ]
+    if coverage_pct is not None:
+        lines.append(
+            f"Obligation extract coverage: **{coverage_pct}%** of sections ({covered}/{expected})."
+        )
+    if incomplete_review:
+        lines.append(
+            "**Review incomplete:** section/obligation coverage below 80% — do not treat as full contract sign-off."
+        )
+    lines.append(
         f"Retrieval retried **{retrieval_retry}** section(s); **{backfill}** coverage backfill(s). "
         f"**{downgrade_validate}** finding(s) downgraded at compare quote validate; "
         f"**{ungrounded}** failed MCP quote grounding; **{guard_failed}** failed rationale guard; "
-        f"**{guard_inference}** inference-only (OK); **{quote_repaired}** quote(s) repaired.",
-    ]
+        f"**{guard_inference}** inference-only (OK); **{quote_repaired}** quote(s) repaired."
+    )
+    return lines
 
 
 def _render_ops_block(artifact: ReviewArtifact) -> list[str]:

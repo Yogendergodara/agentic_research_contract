@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from document_core.schemas.compliance import ComplianceStatus, Severity
+from document_core.schemas.compliance import ComplianceFinding, ComplianceStatus, Severity
 from review_agent.schemas.section_compare import SectionCompareItem
 from review_agent.services.finding_dedupe import (
+    arbitrate_findings,
     cap_compare_items_by_section,
     dedupe_compare_items,
     is_gap_compare_item,
@@ -146,7 +147,7 @@ def test_suppress_contradicted_non_compliant_across_sections() -> None:
     assert len(kept) == 2
 
 
-def test_suppress_same_section_topic_cluster_still_drops_nc() -> None:
+def test_suppress_same_section_topic_cluster_keeps_nc() -> None:
     compliant = _item(
         section_id="3.2",
         dimension_label="Secure Deletion",
@@ -162,7 +163,7 @@ def test_suppress_same_section_topic_cluster_still_drops_nc() -> None:
     kept, removed = suppress_contradicted_non_compliant([compliant, conflict])
     assert removed == 1
     assert len(kept) == 1
-    assert kept[0].status == ComplianceStatus.COMPLIANT
+    assert kept[0].status == ComplianceStatus.NON_COMPLIANT
 
 
 def test_suppress_contradicted_with_mismatched_dimension_labels() -> None:
@@ -197,6 +198,84 @@ def test_distinct_dimension_labels_not_clustered() -> None:
         "Security Measures Policy"
     )
     assert dimension_topic_key("Human Rights in Supply Chain") == "human rights"
+
+
+def test_arbitrate_findings_nc_beats_compliant_on_same_quote() -> None:
+    quote = "Vendor liability shall not exceed fees paid in the prior twelve months."
+    compliant = ComplianceFinding(
+        finding_id="f-ok",
+        dimension_id="7:liability",
+        dimension_label="Limitation of Liability",
+        status=ComplianceStatus.COMPLIANT,
+        severity=Severity.INFO,
+        contract_section_id="7",
+        contract_quote=quote,
+        rationale="Cap aligns with policy.",
+        metadata={"source": "section_compare"},
+    )
+    non_compliant = ComplianceFinding(
+        finding_id="f-nc",
+        dimension_id="7:liability",
+        dimension_label="Liability Cap",
+        status=ComplianceStatus.NON_COMPLIANT,
+        severity=Severity.CRITICAL,
+        contract_section_id="7",
+        contract_quote=quote,
+        rationale="Cap is below policy minimum.",
+        metadata={"source": "obligation_ipc"},
+    )
+    kept, removed = arbitrate_findings([compliant, non_compliant])
+    assert removed == 1
+    assert len(kept) == 1
+    assert kept[0].status == ComplianceStatus.NON_COMPLIANT
+    assert kept[0].severity == Severity.CRITICAL
+
+
+def test_arbitrate_findings_keeps_distinct_sections() -> None:
+    left = ComplianceFinding(
+        finding_id="f1",
+        dimension_id="2:term",
+        dimension_label="Termination Notice",
+        status=ComplianceStatus.NON_COMPLIANT,
+        contract_section_id="2",
+        contract_quote="Fifteen days notice required.",
+    )
+    right = ComplianceFinding(
+        finding_id="f2",
+        dimension_id="3:term",
+        dimension_label="Termination Notice",
+        status=ComplianceStatus.COMPLIANT,
+        contract_section_id="3",
+        contract_quote="Thirty days notice required.",
+    )
+    kept, removed = arbitrate_findings([left, right])
+    assert removed == 0
+    assert len(kept) == 2
+
+
+def test_arbitrate_findings_obligation_type_label_clusters_with_section() -> None:
+    quote = "The Vendor's total liability shall not exceed fees paid in the prior three months."
+    compliant = ComplianceFinding(
+        finding_id="f-obl",
+        dimension_id="7:liability_cap",
+        dimension_label="liability_cap",
+        status=ComplianceStatus.COMPLIANT,
+        contract_section_id="7",
+        contract_quote=quote,
+    )
+    non_compliant = ComplianceFinding(
+        finding_id="f-sec",
+        dimension_id="7:6",
+        dimension_label="Liability Cap Amount",
+        status=ComplianceStatus.NON_COMPLIANT,
+        severity=Severity.CRITICAL,
+        contract_section_id="7",
+        contract_quote=quote,
+    )
+    kept, removed = arbitrate_findings([compliant, non_compliant])
+    assert removed == 1
+    assert len(kept) == 1
+    assert kept[0].status == ComplianceStatus.NON_COMPLIANT
 
 
 def test_dedupe_retention_schedule_aliases() -> None:

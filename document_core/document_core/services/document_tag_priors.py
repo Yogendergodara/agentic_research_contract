@@ -4,7 +4,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from document_core.config import get_settings
 from document_core.schemas.taxonomy import BROAD_POLICY_CATEGORIES, normalize_categories
+from document_core.services.tag_quality_metrics import (
+    compute_tag_quality_metrics,
+    tag_quality_warnings,
+)
 
 
 @dataclass(frozen=True)
@@ -116,8 +121,10 @@ def assess_policy_tag_quality(
     section_categories: list[list[str]],
     tagger: str,
     document_union: list[str] | None = None,
+    tagger_broad_fallback_count: int = 0,
 ) -> list[str]:
     """Return ingest/sync warnings for weak or polluted policy tags."""
+    cfg = get_settings()
     warnings: list[str] = []
     if tagger == "keyword":
         warnings.append("tagger=keyword; re-sync with CATEGORY_TAGGER_MODE=llm recommended")
@@ -137,4 +144,18 @@ def assess_policy_tag_quality(
         if unexpected:
             warnings.append(f"unexpected_tags:{','.join(unexpected)}")
 
+    metrics = compute_tag_quality_metrics(
+        section_categories,
+        uniform_stamp_threshold=cfg.tag_quality_uniform_stamp_threshold,
+        tagger_broad_fallback_count=tagger_broad_fallback_count,
+    )
+    warnings.extend(
+        tag_quality_warnings(
+            metrics,
+            document_title=document_title,
+            max_broad_only_section_pct=cfg.tag_quality_max_broad_only_section_pct,
+            min_sections_for_broad_ratio=cfg.tag_quality_min_sections_for_ratio,
+            uniform_stamp_threshold=cfg.tag_quality_uniform_stamp_threshold,
+        )
+    )
     return warnings

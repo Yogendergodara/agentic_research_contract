@@ -428,7 +428,12 @@ def _build_sync_payload(
         p.get("title") or p.get("policy_ref")
         for p in policies
         if any(
-            "weak_tags" in w or "tagger=keyword" in w or w.startswith("unexpected_tags:")
+            "weak_tags" in w
+            or "tagger=keyword" in w
+            or w.startswith("unexpected_tags:")
+            or w.startswith("broad_only_sections:")
+            or w.startswith("over_stamp:")
+            or w.startswith("broad_fallback_heavy:")
             for w in (p.get("warnings") or [])
         )
     ]

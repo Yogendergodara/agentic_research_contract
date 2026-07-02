@@ -118,8 +118,23 @@ class CircuitBreaker:
 # Module-level singletons
 # ---------------------------------------------------------------------------
 
-_mcp_breaker = CircuitBreaker("mcp", failure_threshold=5, reset_timeout=60.0)
-_llm_breaker = CircuitBreaker("llm", failure_threshold=15, reset_timeout=60.0)
+_mcp_breaker: CircuitBreaker | None = None
+_llm_breaker: CircuitBreaker | None = None
+
+
+def _build_mcp_breaker() -> CircuitBreaker:
+    from review_agent.config import get_settings
+
+    cfg = get_settings()
+    return CircuitBreaker(
+        "mcp",
+        failure_threshold=max(1, cfg.mcp_circuit_breaker_failure_threshold),
+        reset_timeout=max(1.0, cfg.mcp_circuit_breaker_reset_seconds),
+    )
+
+
+def _build_llm_breaker() -> CircuitBreaker:
+    return CircuitBreaker("llm", failure_threshold=15, reset_timeout=60.0)
 
 
 def reset_breaker_open_events() -> None:
@@ -141,15 +156,24 @@ def breaker_open_events_mcp() -> int:
 
 
 def get_mcp_breaker() -> CircuitBreaker:
+    global _mcp_breaker  # noqa: PLW0603
+    if _mcp_breaker is None:
+        _mcp_breaker = _build_mcp_breaker()
     return _mcp_breaker
 
 
 def get_llm_breaker() -> CircuitBreaker:
+    global _llm_breaker  # noqa: PLW0603
+    if _llm_breaker is None:
+        _llm_breaker = _build_llm_breaker()
     return _llm_breaker
 
 
 def reset_all_breakers() -> None:
     """Reset both breakers (tests / settings reload)."""
-    _mcp_breaker.reset()
-    _llm_breaker.reset()
+    global _mcp_breaker, _llm_breaker  # noqa: PLW0603
+    if _mcp_breaker is not None:
+        _mcp_breaker.reset()
+    if _llm_breaker is not None:
+        _llm_breaker.reset()
     reset_breaker_open_events()

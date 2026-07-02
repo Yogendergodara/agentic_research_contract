@@ -53,6 +53,12 @@ def reset_llm_limiter() -> None:
     from review_agent.models.llm_key_pool import reset_llm_key_pool
 
     reset_llm_key_pool()
+    try:
+        from mistral_rate_limit import reset as reset_mistral_rate_limit
+
+        reset_mistral_rate_limit()
+    except ImportError:
+        pass
 
 
 def reset_limiter_rate_limit_events() -> None:
@@ -66,9 +72,40 @@ def get_llm_limiter_stats() -> dict[str, int]:
     from review_agent.models.llm_key_pool import get_key_pool_stats
 
     stats = get_key_pool_stats()
-    if _limiter is None:
-        return {"rate_limit_events": 0, **stats}
-    return {"rate_limit_events": _limiter.rate_limit_events, **stats}
+    base: dict[str, int] = {"rate_limit_events": 0, **stats}
+    if _limiter is not None:
+        base["rate_limit_events"] = _limiter.rate_limit_events
+    base.update(_external_rate_limit_stats())
+    return base
+
+
+def _external_rate_limit_stats() -> dict[str, int | float]:
+    """Optional Mistral proactive limiter (Legal/mistral_rate_limit/)."""
+    if _env("MISTRAL_RATE_LIMIT_ENABLED", "").lower() not in ("1", "true", "yes"):
+        return {}
+    try:
+        from mistral_rate_limit import get_stats
+
+        return get_stats()
+    except ImportError:
+        return {}
+
+
+async def _acquire_provider_rate_slot() -> None:
+    """Proactive Mistral pacing — external module, removable via env flag."""
+    if _env("MISTRAL_RATE_LIMIT_ENABLED", "").lower() not in ("1", "true", "yes"):
+        return
+    provider = _env("LLM_PROVIDER", "").lower()
+    if provider not in ("mistralai", "mistral"):
+        return
+    try:
+        from mistral_rate_limit import acquire_slot
+    except ImportError:
+        logger.debug("mistral_rate_limit not on PYTHONPATH; proactive throttle skipped")
+        return
+    wait = await acquire_slot()
+    if wait > 0.5:
+        logger.debug("Mistral rate slot acquired after %.2fs wait", wait)
 
 
 def _get_limiter() -> _ReviewLLMLimiter:
@@ -208,6 +245,11 @@ def _extract_json_object(text: str) -> dict[str, Any]:
     raise ValueError("expected JSON object")
 
 
+async def _ainvoke_with_rate_slot(model: BaseChatModel, messages: list[Any]) -> Any:
+    await _acquire_provider_rate_slot()
+    return await model.ainvoke(messages)
+
+
 async def _invoke_once(
     model: BaseChatModel,
     schema: type[T],
@@ -216,11 +258,10 @@ async def _invoke_once(
     user: str,
 ) -> T:
     """Single LLM attempt: structured output, then JSON parse fallback."""
+    messages = [SystemMessage(content=system), HumanMessage(content=user)]
     try:
         structured = model.with_structured_output(schema)
-        result = await structured.ainvoke(
-            [SystemMessage(content=system), HumanMessage(content=user)]
-        )
+        result = await _ainvoke_with_rate_slot(structured, messages)
         if isinstance(result, schema):
             return result
         return schema.model_validate(result)
@@ -230,9 +271,7 @@ async def _invoke_once(
         logger.debug("structured output failed, falling back to JSON parse: %s", exc)
 
     try:
-        response = await model.ainvoke(
-            [SystemMessage(content=system), HumanMessage(content=user)]
-        )
+        response = await _ainvoke_with_rate_slot(model, messages)
     except Exception as exc:  # noqa: BLE001
         if _is_rate_limit_error(exc):
             raise
@@ -241,9 +280,7 @@ async def _invoke_once(
     content = ""
     for body_attempt in range(2):
         if body_attempt > 0:
-            response = await model.ainvoke(
-                [SystemMessage(content=system), HumanMessage(content=user)]
-            )
+            response = await _ainvoke_with_rate_slot(model, messages)
         content = getattr(response, "content", "")
         if not isinstance(content, str):
             raise ValueError("LLM returned non-text content")

@@ -20,6 +20,7 @@ _HEADING_RE = re.compile(
 
 _INLINE_NUMBERED_RE = re.compile(r"^(\d+(?:\.\d+)+)\s+(.+)$")
 _SIMPLE_NUMBERED_RE = re.compile(r"^(\d+)\.\s+([A-Z].{2,120})$")
+_NUMBERED_SECTION_ID_RE = re.compile(r"^\d+$")
 _PAGE_FOOTER_RE = re.compile(r"(?im)^\s*page\s+\d+(\s+of\s+\d+)?\s*$")
 _SOFT_HYPHEN_BREAK_RE = re.compile(r"-\s*\n\s*")
 _EXCESS_BLANK_LINES_RE = re.compile(r"\n{4,}")
@@ -107,6 +108,7 @@ def parse_text_to_tree(
     flush_section()
 
     _dedupe_section_ids(sections)
+    sections = collapse_redundant_top_level_sections(sections, document_title=title)
 
     if not sections:
         sections.append(
@@ -239,6 +241,51 @@ def _dedupe_section_ids(sections: list[SectionNode]) -> None:
             visit(node.children)
 
     visit(sections)
+
+
+def _title_slug(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", (text or "").lower()).strip("_")[:48]
+
+
+def _section_has_substantive_duties(text: str) -> bool:
+    body = (text or "").strip()
+    if len(body) >= 120 and re.search(r"(?i)\bshall\b|\bmust\b|\bwill\s+pay\b|\bliable\b", body):
+        return True
+    return False
+
+
+def collapse_redundant_top_level_sections(
+    sections: list[SectionNode],
+    *,
+    document_title: str = "",
+) -> list[SectionNode]:
+    """Drop title-slug catch-alls and header-only preambles when numbered clauses exist."""
+    if not sections:
+        return sections
+    numbered = [node for node in sections if _NUMBERED_SECTION_ID_RE.match(node.section_id)]
+    if len(numbered) < 2:
+        return sections
+
+    doc_slug = _title_slug(document_title)
+    kept: list[SectionNode] = []
+    for node in sections:
+        sid = node.section_id
+        sid_slug = _title_slug(sid.replace("_", " "))
+        if sid == "preamble" and not _section_has_substantive_duties(node.text or ""):
+            continue
+        if not _NUMBERED_SECTION_ID_RE.match(sid):
+            if doc_slug and (sid_slug == doc_slug or sid_slug in doc_slug or doc_slug in sid_slug):
+                continue
+            title = (node.title or "").strip()
+            if (
+                title
+                and title == title.upper()
+                and len(title) >= 12
+                and not _section_has_substantive_duties(node.text or "")
+            ):
+                continue
+        kept.append(node)
+    return kept if kept else sections
 
 
 def _assess_confidence(sections: list[SectionNode], full_text: str) -> StructureConfidence:

@@ -15,6 +15,17 @@ class PolicySyncInput(BaseModel):
     text: str = Field(..., min_length=1)
 
 
+class TagQualitySummary(BaseModel):
+    section_count: int = 0
+    tag_distribution: dict[str, int] = Field(default_factory=dict)
+    broad_only_section_count: int = 0
+    broad_only_section_pct: float = 0.0
+    uniform_stamp: bool = False
+    dominant_tag_signature: list[str] = Field(default_factory=list)
+    dominant_signature_pct: float = 0.0
+    tagger_broad_fallback_count: int = 0
+
+
 class SyncPoliciesRequest(BaseModel):
     tenant_id: str = Field(..., min_length=1)
     policies: list[PolicySyncInput] = Field(..., min_length=1)
@@ -35,6 +46,7 @@ class PolicySyncResult(BaseModel):
     skipped: bool = False
     auto_tagged: bool = True
     tagger: str = "llm"
+    tag_quality: TagQualitySummary | None = None
 
 
 class SyncPoliciesPreflight(BaseModel):

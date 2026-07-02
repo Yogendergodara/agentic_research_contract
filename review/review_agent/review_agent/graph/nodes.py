@@ -108,19 +108,38 @@ async def contract_parser_node(state: ReviewState, client: DocumentMCPClient) ->
         title=title,
         parent_count=len(sections),
         child_count=0,
-        structure_confidence=StructureConfidence.HIGH,
+        structure_confidence=_infer_structure_confidence(sections),
         warnings=(
             ["loaded existing contract by document_id"]
             if not load_warnings
             else load_warnings
         ),
     )
+    parser_warnings = list(ingest_result.warnings)
+    if ingest_result.structure_confidence == StructureConfidence.LOW:
+        parser_warnings.append(
+            "contract structure_confidence=low: section split may be incomplete — review coverage limited"
+        )
     return {
         "contract_document_id": str(document_id),
         "ingest_result": ingest_result,
         "contract_sections": sections,
-        "warnings": list(ingest_result.warnings),
+        "warnings": parser_warnings + load_warnings,
     }
+
+
+def _infer_structure_confidence(sections: list) -> StructureConfidence:
+    count = len(sections)
+    total_chars = sum(len(getattr(section, "text", "") or "") for section in sections)
+    if count == 1 and total_chars > 3000:
+        return StructureConfidence.LOW
+    if count < 3 and total_chars > 5000:
+        return StructureConfidence.LOW
+    if count >= 5:
+        return StructureConfidence.HIGH
+    if count >= 2:
+        return StructureConfidence.MEDIUM
+    return StructureConfidence.LOW
 
 
 async def index_policies_node(state: ReviewState, client: DocumentMCPClient) -> dict[str, Any]:
@@ -259,15 +278,26 @@ async def _grounding_node_impl(
         }
         warnings.extend(coverage.warnings)
 
+    from review_agent.services.finding_dedupe import arbitrate_findings
+
+    grounded, grounding_arbitration_removed = arbitrate_findings(grounded)
+    compliance_stats = {
+        **dict(state.get("compliance_stats") or {}),
+        **grounding_stats,
+        **guard_stats,
+    }
+    if grounding_arbitration_removed:
+        prior = int(compliance_stats.get("finding_arbitration_removed") or 0)
+        compliance_stats["finding_arbitration_removed"] = prior + grounding_arbitration_removed
+        warnings.append(
+            f"post-grounding arbitrate removed {grounding_arbitration_removed} duplicate/contradictory finding(s)"
+        )
+
     return {
         "grounded_findings": grounded,
         "warnings": warnings,
         "section_coverage": section_coverage_meta,
-        "compliance_stats": {
-            **dict(state.get("compliance_stats") or {}),
-            **grounding_stats,
-            **guard_stats,
-        },
+        "compliance_stats": compliance_stats,
     }
 
 
@@ -277,7 +307,11 @@ async def report_node(state: ReviewState, client: DocumentMCPClient) -> dict[str
     ingest = state["ingest_result"]
     findings = state.get("grounded_findings") or []
     stats = dict(state.get("compliance_stats") or {})
-    stats["llm_rate_limit_events"] = get_llm_limiter_stats()["rate_limit_events"]
+    limiter_stats = get_llm_limiter_stats()
+    stats["llm_rate_limit_events"] = limiter_stats.get("rate_limit_events", 0)
+    for key, value in limiter_stats.items():
+        if key.startswith("mistral_rate_limit_"):
+            stats[key] = value
     from review_agent.services.mcp_search_cache import cache_stats
 
     stats.update(cache_stats())

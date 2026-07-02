@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
+from typing import Any
 
-from document_core.schemas.compliance import ComplianceStatus, Severity
+from document_core.schemas.compliance import ComplianceFinding, ComplianceStatus, Severity
 from review_agent.config import ReviewSettings, get_settings
 from review_agent.schemas.section_compare import SectionCompareItem
 
@@ -53,12 +54,37 @@ _DIMENSION_ALIASES: dict[str, frozenset[str]] = {
             "support and communication",
         }
     ),
+    "liability": frozenset(
+        {
+            "liability",
+            "liability cap",
+            "limitation of liability",
+            "liability cap amount",
+            "indirect damages",
+        }
+    ),
+    "confidentiality": frozenset(
+        {
+            "confidentiality",
+            "mutual confidentiality",
+            "confidential information",
+        }
+    ),
+    "data retention": frozenset(
+        {
+            "data retention",
+            "prompt deletion",
+            "deletion",
+            "personal data",
+        }
+    ),
 }
 
 
 def normalize_dimension_label(label: str) -> str:
     """Lowercase, strip punctuation, collapse whitespace."""
     cleaned = re.sub(r"[^\w\s]", " ", (label or "").strip().lower())
+    cleaned = cleaned.replace("_", " ")
     return " ".join(cleaned.split())
 
 
@@ -257,20 +283,23 @@ def suppress_contradicted_non_compliant(
 
     drop_ids: set[int] = set()
     for group in by_dimension.values():
-        compliant = [
+        non_compliant = [
             item
             for item in group
-            if item.status == ComplianceStatus.COMPLIANT and (item.contract_quote or "").strip()
+            if item.status == ComplianceStatus.NON_COMPLIANT and (item.contract_quote or "").strip()
         ]
-        if not compliant:
+        if not non_compliant:
             continue
         for item in group:
-            if item.status != ComplianceStatus.NON_COMPLIANT:
+            if item.status not in (
+                ComplianceStatus.COMPLIANT,
+                ComplianceStatus.INCONCLUSIVE,
+            ):
                 continue
-            for comp in compliant:
-                if item.section_id == comp.section_id or _quotes_overlap(
+            for nc in non_compliant:
+                if item.section_id == nc.section_id or _quotes_overlap(
                     item.contract_quote,
-                    comp.contract_quote,
+                    nc.contract_quote,
                 ):
                     drop_ids.add(id(item))
                     break
@@ -305,7 +334,7 @@ def prepare_compare_items_for_merge(
     warnings: list[str] = []
     if contradiction_removed:
         warnings.append(
-            f"suppressed {contradiction_removed} contradicted NON_COMPLIANT finding(s)"
+            f"suppressed {contradiction_removed} weaker finding(s) where NON_COMPLIANT on same topic/quote"
         )
     if equivalence_removed:
         warnings.append(
@@ -315,3 +344,63 @@ def prepare_compare_items_for_merge(
         warnings.append(f"deduped {dedupe_removed} duplicate compare item(s)")
     warnings.extend(cap_warnings)
     return capped, dedupe_removed, cap_removed, warnings
+
+
+_STATUS_ARBITRATION_RANK = {
+    ComplianceStatus.NON_COMPLIANT: 5,
+    ComplianceStatus.POLICY_CONFLICT: 4,
+    ComplianceStatus.INCONCLUSIVE: 3,
+    ComplianceStatus.COMPLIANT: 2,
+    ComplianceStatus.INSUFFICIENT_POLICY_CONTEXT: 1,
+}
+
+
+def _arbitration_rank(status: ComplianceStatus) -> int:
+    return _STATUS_ARBITRATION_RANK.get(status, 0)
+
+
+def _better_finding(left: ComplianceFinding, right: ComplianceFinding) -> ComplianceFinding:
+    if _arbitration_rank(left.status) != _arbitration_rank(right.status):
+        return left if _arbitration_rank(left.status) > _arbitration_rank(right.status) else right
+    if len(left.policy_quote or "") != len(right.policy_quote or ""):
+        return (
+            left
+            if len(left.policy_quote or "") >= len(right.policy_quote or "")
+            else right
+        )
+    return left
+
+
+def _findings_should_arbitrate(left: ComplianceFinding, right: ComplianceFinding) -> bool:
+    if left.contract_section_id != right.contract_section_id:
+        return False
+    if _quotes_overlap(left.contract_quote or "", right.contract_quote or ""):
+        return True
+    left_topic = dimension_topic_key(left.dimension_label or "")
+    right_topic = dimension_topic_key(right.dimension_label or "")
+    return bool(left_topic) and left_topic == right_topic
+
+
+def _coerce_finding(item: ComplianceFinding | dict[str, Any]) -> ComplianceFinding:
+    if isinstance(item, ComplianceFinding):
+        return item
+    return ComplianceFinding.model_validate(item)
+
+
+def arbitrate_findings(findings: list[ComplianceFinding]) -> tuple[list[ComplianceFinding], int]:
+    """Merge cross-path findings on same section/topic; worst substantive status wins."""
+    items = [_coerce_finding(item) for item in findings]
+    kept: list[ComplianceFinding] = []
+    removed = 0
+    for candidate in items:
+        merged = False
+        for index, existing in enumerate(kept):
+            if not _findings_should_arbitrate(existing, candidate):
+                continue
+            kept[index] = _better_finding(existing, candidate)
+            removed += 1
+            merged = True
+            break
+        if not merged:
+            kept.append(candidate)
+    return kept, removed

@@ -59,6 +59,14 @@ def test_obligation_boilerplate_governing_law():
         section_title="10.1 Governing Law",
         obligation_type="governing_law",
     )
+    assert not infer_obligation_boilerplate(
+        text=(
+            "This Agreement shall be governed by Wyoming law and the parties must "
+            "submit to exclusive jurisdiction in state courts."
+        ),
+        section_title="10.1 Governing Law",
+        obligation_type="governing_law",
+    )
 
 
 def test_obligation_boilerplate_notices():
@@ -107,6 +115,75 @@ async def test_obligation_mixed_section(monkeypatch):
     monkeypatch.setattr("review_agent.services.obligation_extract.invoke_structured", _mock_invoke)
     result = await extract_obligations_batch([section], settings=ReviewSettings())
     assert len(result.obligations) >= 2
+
+
+@pytest.mark.asyncio
+async def test_extract_backfill_missing_sections_in_batch(monkeypatch):
+    s1 = _section("1", "A", "Alpha obligation text here.")
+    s2 = _section("2", "B", "Beta obligation text here.")
+
+    async def _mock_invoke(model, schema, *, system, user):
+        from review_agent.schemas.obligation import (
+            BatchObligationExtractResult,
+            ObligationExtractItem,
+            SectionObligationExtractResult,
+        )
+
+        return BatchObligationExtractResult(
+            sections=[
+                SectionObligationExtractResult(
+                    section_id="1",
+                    obligations=[
+                        ObligationExtractItem(index=0, text="Alpha obligation text here."),
+                    ],
+                )
+            ]
+        )
+
+    monkeypatch.setattr("review_agent.services.obligation_extract.get_review_model", lambda **_kw: object())
+    monkeypatch.setattr("review_agent.services.obligation_extract.invoke_structured", _mock_invoke)
+    result = await extract_obligations_batch(
+        [s1, s2],
+        settings=ReviewSettings(obligation_extract_batch_size=2),
+    )
+    assert result.extract_sections_expected == 2
+    assert result.extract_sections_covered == 2
+    assert result.extract_section_backfill_count == 1
+    assert {ob.section_id for ob in result.obligations} == {"1", "2"}
+
+
+@pytest.mark.asyncio
+async def test_extract_backfill_disabled(monkeypatch):
+    s1 = _section("1", "A", "Alpha text.")
+    s2 = _section("2", "B", "Beta text.")
+
+    async def _mock_invoke(model, schema, *, system, user):
+        from review_agent.schemas.obligation import (
+            BatchObligationExtractResult,
+            ObligationExtractItem,
+            SectionObligationExtractResult,
+        )
+
+        return BatchObligationExtractResult(
+            sections=[
+                SectionObligationExtractResult(
+                    section_id="1",
+                    obligations=[ObligationExtractItem(index=0, text="Alpha text.")],
+                )
+            ]
+        )
+
+    monkeypatch.setattr("review_agent.services.obligation_extract.get_review_model", lambda **_kw: object())
+    monkeypatch.setattr("review_agent.services.obligation_extract.invoke_structured", _mock_invoke)
+    result = await extract_obligations_batch(
+        [s1, s2],
+        settings=ReviewSettings(
+            obligation_extract_batch_size=2,
+            obligation_extract_backfill_missing_sections=False,
+        ),
+    )
+    assert result.extract_sections_covered == 1
+    assert result.extract_section_backfill_count == 0
 
 
 @pytest.mark.asyncio

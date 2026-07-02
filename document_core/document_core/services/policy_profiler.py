@@ -26,6 +26,51 @@ def _parent_outline(nodes: list[SectionNode]) -> str:
     return "\n".join(lines) or "- (no sections)"
 
 
+def _representative_body_sample(
+    tree: DocumentTree,
+    *,
+    max_chars: int,
+    intro_chars: int,
+    min_section_chars: int,
+    max_section_chars: int,
+) -> str:
+    """Sample intro + per-parent-section excerpts — avoids missing tail content in long policies."""
+    canonical = (tree.canonical_text or "").strip()
+    if not canonical or len(canonical) <= max_chars:
+        return canonical
+
+    parts: list[str] = []
+    budget = max_chars
+    intro = canonical[: min(intro_chars, budget)]
+    if intro:
+        parts.append(intro)
+        budget -= len(intro)
+
+    parents = list(tree.sections or [])
+    if not parents or budget <= 0:
+        return "\n\n".join(parts)[:max_chars]
+
+    per_section = min(
+        max_section_chars,
+        max(min_section_chars, budget // max(len(parents), 1)),
+    )
+    for node in parents:
+        if budget <= 0:
+            break
+        title = (node.title or node.section_id or "").strip()
+        body = (node.text or "").strip()
+        snippet = body[:per_section]
+        if not snippet:
+            continue
+        chunk = f"[{node.section_id}: {title}]\n{snippet}"
+        if len(chunk) > budget:
+            chunk = chunk[:budget]
+        parts.append(chunk)
+        budget -= len(chunk) + 2
+
+    return "\n\n".join(parts)[:max_chars]
+
+
 def _keyword_profile(*, title: str, canonical_text: str) -> PolicyProfilerLLMResult:
     tokens = _TOKEN_RE.findall(f"{title} {canonical_text[:2000]}".lower())
     seen: set[str] = set()
@@ -82,7 +127,16 @@ async def profile_policy_tree(
     """Build catalog profile for a parsed policy tree."""
     cfg = settings or get_settings()
     title = (document_title or tree.title or "Policy").strip() or "Policy"
-    body_sample = (tree.canonical_text or "")[: cfg.policy_profiler_max_body_chars]
+    if cfg.policy_profiler_sample_mode == "representative":
+        body_sample = _representative_body_sample(
+            tree,
+            max_chars=cfg.policy_profiler_max_body_chars,
+            intro_chars=cfg.policy_profiler_intro_chars,
+            min_section_chars=cfg.policy_profiler_min_section_sample_chars,
+            max_section_chars=cfg.policy_profiler_max_section_sample_chars,
+        )
+    else:
+        body_sample = (tree.canonical_text or "")[: cfg.policy_profiler_max_body_chars]
     outline = _parent_outline(tree.sections)
 
     mode = cfg.policy_profiler_mode

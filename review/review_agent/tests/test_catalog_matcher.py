@@ -307,6 +307,73 @@ async def test_catalog_title_fallback_when_search_empty():
     assert client.search_policy_catalog.await_count >= 1
 
 
+@pytest.mark.asyncio
+async def test_catalog_search_cap_hit_marks_limit():
+    """IPC5-D2 — catalog search cap truncation is observable."""
+    from review_agent.services.routing_limits import (
+        catalog_search_cap_hit,
+        increment_catalog_search_calls,
+        reset_routing_limits,
+    )
+
+    reset_routing_limits()
+    for _ in range(2):
+        increment_catalog_search_calls()
+
+    doc_id = str(uuid4())
+    client = AsyncMock()
+    client.search_policy_catalog.return_value = [
+        CatalogSearchHit(document_id=doc_id, title="Security Policy", score=0.9),
+    ]
+    plan = ObligationRoutingPlan(
+        obligation_id="cap-o0",
+        search_queries=["q1", "q2", "q3", "q4"],
+        confidence=0.9,
+        routing_source="llm",
+    )
+    await match_obligation_to_catalog(
+        plan,
+        client=client,
+        tenant_id="tenant",
+        catalog_entries=[_entry(doc_id, "Security Policy")],
+        allowed_doc_ids={doc_id},
+        settings=ReviewSettings(max_catalog_search_calls_per_review=2),
+    )
+    assert catalog_search_cap_hit() is True
+    assert client.search_policy_catalog.await_count == 0
+
+
+@pytest.mark.asyncio
+async def test_catalog_search_cap_truncated_obligation_count():
+    from review_agent.services.routing_limits import (
+        catalog_search_cap_truncated_obligations,
+        increment_catalog_search_calls,
+        reset_routing_limits,
+    )
+
+    reset_routing_limits()
+    increment_catalog_search_calls()
+    increment_catalog_search_calls()
+    doc_id = str(uuid4())
+    client = AsyncMock()
+    client.search_policy_catalog.return_value = []
+    plan = ObligationRoutingPlan(
+        obligation_id="cap-o1",
+        search_queries=["q1", "q2", "q3"],
+        confidence=0.9,
+        routing_source="llm",
+    )
+    await match_obligation_to_catalog(
+        plan,
+        client=client,
+        tenant_id="tenant",
+        catalog_entries=[_entry(doc_id, "Security Policy")],
+        allowed_doc_ids={doc_id},
+        settings=ReviewSettings(max_catalog_search_calls_per_review=2),
+    )
+    assert catalog_search_cap_truncated_obligations() == 1
+
+
 def test_routing_golden_fixture_ipc_cases():
     cases = json.loads(_FIXTURE_PATH.read_text(encoding="utf-8"))
     ipc_cases = [c for c in cases if c.get("expected_route_decision") == "ipc"]

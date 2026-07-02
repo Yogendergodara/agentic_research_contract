@@ -1,0 +1,33 @@
+{
+  "id": "ssa",
+  "tenant_id": "ABC_Tec",
+  "contract_title": "SOFTWARE SUPPORT AGREEMENT",
+  "contract_type": "saas",
+  "contract_path": "software_support_agreement.txt",
+  "query": "Review this software support agreement against vendor management, information security, and data privacy policies",
+  "output": "software_support_agreement_vra_smoke.json",
+  "min_sections": 8,
+  "max_sections": 8,
+  "forbidden_section_ids": ["software_support_agreement"],
+  "min_nc": 1,
+  "policies": [
+    {
+      "policy_ref": "vmp-mini-001",
+      "title": "Vendor Management Policy (Mini)",
+      "policy_type": "vendor",
+      "path": "policies/vendor_management_mini.txt"
+    },
+    {
+      "policy_ref": "isp-mini-001",
+      "title": "Information Security Policy (Mini)",
+      "policy_type": "security",
+      "path": "policies/information_security_mini.txt"
+    },
+    {
+      "policy_ref": "dpp-mini-001",
+      "title": "Data Privacy & Protection Policy (Mini)",
+      "policy_type": "privacy",
+      "path": "policies/data_privacy_mini.txt"
+    }
+  ]
+}

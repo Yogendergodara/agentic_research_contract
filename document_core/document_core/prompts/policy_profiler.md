@@ -31,7 +31,7 @@ Document title: {document_title}
 Section outline:
 {section_outline}
 
-Body sample:
+Body sample (may include intro plus section excerpts from across the document):
 {body_sample}
 
 Return JSON only — no markdown fences, no explanation:

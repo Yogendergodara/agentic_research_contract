@@ -8,9 +8,18 @@ _planner_calls: ContextVar[int] = ContextVar("routing_planner_calls", default=0)
 _catalog_search_calls: ContextVar[int] = ContextVar("routing_catalog_search_calls", default=0)
 
 
+_catalog_search_cap_hit: ContextVar[bool] = ContextVar("routing_catalog_search_cap_hit", default=False)
+_catalog_search_cap_truncated: ContextVar[int] = ContextVar(
+    "routing_catalog_search_cap_truncated",
+    default=0,
+)
+
+
 def reset_routing_limits() -> None:
     _planner_calls.set(0)
     _catalog_search_calls.set(0)
+    _catalog_search_cap_hit.set(False)
+    _catalog_search_cap_truncated.set(0)
 
 
 def planner_calls() -> int:
@@ -31,3 +40,21 @@ def increment_catalog_search_calls() -> int:
     value = _catalog_search_calls.get() + 1
     _catalog_search_calls.set(value)
     return value
+
+
+def catalog_search_cap_hit() -> bool:
+    return _catalog_search_cap_hit.get()
+
+
+def mark_catalog_search_cap_hit() -> None:
+    _catalog_search_cap_hit.set(True)
+
+
+def increment_catalog_search_cap_truncated() -> int:
+    value = _catalog_search_cap_truncated.get() + 1
+    _catalog_search_cap_truncated.set(value)
+    return value
+
+
+def catalog_search_cap_truncated_obligations() -> int:
+    return _catalog_search_cap_truncated.get()

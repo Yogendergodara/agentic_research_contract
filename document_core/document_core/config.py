@@ -53,6 +53,13 @@ class DocumentCoreSettings(BaseSettings):
     policy_profiler_mode: Literal["auto", "llm", "keyword", "off"] = "llm"
     policy_profiler_model: str = "mistral-small-latest"
     policy_profiler_max_body_chars: int = 4000
+    policy_profiler_sample_mode: Literal["head", "representative"] = "representative"
+    policy_profiler_intro_chars: int = 800
+    policy_profiler_min_section_sample_chars: int = 200
+    policy_profiler_max_section_sample_chars: int = 500
+    tag_quality_max_broad_only_section_pct: float = 0.35
+    tag_quality_min_sections_for_ratio: int = 3
+    tag_quality_uniform_stamp_threshold: float = 0.80
 
     @field_validator("embedding_truncate_dim", mode="before")
     @classmethod

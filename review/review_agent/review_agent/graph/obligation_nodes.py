@@ -156,6 +156,13 @@ async def obligation_extract_node(
     result = await extract_obligations_batch(sections, settings=settings)
     obligations = list(result.obligations)
     warnings = list(result.warnings)
+    from review_agent.services.obligation_dedupe import dedupe_obligations_by_span
+
+    obligations, extract_dedupe_removed = dedupe_obligations_by_span(obligations)
+    if extract_dedupe_removed:
+        warnings.append(
+            f"obligation dedupe removed {extract_dedupe_removed} duplicate span(s)"
+        )
     cap_dropped_count = 0
     cap_dropped_section_ids: list[str] = []
     cap_mode = settings.obligation_cap_mode
@@ -197,6 +204,10 @@ async def obligation_extract_node(
         "extract_single_recovered": result.extract_single_recovered,
         "extract_fallback_count": sum(1 for item in obligations if item.extract_source == "fallback"),
         "extract_llm_count": sum(1 for item in obligations if item.extract_source == "llm"),
+        "extract_section_backfill_count": result.extract_section_backfill_count,
+        "extract_sections_expected": result.extract_sections_expected,
+        "extract_sections_covered": result.extract_sections_covered,
+        "extract_dedupe_removed": extract_dedupe_removed,
         "obligation_cap_dropped_count": cap_dropped_count,
         "obligation_cap_dropped_section_ids": cap_dropped_section_ids,
         "obligation_cap_mode": cap_mode,

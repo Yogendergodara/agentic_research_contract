@@ -6,6 +6,7 @@ import re
 from typing import Any
 from uuid import UUID
 
+from document_core.config import get_settings
 from document_core.schemas.chunk import DocumentKind, IngestRequest, ListSectionsRequest
 from document_core.schemas.policy_sync import (
     PolicySyncInput,
@@ -13,6 +14,7 @@ from document_core.schemas.policy_sync import (
     SyncPoliciesPreflight,
     SyncPoliciesRequest,
     SyncPoliciesResponse,
+    TagQualitySummary,
 )
 from document_core.schemas.registry import (
     DeletePolicyRequest,
@@ -23,6 +25,7 @@ from document_core.schemas.registry import (
 from document_core.schemas.taxonomy import normalize_categories
 from document_core.services.document_tag_priors import assess_policy_tag_quality
 from document_core.services.ingest import ingest_document
+from document_core.services.tag_quality_metrics import compute_tag_quality_metrics
 from document_core.services.registry import stable_policy_document_id
 from document_core.services.registry_async import (
     delete_policy_async,
@@ -33,6 +36,17 @@ from document_core.services.registry_async import (
 from document_core.services.search import list_sections
 from document_core.store.memory_store import get_store
 from document_core.store.protocol import DocumentStore
+
+
+def _is_weak_tag_warning(warning: str) -> bool:
+    return (
+        "weak_tags" in warning
+        or "tagger=keyword" in warning
+        or warning.startswith("unexpected_tags:")
+        or warning.startswith("broad_only_sections:")
+        or warning.startswith("over_stamp:")
+        or warning.startswith("broad_fallback_heavy:")
+    )
 
 
 def slug_policy_ref(prefix: str, title: str) -> str:
@@ -164,9 +178,12 @@ async def ingest_policy_structured(
     record = await get_policy_by_ref_async(tenant_id, policy_ref)
     cats: list[str] = []
     tagger = "keyword"
+    broad_fallback_count = 0
     if record is not None:
-        cats = normalize_categories((record.metadata or {}).get("categories"))
-        tagger = str((record.metadata or {}).get("tagger") or tagger)
+        meta = record.metadata or {}
+        cats = normalize_categories(meta.get("categories"))
+        tagger = str(meta.get("tagger") or tagger)
+        broad_fallback_count = int(meta.get("tagger_broad_fallback_count") or 0)
 
     indexed_sections = await list_sections(
         ListSectionsRequest(
@@ -180,13 +197,30 @@ async def ingest_policy_structured(
         normalize_categories((section.metadata or {}).get("categories"))
         for section in indexed_sections
     ]
+    cfg = get_settings()
+    metrics = compute_tag_quality_metrics(
+        section_cats,
+        uniform_stamp_threshold=cfg.tag_quality_uniform_stamp_threshold,
+        tagger_broad_fallback_count=broad_fallback_count,
+    )
     tag_warnings = assess_policy_tag_quality(
         document_title=policy.title,
         section_categories=section_cats,
         tagger=tagger,
         document_union=cats,
+        tagger_broad_fallback_count=broad_fallback_count,
     )
     merged_warnings = list(result.warnings or []) + tag_warnings
+    tag_quality = TagQualitySummary(
+        section_count=metrics.section_count,
+        tag_distribution=metrics.tag_distribution,
+        broad_only_section_count=metrics.broad_only_section_count,
+        broad_only_section_pct=metrics.broad_only_section_pct,
+        uniform_stamp=metrics.uniform_stamp,
+        dominant_tag_signature=list(metrics.dominant_tag_signature),
+        dominant_signature_pct=metrics.dominant_signature_pct,
+        tagger_broad_fallback_count=metrics.tagger_broad_fallback_count,
+    )
 
     return PolicySyncResult(
         policy_ref=policy_ref,
@@ -198,6 +232,7 @@ async def ingest_policy_structured(
         warnings=merged_warnings,
         auto_tagged=True,
         tagger=tagger,
+        tag_quality=tag_quality,
     )
 
 
@@ -246,10 +281,7 @@ async def sync_policies(
     weak_tag_policies = [
         p.title or p.policy_ref
         for p in results
-        if any(
-            "weak_tags" in w or "tagger=keyword" in w or w.startswith("unexpected_tags:")
-            for w in (p.warnings or [])
-        )
+        if any(_is_weak_tag_warning(w) for w in (p.warnings or []))
     ]
 
     return SyncPoliciesResponse(

@@ -79,6 +79,30 @@ def test_render_markdown_renders_degraded_count():
     assert "Zero-hit section IDs | 6, 7" in md
 
 
+def test_render_markdown_flags_incomplete_extract_coverage() -> None:
+    artifact = ReviewArtifact(
+        run_id="run-3",
+        tenant_id="demo",
+        contract_document_id=str(uuid.uuid4()),
+        contract_title="SSA",
+        compliance_stats={
+            "extract_sections_expected": 10,
+            "extract_sections_covered": 6,
+            "review_confidence": {"downgrade_quote_validate": 0},
+        },
+        ops=ReviewArtifactOps(),
+    )
+    report = ReviewReport(
+        tenant_id="demo",
+        contract_document_id=uuid.uuid4(),
+        contract_title="SSA",
+        findings=[],
+    )
+    md = render_markdown_report(report, artifact=artifact)
+    assert "Obligation extract coverage: **60.0%**" in md
+    assert "**Review incomplete:**" in md
+
+
 def test_render_markdown_without_artifact_still_works():
     report = ReviewReport(
         tenant_id="demo",

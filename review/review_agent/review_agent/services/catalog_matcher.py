@@ -12,7 +12,12 @@ from review_agent.schemas.routing_plan import CatalogMatchResult, ObligationRout
 from review_agent.services.catalog_registry import CatalogEntry
 from review_agent.services.catalog_match_recovery import taxonomy_recovery_candidates
 from review_agent.services.ipc3_gates import boilerplate_substantive_override
-from review_agent.services.routing_limits import catalog_search_calls, increment_catalog_search_calls
+from review_agent.services.routing_limits import (
+    catalog_search_calls,
+    increment_catalog_search_calls,
+    increment_catalog_search_cap_truncated,
+    mark_catalog_search_cap_hit,
+)
 
 _TOKEN_RE = re.compile(r"[a-z0-9]{3,}")
 
@@ -166,6 +171,8 @@ async def match_obligation_to_catalog(
             cfg.max_catalog_search_calls_per_review > 0
             and catalog_search_calls() >= cfg.max_catalog_search_calls_per_review
         ):
+            mark_catalog_search_cap_hit()
+            increment_catalog_search_cap_truncated()
             break
         increment_catalog_search_calls()
         hits = await client.search_policy_catalog(

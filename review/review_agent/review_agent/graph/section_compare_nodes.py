@@ -445,10 +445,15 @@ async def merge_section_findings_node(
         warnings.append(
             f"{len(promoted)} section(s) promoted to compare_omitted for final verify recovery."
         )
-    all_findings = obligation_findings + merged.findings
+    from review_agent.services.finding_dedupe import arbitrate_findings
+
+    all_findings, arbitration_removed = arbitrate_findings(obligation_findings + merged.findings)
     compliance_stats = dict(state.get("compliance_stats") or {})
     compliance_stats["recovery_compare_omitted_promoted"] = len(promoted)
     compliance_stats["recovery_compare_omitted_eligible"] = len(compare_omitted_ids)
+    if arbitration_removed:
+        compliance_stats["finding_arbitration_removed"] = arbitration_removed
+        warnings.append(f"arbitrated {arbitration_removed} duplicate/contradictory finding(s)")
     return {
         "findings": all_findings,
         "warnings": warnings,
@@ -534,6 +539,21 @@ async def final_gap_verify_node(
             "backfill_count": coverage.backfill_count,
         }
 
+    from review_agent.services.finding_dedupe import arbitrate_findings
+
+    merged_findings, gap_arbitration_removed = arbitrate_findings(merged_findings)
+    compliance_stats = {
+        **dict(state.get("compliance_stats") or {}),
+        "final_gap_verify": stats,
+        "section_coverage": section_coverage_meta,
+    }
+    prior_arbitration = int(compliance_stats.get("finding_arbitration_removed") or 0)
+    if gap_arbitration_removed:
+        compliance_stats["finding_arbitration_removed"] = prior_arbitration + gap_arbitration_removed
+        warnings.append(
+            f"post-gap arbitrate removed {gap_arbitration_removed} duplicate/contradictory finding(s)"
+        )
+
     updated_bundles = {k: v.model_dump(mode="json") for k, v in bundles.items()}
 
     return {
@@ -543,9 +563,5 @@ async def final_gap_verify_node(
         "section_coverage": section_coverage_meta,
         "superseded_finding_ids": list(dict.fromkeys(superseded_ids)),
         "warnings": warnings + coverage_warnings,
-        "compliance_stats": {
-            **dict(state.get("compliance_stats") or {}),
-            "final_gap_verify": stats,
-            "section_coverage": section_coverage_meta,
-        },
+        "compliance_stats": compliance_stats,
     }

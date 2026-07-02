@@ -109,3 +109,19 @@ def test_assess_aup_specific_union_not_weak() -> None:
         document_union=["access_control", "ip", "compliance"],
     )
     assert not any("weak_tags" in w for w in warnings)
+
+
+def test_assess_aup_broad_sections_warns_despite_union_specific() -> None:
+    warnings = assess_policy_tag_quality(
+        document_title="Atlassian Acceptable Use Policy",
+        section_categories=[
+            ["access_control", "ip"],
+            ["compliance", "security"],
+            ["compliance"],
+            ["compliance", "security"],
+        ],
+        tagger="llm",
+        document_union=["access_control", "ip", "compliance", "security"],
+    )
+    assert not any("weak_tags" in w for w in warnings)
+    assert any(w.startswith("broad_only_sections:") for w in warnings)

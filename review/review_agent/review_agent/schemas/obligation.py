@@ -41,3 +41,6 @@ class ObligationExtractResult(BaseModel):
     extract_batch_failures: int = 0
     extract_single_retries: int = 0
     extract_single_recovered: int = 0
+    extract_section_backfill_count: int = 0
+    extract_sections_expected: int = 0
+    extract_sections_covered: int = 0

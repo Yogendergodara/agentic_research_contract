@@ -67,6 +67,20 @@ def _lexical_overlap_passes(concept_overlap: float, settings: ReviewSettings) ->
     return concept_overlap >= settings.evidence_min_concept_overlap
 
 
+def _marginal_retrieval_defer_passes(
+    *,
+    max_score: float,
+    concept_overlap: float,
+    settings: ReviewSettings,
+) -> bool:
+    """Strong rerank + marginal lexical overlap — defer veto to compare LLM."""
+    if max_score < settings.evidence_min_score:
+        return False
+    if settings.evidence_min_concept_overlap <= 0:
+        return True
+    return concept_overlap >= settings.evidence_min_concept_overlap * 0.5
+
+
 def _rerank_bypass_passes(
     *,
     max_score: float,
@@ -81,10 +95,11 @@ def _rerank_bypass_passes(
         return False
     if routing_confidence < settings.evidence_rerank_bypass_min_confidence:
         return False
-    half_floor = settings.evidence_min_concept_overlap * 0.5
-    if settings.evidence_min_concept_overlap <= 0:
-        return True
-    return concept_overlap >= half_floor
+    return _marginal_retrieval_defer_passes(
+        max_score=max_score,
+        concept_overlap=concept_overlap,
+        settings=settings,
+    )
 
 
 def _semantic_overlap_passes(semantic_overlap: float | None, settings: ReviewSettings) -> bool:
@@ -158,6 +173,27 @@ def _catalog_strong_defer_passes(
     return max_score >= settings.evidence_min_score
 
 
+def _expand_exhausted_marginal_defer_passes(
+    *,
+    match: CatalogMatchResult,
+    hit_count: int,
+    max_score: float,
+    expand_round: int,
+    settings: ReviewSettings,
+) -> bool:
+    """IPC6 — expand done + fenced candidates + marginal score → compare LLM."""
+    if not settings.evidence_expand_exhausted_defer_enabled:
+        return False
+    if expand_round < settings.evidence_expand_max_rounds:
+        return False
+    if match.route_decision not in ("compare", "expand") or not match.candidate_doc_ids:
+        return False
+    if hit_count < settings.evidence_min_hits:
+        return False
+    floor = settings.evidence_min_score * settings.evidence_expand_exhausted_min_score_ratio
+    return max_score >= floor
+
+
 def _low_routing_rerank_defer_passes(
     *,
     obligation: ContractObligation,
@@ -187,6 +223,12 @@ def _low_routing_rerank_defer_passes(
         match=match,
         hit_count=hit_count,
         max_score=max_score,
+        settings=settings,
+    ):
+        return True
+    if _marginal_retrieval_defer_passes(
+        max_score=max_score,
+        concept_overlap=concept_overlap,
         settings=settings,
     ):
         return True
@@ -319,6 +361,19 @@ def evaluate_evidence_sufficiency(
             return base.model_copy(
                 update={"decision": "expand", "reason": "insufficient_evidence"},
             )
+        elif _low_routing_rerank_defer_passes(
+            obligation=obligation,
+            plan=plan,
+            match=match,
+            hit_count=hit_count,
+            max_score=max_score,
+            concept_overlap=overlap,
+            settings=cfg,
+            semantic_overlap=semantic_overlap,
+        ):
+            return base.model_copy(
+                update={"decision": "compare", "reason": "evidence_sufficient"},
+            )
         else:
             return base.model_copy(
                 update={"decision": "ipc", "reason": "low_routing_confidence"},
@@ -332,8 +387,29 @@ def evaluate_evidence_sufficiency(
             update={"decision": "expand", "reason": "insufficient_evidence"},
         )
 
+    if _expand_exhausted_marginal_defer_passes(
+        match=match,
+        hit_count=hit_count,
+        max_score=max_score,
+        expand_round=expand_round,
+        settings=cfg,
+    ):
+        return base.model_copy(
+            update={"decision": "compare", "reason": "evidence_sufficient"},
+        )
+
     reason = "insufficient_hits"
     if hit_count and max_score < cfg.evidence_min_score:
+        if _expand_exhausted_marginal_defer_passes(
+            match=match,
+            hit_count=hit_count,
+            max_score=max_score,
+            expand_round=expand_round,
+            settings=cfg,
+        ):
+            return base.model_copy(
+                update={"decision": "compare", "reason": "evidence_sufficient"},
+            )
         reason = "low_relevance_score"
     elif hit_count and not _lexical_overlap_passes(overlap, cfg):
         if _should_defer_to_compare(
@@ -349,6 +425,16 @@ def evaluate_evidence_sufficiency(
                 update={"decision": "compare", "reason": "evidence_sufficient"},
             )
         reason = "low_concept_overlap"
+    elif _expand_exhausted_marginal_defer_passes(
+        match=match,
+        hit_count=hit_count,
+        max_score=max_score,
+        expand_round=expand_round,
+        settings=cfg,
+    ):
+        return base.model_copy(
+            update={"decision": "compare", "reason": "evidence_sufficient"},
+        )
     return base.model_copy(update={"decision": "ipc", "reason": reason})
 
 

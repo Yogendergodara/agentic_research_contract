@@ -1,0 +1,32 @@
+{
+  "id": "vsa",
+  "tenant_id": "ABC_Tech",
+  "contract_title": "VENDOR SERVICES AGREEMENT",
+  "contract_type": "vendor",
+  "contract_path": "vendor_services_agreement.txt",
+  "query": "Review this vendor services agreement against information security, data privacy, and vendor management policies",
+  "output": "vendor_services_agreement_vra_smoke.json",
+  "min_sections": 15,
+  "forbidden_section_ids": ["vendor_services_agreement", "preamble"],
+  "min_nc": 0,
+  "policies": [
+    {
+      "policy_ref": "isp-001",
+      "title": "Information Security Policy",
+      "policy_type": "security",
+      "path": "policies/information_security_full.txt"
+    },
+    {
+      "policy_ref": "dpp-001",
+      "title": "Data Privacy & Protection Policy",
+      "policy_type": "privacy",
+      "path": "policies/data_privacy_full.txt"
+    },
+    {
+      "policy_ref": "vmp-001",
+      "title": "Vendor Management Policy",
+      "policy_type": "vendor",
+      "path": "policies/vendor_management_full.txt"
+    }
+  ]
+}
