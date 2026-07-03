@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from pathlib import Path
 
@@ -16,6 +17,7 @@ from review_agent.services.async_limits import gather_limited
 from review_agent.services.compare_failure_status import classify_compare_failure
 from review_agent.resilience.failure_policy import (
     get_current_review_posture,
+    is_rate_limited,
     note_batch_llm_failure,
     should_batch_single_retry,
 )
@@ -354,6 +356,107 @@ async def _invoke_compare_batch(
     )
 
 
+async def _invoke_single_section_compare_with_rate_retry(
+    section: IndexedChunk,
+    single_hits: dict[str, list[RetrievalHit]],
+    *,
+    contract_type: str | None,
+    memory_context: str,
+    single_ctx: str,
+    extra_context_by_section: dict[str, str] | None,
+    cfg: ReviewSettings,
+    playbook_hints_by_document: dict[str, PlaybookHints] | None,
+    categories_by_section: dict[str, list[str]] | None,
+) -> list[SectionCompareItem]:
+    """Single-section compare with optional cooldown retries on rate limit."""
+    sid = section.section_id
+    max_retries = (
+        cfg.compare_rate_limit_retry_max_per_section
+        if cfg.compare_rate_limit_retry_enabled
+        else 0
+    )
+    delay = cfg.compare_rate_limit_retry_delay_seconds
+    last_exc: Exception | None = None
+    for attempt in range(max_retries + 1):
+        try:
+            single_result = await _invoke_compare_batch(
+                [section],
+                single_hits,
+                contract_type=contract_type,
+                memory_context=memory_context,
+                extra_user_context=single_ctx,
+                extra_context_by_section=(
+                    {sid: extra_context_by_section[sid]}
+                    if extra_context_by_section and sid in extra_context_by_section
+                    else None
+                ),
+                cfg=cfg,
+                playbook_hints_by_document=playbook_hints_by_document,
+                categories_by_section=categories_by_section,
+            )
+            return list(single_result.items)
+        except FatalPipelineError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            last_exc = exc
+            if (
+                cfg.compare_rate_limit_retry_enabled
+                and is_rate_limited(exc)
+                and attempt < max_retries
+            ):
+                logger.info(
+                    "section compare rate limited for %s; sleeping %.1fs before retry %s/%s",
+                    sid,
+                    delay,
+                    attempt + 1,
+                    max_retries,
+                )
+                await asyncio.sleep(delay)
+                continue
+            raise
+    if last_exc is not None:
+        raise last_exc
+    return []
+
+
+async def _finish_compare_batch(
+    items: list[SectionCompareItem],
+    sections: list[IndexedChunk],
+    hits_by_section: dict[str, list[RetrievalHit]],
+    *,
+    contract_type: str | None,
+    memory_context: str,
+    extra_context_by_section: dict[str, str] | None,
+    cfg: ReviewSettings,
+    playbook_hints_by_document: dict[str, PlaybookHints] | None,
+    categories_by_section: dict[str, list[str]] | None,
+    warnings: list[str],
+    extra_stats: dict[str, int] | None = None,
+) -> tuple[list[SectionCompareItem], list[str]]:
+    from review_agent.services.compare_failed_recovery import apply_deferred_compare_failed_retry
+
+    finished, defer_warnings, defer_stats = await apply_deferred_compare_failed_retry(
+        items,
+        sections,
+        hits_by_section,
+        contract_type=contract_type,
+        memory_context=memory_context,
+        extra_context_by_section=extra_context_by_section,
+        cfg=cfg,
+        playbook_hints_by_document=playbook_hints_by_document,
+        categories_by_section=categories_by_section,
+        invoke_single_section_compare=_invoke_single_section_compare_with_rate_retry,
+    )
+    warnings.extend(defer_warnings)
+    if extra_stats is not None:
+        for key, value in defer_stats.items():
+            if isinstance(value, int):
+                extra_stats[key] = int(extra_stats.get(key, 0)) + value
+            else:
+                extra_stats[key] = value
+    return finished, warnings
+
+
 async def compare_section_batch(
     sections: list[IndexedChunk],
     hits_by_section: dict[str, list[RetrievalHit]],
@@ -367,6 +470,7 @@ async def compare_section_batch(
     quote_stats: dict[str, int] | None = None,
     related_by_section: dict | None = None,
     categories_by_section: dict[str, list[str]] | None = None,
+    extra_stats: dict[str, int] | None = None,
 ) -> tuple[list[SectionCompareItem], list[str]]:
     cfg = settings or get_settings()
     if not sections:
@@ -423,15 +527,25 @@ async def compare_section_batch(
         raise
     except LLMUnavailableError as exc:
         logger.warning("section compare LLM unavailable: %s", exc)
-        return (
-            _failure_items(
-                sections,
-                reason=str(exc),
-                hits_by_section=hits_by_section,
-                transient_inconclusive=cfg.compare_failure_transient_inconclusive,
-                obligation_section_cutover_mode=cfg.obligation_section_cutover_mode,
-            ),
-            warnings,
+        failure = _failure_items(
+            sections,
+            reason=str(exc),
+            hits_by_section=hits_by_section,
+            transient_inconclusive=cfg.compare_failure_transient_inconclusive,
+            obligation_section_cutover_mode=cfg.obligation_section_cutover_mode,
+        )
+        return await _finish_compare_batch(
+            failure,
+            sections,
+            hits_by_section,
+            contract_type=contract_type,
+            memory_context=memory_context,
+            extra_context_by_section=extra_context_by_section,
+            cfg=cfg,
+            playbook_hints_by_document=playbook_hints_by_document,
+            categories_by_section=categories_by_section,
+            warnings=warnings,
+            extra_stats=extra_stats,
         )
     except Exception as exc:  # noqa: BLE001
         logger.warning("section compare LLM failed: %s", exc)
@@ -451,22 +565,19 @@ async def compare_section_batch(
                 if extra_context_by_section and sid in extra_context_by_section:
                     single_ctx = extra_context_by_section[sid]
                 try:
-                    single_result = await _invoke_compare_batch(
-                        [section],
-                        single_hits,
-                        contract_type=contract_type,
-                        memory_context=memory_context,
-                        extra_user_context=single_ctx,
-                        extra_context_by_section=(
-                            {sid: extra_context_by_section[sid]}
-                            if extra_context_by_section and sid in extra_context_by_section
-                            else None
-                        ),
-                        cfg=cfg,
-                        playbook_hints_by_document=playbook_hints_by_document,
-                        categories_by_section=categories_by_section,
+                    retry_items.extend(
+                        await _invoke_single_section_compare_with_rate_retry(
+                            section,
+                            single_hits,
+                            contract_type=contract_type,
+                            memory_context=memory_context,
+                            single_ctx=single_ctx,
+                            extra_context_by_section=extra_context_by_section,
+                            cfg=cfg,
+                            playbook_hints_by_document=playbook_hints_by_document,
+                            categories_by_section=categories_by_section,
+                        )
                     )
-                    retry_items.extend(single_result.items)
                 except FatalPipelineError:
                     raise
                 except Exception as single_exc:  # noqa: BLE001
@@ -495,16 +606,38 @@ async def compare_section_batch(
                 ),
                 warnings=warnings,
             )
-            return normalized, warnings
-        return (
-            _failure_items(
+            return await _finish_compare_batch(
+                normalized,
                 sections,
-                reason=str(exc),
-                hits_by_section=hits_by_section,
-                transient_inconclusive=cfg.compare_failure_transient_inconclusive,
-                obligation_section_cutover_mode=cfg.obligation_section_cutover_mode,
-            ),
-            warnings,
+                hits_by_section,
+                contract_type=contract_type,
+                memory_context=memory_context,
+                extra_context_by_section=extra_context_by_section,
+                cfg=cfg,
+                playbook_hints_by_document=playbook_hints_by_document,
+                categories_by_section=categories_by_section,
+                warnings=warnings,
+                extra_stats=extra_stats,
+            )
+        failure = _failure_items(
+            sections,
+            reason=str(exc),
+            hits_by_section=hits_by_section,
+            transient_inconclusive=cfg.compare_failure_transient_inconclusive,
+            obligation_section_cutover_mode=cfg.obligation_section_cutover_mode,
+        )
+        return await _finish_compare_batch(
+            failure,
+            sections,
+            hits_by_section,
+            contract_type=contract_type,
+            memory_context=memory_context,
+            extra_context_by_section=extra_context_by_section,
+            cfg=cfg,
+            playbook_hints_by_document=playbook_hints_by_document,
+            categories_by_section=categories_by_section,
+            warnings=warnings,
+            extra_stats=extra_stats,
         )
 
     normalized = _postprocess_compare_items(
@@ -518,7 +651,19 @@ async def compare_section_batch(
         ),
         warnings=warnings,
     )
-    return normalized, warnings
+    return await _finish_compare_batch(
+        normalized,
+        sections,
+        hits_by_section,
+        contract_type=contract_type,
+        memory_context=memory_context,
+        extra_context_by_section=extra_context_by_section,
+        cfg=cfg,
+        playbook_hints_by_document=playbook_hints_by_document,
+        categories_by_section=categories_by_section,
+        warnings=warnings,
+        extra_stats=extra_stats,
+    )
 
 
 async def compare_all_sections(
@@ -586,7 +731,8 @@ async def compare_all_sections(
 
     async def run_batch(batch: list[IndexedChunk]):
         batch_hits = {s.section_id: filtered_hits.get(s.section_id, []) for s in batch}
-        return await compare_section_batch(
+        batch_defer_stats: dict[str, int] = {}
+        result = await compare_section_batch(
             batch,
             batch_hits,
             contract_type=contract_type,
@@ -596,8 +742,12 @@ async def compare_all_sections(
             quote_stats=quote_stats,
             related_by_section=related_by_section,
             categories_by_section=categories_by_section,
+            extra_stats=batch_defer_stats,
         )
+        defer_stats_agg.update(batch_defer_stats)
+        return result
 
+    defer_stats_agg: dict[str, int] = {}
     results = await gather_limited(
         [run_batch(batch) for batch in batches],
         limit=cfg.section_compare_concurrency,
@@ -642,5 +792,6 @@ async def compare_all_sections(
         "compare_est_tokens_max_batch": est_max,
         "compare_token_pack_mode": cfg.compare_token_pack_mode,
         "compare_token_budget_mode": cfg.compare_token_budget_mode,
+        **defer_stats_agg,
     }
     return all_items, all_warnings, stats

@@ -152,6 +152,7 @@ async def test_guard_skips_compliant_when_non_compliant_only(monkeypatch):
         settings=ReviewSettings(
             guard_pass_enabled=True,
             guard_pass_non_compliant_only=True,
+            guard_pass_grounded_compliant_enabled=False,
         ),
     )
 

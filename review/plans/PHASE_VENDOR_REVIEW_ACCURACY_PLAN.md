@@ -19,7 +19,7 @@
 | R7 | Obligation + section findings concatenated without merge | Call arbitrate in `merge_section_findings_node` | `section_compare_nodes.py` |
 | R8 | Summary reports 0 NC without coverage context | Coverage + incomplete-review line in executive summary | `reports/generator.py` |
 
-**Out of scope (P1 follow-up):** `legacy_parallel` cutover guard, LLM clause-split fallback, full vendor SSA fixture in CI.
+**Out of scope (P1 follow-up):** `legacy_parallel` cutover guard, LLM clause-split 6-fallback, full vendor SSA fixture in CI.
 
 ---
 

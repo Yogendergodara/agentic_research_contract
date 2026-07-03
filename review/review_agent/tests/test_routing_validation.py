@@ -10,6 +10,38 @@ from review_agent.schemas.obligation_compare import ObligationCompareItem
 from review_agent.services.routing_validation import validate_obligation_compare_items
 
 
+def test_validate_incompatible_policy_family_payment_vs_security():
+    isp = str(uuid4())
+    item = ObligationCompareItem(
+        obligation_id="4-o0",
+        section_id="4",
+        policy_document_id=isp,
+        status=ComplianceStatus.COMPLIANT,
+        dimension_label="payment",
+        rationale="Payment obligation aligns with security policy financial controls.",
+    )
+    validated, warnings, rejected = validate_obligation_compare_items(
+        [item],
+        obligations_by_id={
+            "4-o0": ContractObligation(
+                obligation_id="4-o0",
+                section_id="4",
+                text="Pay fees within thirty days.",
+                obligation_type="payment",
+            )
+        },
+        allowed_doc_ids={isp},
+        candidate_doc_ids_by_obligation={"4-o0": {isp}},
+        section_categories_by_id={"4": ["payment"]},
+        section_titles_by_id={"4": "Fees and Payment"},
+        policy_categories_by_doc={isp: ["security", "vendor_security"]},
+    )
+    assert rejected == 1
+    assert validated[0].status == ComplianceStatus.INSUFFICIENT_POLICY_CONTEXT
+    assert "incompatible_policy_family" in validated[0].rationale
+    assert warnings
+
+
 def test_validate_invented_policy_blocked():
     allowed = {str(uuid4())}
     candidate = str(uuid4())

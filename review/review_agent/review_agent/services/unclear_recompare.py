@@ -138,6 +138,8 @@ def eligible_for_unclear_recompare(finding: ComplianceFinding) -> bool:
         source = str((finding.metadata or {}).get("source") or "")
         if source not in ("playbook_compare", "section_compare_failed"):
             return False
+        if source == "section_compare_failed":
+            return bool(finding.contract_section_id)
         return _has_policy_context(finding)
     return True
 

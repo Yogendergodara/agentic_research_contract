@@ -66,6 +66,58 @@ def test_filter_keep_best_fallback_legacy():
     assert len(relevant) == 1
 
 
+def test_payment_incompatible_with_privacy_only_policy():
+    privacy_hit = _parent_hit(
+        doc_id=SEC_DOC,
+        title="Data Protection Policy",
+        categories=["privacy", "data_subject_rights"],
+    )
+    assert is_incompatible_hit(["payment"], "Payment Terms", privacy_hit)
+    relevant, dropped = filter_hits_by_relevance(
+        [privacy_hit],
+        section_categories=["payment"],
+        section_title="Payment Terms",
+        min_score=0.2,
+        keep_best_fallback=False,
+        require_specific_overlap=True,
+    )
+    assert relevant == []
+    assert dropped == [privacy_hit]
+
+
+def test_force_majeure_incompatible_with_security_policy():
+    sec_hit = _parent_hit(
+        doc_id=SEC_DOC,
+        title="Security Standards",
+        categories=["security", "encryption"],
+    )
+    assert is_incompatible_hit(["general"], "Force Majeure", sec_hit)
+
+
+def test_notices_incompatible_with_security_policy():
+    sec_hit = _parent_hit(
+        doc_id=SEC_DOC,
+        title="Access Control",
+        categories=["security", "access_control"],
+    )
+    assert is_incompatible_hit(["general"], "Notices", sec_hit)
+
+
+def test_payment_incompatible_policy_categories():
+    from review_agent.services.retrieval_relevance import is_incompatible_policy_categories
+
+    assert is_incompatible_policy_categories(
+        ["payment"],
+        "Fees and Payment",
+        ["security", "vendor_security"],
+    )
+    assert not is_incompatible_policy_categories(
+        ["payment"],
+        "Fees and Payment",
+        ["payment", "procurement"],
+    )
+
+
 def test_governing_law_incompatible_with_incident_response():
     ir_hit = _parent_hit(
         doc_id=IR_DOC,

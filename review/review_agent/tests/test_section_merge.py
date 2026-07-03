@@ -47,6 +47,8 @@ def test_merge_adds_no_policy_gap():
     assert len(merged.findings) == 1
     assert merged.findings[0].status == ComplianceStatus.INSUFFICIENT_POLICY_CONTEXT
     assert merged.findings[0].metadata.get("gap_type") == "no_policy"
+    assert merged.findings[0].metadata.get("policy_recommendations")
+    assert "Privacy" in (merged.findings[0].rationale or "")
     assert merged.gap_section_ids == ["s2"]
     assert merged.warnings
 

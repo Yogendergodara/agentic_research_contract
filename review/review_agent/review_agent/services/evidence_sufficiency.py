@@ -337,7 +337,31 @@ def evaluate_evidence_sufficiency(
     ):
         gates_pass = True
 
+    if (
+        plan.confidence < cfg.obligation_compare_min_routing_confidence
+        and gates_pass
+        and not _catalog_strong_defer_passes(
+            match=match,
+            hit_count=hit_count,
+            max_score=max_score,
+            settings=cfg,
+        )
+    ):
+        gates_pass = False
+
     if plan.confidence < cfg.routing_ipc_max_confidence:
+        if (
+            plan.confidence < cfg.obligation_compare_min_routing_confidence
+            and not _catalog_strong_defer_passes(
+                match=match,
+                hit_count=hit_count,
+                max_score=max_score,
+                settings=cfg,
+            )
+        ):
+            return base.model_copy(
+                update={"decision": "ipc", "reason": "low_routing_confidence"},
+            )
         candidates = _candidate_doc_ids(match, bundle)
         if gates_pass:
             pass

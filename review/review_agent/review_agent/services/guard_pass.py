@@ -43,6 +43,12 @@ def _should_guard(finding: ComplianceFinding, settings: ReviewSettings) -> bool:
     if meta.get("guard_failed"):
         return False
 
+    if settings.guard_pass_grounded_compliant_enabled:
+        if finding.status == ComplianceStatus.COMPLIANT and finding.grounded is True:
+            if (finding.policy_quote or "").strip() and (finding.rationale or "").strip():
+                if finding.contract_quote or finding.policy_quote:
+                    return True
+
     prior_nc = meta.get("prior_status") == ComplianceStatus.NON_COMPLIANT.value
     ungrounded_nc_kept = (
         finding.status == ComplianceStatus.NON_COMPLIANT

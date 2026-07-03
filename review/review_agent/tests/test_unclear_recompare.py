@@ -75,13 +75,13 @@ def test_classify_compare_failed():
     assert eligible_for_unclear_recompare(finding)
 
 
-def test_compare_failed_requires_policy_context():
+def test_compare_failed_eligible_with_section_id_only():
     finding = _finding(
         rationale="Section compare failed: timeout",
         metadata={"source": "section_compare_failed", "gap_type": "compare_failed"},
     )
     assert classify_unclear_finding(finding) == "compare_failed"
-    assert not eligible_for_unclear_recompare(finding)
+    assert eligible_for_unclear_recompare(finding)
 
 
 def test_classify_rate_limited():

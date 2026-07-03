@@ -91,13 +91,56 @@ async def test_grounding_downgrades_instead_of_drop(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_grounding_keep_status_flag_default(monkeypatch):
+async def test_grounding_default_downgrades_ungrounded(monkeypatch):
     monkeypatch.setattr(
         "review_agent.graph.nodes.get_settings",
         lambda: ReviewSettings(
             grounding_rerun_coverage=False,
             quote_repair_enabled=False,
             guard_pass_enabled=False,
+            grounding_downgrade_mode="inconclusive",
+            verdict_trust_gates_enabled=False,
+        ),
+    )
+    client = MagicMock()
+    client.verify_quote = AsyncMock(
+        return_value=GroundingCheckResult(
+            grounded=False,
+            quote="bad quote not in doc",
+            normalized_quote="bad quote not in doc",
+        )
+    )
+    client.verify_policy_quote = AsyncMock(
+        return_value=GroundingCheckResult(
+            grounded=True,
+            quote="policy quote",
+            normalized_quote="policy quote",
+        )
+    )
+
+    state = {
+        "tenant_id": "demo",
+        "ingest_result": _ingest_result(),
+        "findings": [_finding()],
+        "indexed_policies": [],
+    }
+    result = await grounding_node(state, client)
+    grounded = result["grounded_findings"]
+    assert len(grounded) == 1
+    assert grounded[0].status == ComplianceStatus.INCONCLUSIVE
+    assert grounded[0].metadata.get("grounding_failed") is True
+
+
+@pytest.mark.asyncio
+async def test_grounding_keep_status_flag_explicit(monkeypatch):
+    monkeypatch.setattr(
+        "review_agent.graph.nodes.get_settings",
+        lambda: ReviewSettings(
+            grounding_rerun_coverage=False,
+            quote_repair_enabled=False,
+            guard_pass_enabled=False,
+            grounding_downgrade_mode="keep_status_flag",
+            verdict_trust_gates_enabled=False,
         ),
     )
     client = MagicMock()
@@ -221,6 +264,7 @@ async def test_grounding_keeps_compliant_with_empty_policy_quote(monkeypatch):
             grounding_relax_compliant_empty_policy=True,
             quote_repair_enabled=False,
             guard_pass_enabled=False,
+            verdict_trust_gates_enabled=False,
         ),
     )
     client = MagicMock()

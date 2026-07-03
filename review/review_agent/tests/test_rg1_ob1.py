@@ -278,8 +278,8 @@ def test_ipc_fallback_section_ids_from_evidence():
     assert "10.1" not in ipc_only
 
 
-def test_ipc_fallback_for_cutover_prefers_evidence_regardless_of_pipeline_mode():
-    """PG-2: evidence-based ipc_fallback when obligation_evidence_by_id is populated."""
+def test_ipc_fallback_for_cutover_prefers_obligation_findings_when_present():
+    """SC-2: post-obligation finding outcomes drive ipc_fallback in serial_hybrid."""
     from review_agent.config import ReviewSettings
     from review_agent.graph.section_compare_nodes import _ipc_fallback_section_ids_for_cutover
     from review_agent.schemas.evidence_sufficiency import EvidenceSufficiencyResult
@@ -307,7 +307,7 @@ def test_ipc_fallback_for_cutover_prefers_evidence_regardless_of_pipeline_mode()
                 "dimension_id": "10.1:obl",
                 "dimension_label": "Law",
                 "status": "INSUFFICIENT_POLICY_CONTEXT",
-                "severity": "INFO",
+                "severity": "info",
                 "contract_section_id": "10.1",
                 "rationale": "would differ if obligation path used",
             }
@@ -315,5 +315,5 @@ def test_ipc_fallback_for_cutover_prefers_evidence_regardless_of_pipeline_mode()
     }
     serial = ReviewSettings(review_pipeline_mode="serial")
     parallel = ReviewSettings(review_pipeline_mode="parallel_hybrid")
-    assert _ipc_fallback_section_ids_for_cutover(state, serial) == {"2.3"}
-    assert _ipc_fallback_section_ids_for_cutover(state, parallel) == {"2.3"}
+    assert _ipc_fallback_section_ids_for_cutover(state, serial) == {"10.1", "2.3"}
+    assert _ipc_fallback_section_ids_for_cutover(state, parallel) == {"10.1", "2.3"}

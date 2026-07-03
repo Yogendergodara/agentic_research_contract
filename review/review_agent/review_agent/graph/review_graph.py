@@ -12,7 +12,12 @@ from langgraph.graph import END, START, StateGraph
 
 from review_agent.clients.document_client import DocumentMCPClient
 from review_agent.clients.memory_client import MemoryMCPClient
-from review_agent.config import ReviewSettings, build_runtime_settings_snapshot, get_settings
+from review_agent.config import (
+    ReviewSettings,
+    build_runtime_settings_snapshot,
+    get_settings,
+    set_runtime_review_override,
+)
 from review_agent.graph.obligation_nodes import obligation_extract_node
 from review_agent.graph.obligation_compare_nodes import obligation_compare_node
 from review_agent.graph.obligation_retrieval_nodes import (
@@ -42,6 +47,10 @@ from review_agent.observability.logging import configure_review_logging
 from review_agent.observability.metrics import configure_metrics, record_review_duration
 from review_agent.observability.timing import wrap_node
 from review_agent.services.pipeline_mode import hybrid_obligation_path_active, parallel_pipeline_active
+from review_agent.services.runtime_review_adjustment import (
+    apply_runtime_review_adjustments,
+    estimate_reviewable_section_count,
+)
 from review_agent.services.review_preflight import run_review_preflight
 from review_agent.state.review_state import ReviewState
 
@@ -234,6 +243,15 @@ async def run_review(
     configure_review_logging(json_logs=settings.review_log_json)
     configure_metrics(settings.review_metrics_enabled)
 
+    section_count = estimate_reviewable_section_count(contract_text)
+    adjusted_settings, runtime_warnings = apply_runtime_review_adjustments(
+        settings,
+        reviewable_sections=section_count,
+    )
+    if adjusted_settings is not settings:
+        set_runtime_review_override(adjusted_settings)
+        settings = adjusted_settings
+
     parsed_doc_id, normalized_policy_ids, input_warnings = validate_review_inputs(
         contract_document_id=contract_document_id,
         contract_text=contract_text,
@@ -280,7 +298,7 @@ async def run_review(
             "discovered_policy_document_ids": [],
             "discovery_warnings": [],
             "findings": [],
-            "warnings": input_warnings + preflight_warnings,
+            "warnings": input_warnings + preflight_warnings + runtime_warnings,
             "memory_context": memory_context,
             "memory_hits": [],
             "section_retrieval_by_id": {},
@@ -312,4 +330,6 @@ async def run_review(
         logger.info("review_completed wall_ms=%s wiring=%s", wall_ms, wiring)
         return result
     finally:
+        set_runtime_review_override(None)
+        get_settings.cache_clear()
         clear_review_context()

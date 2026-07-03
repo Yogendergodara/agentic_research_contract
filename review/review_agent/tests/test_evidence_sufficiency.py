@@ -659,3 +659,31 @@ def test_expand_exhausted_defer_disabled_ipc():
     )
     assert result.decision == "ipc"
     assert result.reason == "low_relevance_score"
+
+
+def test_weak_routing_confidence_blocks_compare_without_catalog_strong():
+    ob = _obligation()
+    plan = ObligationRoutingPlan(
+        obligation_id=ob.obligation_id,
+        confidence=0.25,
+        concepts=["incident", "notification"],
+    )
+    match = CatalogMatchResult(obligation_id=ob.obligation_id, route_decision="compare")
+    bundle = ObligationRetrievalBundle(
+        obligation_id=ob.obligation_id,
+        section_id=ob.section_id,
+        policy_hits=[_hit(score=0.9), _hit(score=0.85)],
+    )
+    result = evaluate_evidence_sufficiency(
+        obligation=ob,
+        plan=plan,
+        match=match,
+        bundle=bundle,
+        settings=ReviewSettings(
+            evidence_min_score=0.35,
+            obligation_compare_min_routing_confidence=0.35,
+            evidence_catalog_strong_defer_enabled=True,
+        ),
+    )
+    assert result.decision == "ipc"
+    assert result.reason == "low_routing_confidence"

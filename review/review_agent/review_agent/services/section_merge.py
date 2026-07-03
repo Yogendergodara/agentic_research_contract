@@ -11,7 +11,12 @@ from document_core.schemas.compliance import ComplianceFinding, ComplianceStatus
 from review_agent.config import ReviewSettings, get_settings
 from review_agent.schemas.section_compare import SectionCompareItem
 from review_agent.schemas.section_retrieval import SectionRetrievalBundle
+from review_agent.services.catalog_gap_recommendations import (
+    format_policy_recommendation_suffix,
+    policy_recommendations_for_categories,
+)
 from review_agent.services.finding_dedupe import dedupe_compare_items, prepare_compare_items_for_merge
+from review_agent.services.ipc_classification import apply_ipc_reason_metadata
 from review_agent.services.playbook_context import PlaybookHints
 from review_agent.services.section_gap_status import resolve_gap_finding_status
 from review_agent.services.quote_validate import QUOTE_VALIDATE_DOWNGRADE_MARKER
@@ -95,6 +100,8 @@ def section_items_to_findings(
             ComplianceStatus.NON_COMPLIANT,
         ) and (item.contract_quote or item.policy_quote):
             metadata["quote_validated_at_compare"] = True
+        if item.status == ComplianceStatus.INSUFFICIENT_POLICY_CONTEXT:
+            metadata = apply_ipc_reason_metadata({**metadata, "rationale": rationale})
 
         findings.append(
             ComplianceFinding(
@@ -157,6 +164,14 @@ def findings_for_no_policy_sections(
             suffix = ""
         if suffix:
             rationale = f"{rationale.rstrip('.')}.{suffix}"
+        section_title = (section.title if section else "") or ""
+        recommendations = policy_recommendations_for_categories(
+            list(bundle.categories or []),
+            section_title=section_title,
+        )
+        rec_suffix = format_policy_recommendation_suffix(recommendations)
+        if rec_suffix:
+            rationale = f"{rationale.rstrip('.')}.{rec_suffix}"
         findings.append(
             ComplianceFinding(
                 finding_id=str(uuid.uuid4()),
@@ -170,6 +185,9 @@ def findings_for_no_policy_sections(
                     "compliance_mode": "section_first",
                     "gap_type": gap_type,
                     "review_outcome": review_outcome,
+                    "section_categories": list(bundle.categories or []),
+                    "section_title": section_title,
+                    "policy_recommendations": recommendations,
                 },
             )
         )

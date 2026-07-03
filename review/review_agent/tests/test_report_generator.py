@@ -100,7 +100,37 @@ def test_render_markdown_flags_incomplete_extract_coverage() -> None:
     )
     md = render_markdown_report(report, artifact=artifact)
     assert "Obligation extract coverage: **60.0%**" in md
-    assert "**Review incomplete:**" in md
+    assert "**REVIEW INCOMPLETE:**" in md
+
+
+def test_render_markdown_reports_degraded_sections_and_incomplete():
+    artifact = ReviewArtifact(
+        run_id="run-4",
+        tenant_id="demo",
+        contract_document_id=str(uuid.uuid4()),
+        contract_title="VSA",
+        sections=[
+            SectionAuditRow(section_id="s1", title="Payment"),
+            SectionAuditRow(section_id="s2", title="FM"),
+        ],
+        discovery={"discovered_policy_document_ids": ["p1"]},
+        compliance_stats={
+            "compare_items": 1,
+            "llm_rate_limit_events": 5,
+        },
+        degraded_sections=[{"section_id": "s2", "error_code": "compare_failed"}],
+        ops=ReviewArtifactOps(degraded_section_count=1),
+    )
+    report = ReviewReport(
+        tenant_id="demo",
+        contract_document_id=uuid.uuid4(),
+        contract_title="VSA",
+        findings=[],
+    )
+    md = render_markdown_report(report, artifact=artifact)
+    assert "Section compare coverage:" in md
+    assert "**REVIEW INCOMPLETE:**" in md
+    assert "rate-limit" in md.lower()
 
 
 def test_render_markdown_without_artifact_still_works():

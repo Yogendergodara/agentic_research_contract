@@ -18,10 +18,24 @@ from review_agent.services.obligation_merge import obligation_items_to_findings
 from review_agent.services.playbook_context import build_playbook_hints_by_document
 from review_agent.services.routing_audit import build_routing_audit
 from review_agent.services.routing_summary import build_routing_summary
-from review_agent.services.routing_tenant import obligation_routing_active
 from review_agent.services.routing_validation import validate_obligation_compare_items
+from review_agent.services.routing_tenant import obligation_routing_active
+from review_agent.services.policy_coverage import catalog_doc_categories
+from review_agent.schemas.section_retrieval import SectionRetrievalBundle
 from review_agent.observability import metrics
 from review_agent.state.review_state import ReviewState
+
+
+def _section_categories_from_state(state: ReviewState) -> dict[str, list[str]]:
+    categories: dict[str, list[str]] = {}
+    for section_id, raw in (state.get("section_retrieval_by_id") or {}).items():
+        try:
+            bundle = SectionRetrievalBundle.model_validate(raw)
+            if bundle.categories:
+                categories[str(section_id)] = list(bundle.categories)
+        except Exception:
+            continue
+    return categories
 
 
 async def obligation_compare_node(
@@ -146,6 +160,11 @@ async def _obligation_compare_impl(
         obligations_by_id=obligations_by_id,
         allowed_doc_ids=allowed_doc_ids,
         candidate_doc_ids_by_obligation=candidate_doc_ids_by_obligation,
+        section_categories_by_id=_section_categories_from_state(state),
+        section_titles_by_id={
+            sid: (sec.title or "") for sid, sec in sections_by_id.items()
+        },
+        policy_categories_by_doc=catalog_doc_categories(indexed_policies),
     )
     compare_warnings.extend(validation_warnings)
     if rejected:

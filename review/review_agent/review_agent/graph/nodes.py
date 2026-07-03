@@ -293,6 +293,12 @@ async def _grounding_node_impl(
             f"post-grounding arbitrate removed {grounding_arbitration_removed} duplicate/contradictory finding(s)"
         )
 
+    from review_agent.services.verdict_trust import apply_verdict_trust_gates
+
+    grounded, vt_warnings, vt_stats = apply_verdict_trust_gates(grounded, settings=settings)
+    warnings.extend(vt_warnings)
+    compliance_stats.update(vt_stats)
+
     return {
         "grounded_findings": grounded,
         "warnings": warnings,

@@ -123,6 +123,14 @@ class ReviewSettings(BaseSettings):
     compare_hit_allow_primary_fallback: bool = False
     compare_hit_trust_retrieval_gate: bool = True
     compare_batch_retry_single: bool = True
+    compare_rate_limit_retry_enabled: bool = True
+    compare_rate_limit_retry_delay_seconds: float = 8.0
+    compare_rate_limit_retry_max_per_section: int = 1
+    compare_deferred_retry_enabled: bool = True
+    compare_deferred_retry_delay_seconds: float = 12.0
+    compare_deferred_retry_max_sections: int = 12
+    compare_deferred_retry_rate_limited_only: bool = True
+    compare_deferred_retry_backoff_multiplier: float = 1.5
     compare_failure_transient_inconclusive: bool = True
     compare_quote_anchor_enabled: bool = True
     compare_token_budget_mode: Literal["aligned", "legacy"] = "aligned"
@@ -167,7 +175,7 @@ class ReviewSettings(BaseSettings):
     playbook_load_registry: bool = False
     grounding_downgrade_not_drop: bool = True
     grounding_rerun_coverage: bool = True
-    grounding_relax_compliant_empty_policy: bool = True
+    grounding_relax_compliant_empty_policy: bool = False
     grounding_skip_compare_validated_quotes: bool = True
     conflict_emit_on_skip: bool = False
 
@@ -177,6 +185,9 @@ class ReviewSettings(BaseSettings):
 
     # PF-1C / PG-7 — serial default for production; parallel_hybrid for pilot tenants
     review_pipeline_mode: Literal["serial", "parallel_hybrid"] = "serial"
+    runtime_auto_serial_section_threshold: int = 12
+    runtime_large_contract_obligation_cap_sections: int = 15
+    runtime_large_contract_obligation_cap: int = 80
     review_pipeline_tenant_allowlist: str = ""
     obligation_retrieval_skip_resolved_sections: bool = True
     # OB-01 — when parallel_hybrid, do not skip obligations on pre-compare section hits alone
@@ -206,6 +217,7 @@ class ReviewSettings(BaseSettings):
     routing_alias_token_fallback_enabled: bool = True
     routing_compare_min_confidence: float = 0.75
     routing_ipc_max_confidence: float = 0.60
+    obligation_compare_min_routing_confidence: float = 0.35
     # PR-01 / PR-06 — floor planner confidence when obligation cites a named policy
     routing_planner_explicit_mention_confidence_floor: float = 0.55
 
@@ -265,7 +277,7 @@ class ReviewSettings(BaseSettings):
     evidence_semantic_overlap_enabled: bool = False
     evidence_min_semantic_overlap: float = 0.72
     # IPC3 — defer low_routing_confidence IPC when rerank + catalog candidates are strong
-    evidence_low_routing_rerank_defer_enabled: bool = False
+    evidence_low_routing_rerank_defer_enabled: bool = True
     # IPC6-EV1 — after expand exhausted, marginal hits defer to compare LLM
     evidence_expand_exhausted_defer_enabled: bool = True
     evidence_expand_exhausted_min_score_ratio: float = 0.85
@@ -292,6 +304,7 @@ class ReviewSettings(BaseSettings):
     guard_pass_concurrency: int = 2
     guard_pass_batch_size: int = 8
     guard_pass_non_compliant_only: bool = True
+    guard_pass_grounded_compliant_enabled: bool = True
     guard_pass_max_tokens: int = 512
     guard_rationale_repair_enabled: bool = True
     guard_rationale_repair_batch_enabled: bool = True
@@ -301,7 +314,14 @@ class ReviewSettings(BaseSettings):
     quote_repair_batch_size: int = 6
     quote_repair_max_chars: int = 8_000
     quote_repair_max_tokens: int = 512
-    grounding_downgrade_mode: Literal["inconclusive", "keep_status_flag"] = "keep_status_flag"
+    grounding_downgrade_mode: Literal["inconclusive", "keep_status_flag"] = "inconclusive"
+    # Phase VT — verdict trust (production: no COMPLIANT without policy quote)
+    verdict_trust_gates_enabled: bool = True
+    verdict_require_policy_quote_for_compliant: bool = True
+    verdict_require_policy_quote_for_non_compliant: bool = True
+    verdict_min_policy_quote_chars: int = 12
+    verdict_cap_confidence_by_routing: bool = True
+    verdict_downgrade_ungrounded_verdicts: bool = True
 
     @model_validator(mode="before")
     @classmethod
@@ -429,11 +449,20 @@ def build_runtime_settings_snapshot(
 
 _settings_cache: ReviewSettings | None = None
 _settings_cached_at: float = 0.0
+_runtime_review_override: ReviewSettings | None = None
 _SETTINGS_TTL = float(os.getenv("SETTINGS_CACHE_TTL_SECONDS", "30"))
+
+
+def set_runtime_review_override(settings: ReviewSettings | None) -> None:
+    """Per-review settings snapshot (PCOV-1). Cleared in run_review finally."""
+    global _runtime_review_override
+    _runtime_review_override = settings
 
 
 def get_settings() -> ReviewSettings:
     global _settings_cache, _settings_cached_at
+    if _runtime_review_override is not None:
+        return _runtime_review_override
     now = time.monotonic()
     if _settings_cache is not None and (now - _settings_cached_at) < _SETTINGS_TTL:
         return _settings_cache

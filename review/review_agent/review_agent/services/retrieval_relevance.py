@@ -23,14 +23,49 @@ _INCIDENT_POLICY_CATEGORIES = frozenset(
     }
 )
 
+_SECURITY_POLICY_CATEGORIES = frozenset(
+    {
+        "security",
+        "vendor_security",
+        "access_control",
+        "encryption",
+    }
+)
+
+_PRIVACY_POLICY_CATEGORIES = frozenset(
+    {
+        "privacy",
+        "data_subject_rights",
+        "data_retention",
+        "secure_deletion",
+        "cross_border_transfer",
+    }
+)
+
+_FINANCE_POLICY_CATEGORIES = frozenset(
+    {
+        "payment",
+        "procurement",
+        "vendor_due_diligence",
+    }
+)
+
+_INDEMNITY_SECTION_CATEGORIES = frozenset({"indemnity", "liability"})
+_INDEMNITY_POLICY_CATEGORIES = frozenset({"indemnity", "liability", "insurance"})
+
 _INCOMPATIBLE_SECTION_CATEGORIES: tuple[tuple[frozenset[str], frozenset[str]], ...] = (
     (
         frozenset({"governing_law"}),
         _INCIDENT_POLICY_CATEGORIES,
     ),
+    (
+        frozenset({"payment"}),
+        _PRIVACY_POLICY_CATEGORIES - _FINANCE_POLICY_CATEGORIES,
+    ),
 )
 
 _NOTICE_TITLE = re.compile(r"^(notices?|notice provisions?)\b", re.IGNORECASE)
+_FORCE_MAJEURE_TITLE = re.compile(r"force\s+majeure", re.IGNORECASE)
 _PREAMBLE_SECTION_IDS = frozenset({"preamble", "preface", "introduction"})
 
 
@@ -85,6 +120,52 @@ def has_specific_category_overlap(
     return bool(section_specific & hit_specific)
 
 
+def is_incompatible_policy_categories(
+    section_categories: list[str],
+    section_title: str,
+    policy_categories: list[str],
+) -> bool:
+    """Block known cross-family pairings without a RetrievalHit (obligation path)."""
+    section_specific = _specific_categories(section_categories)
+    hit_cats = set(normalize_categories(policy_categories))
+    for blocked_sections, blocked_policies in _INCOMPATIBLE_SECTION_CATEGORIES:
+        if section_specific & blocked_sections and hit_cats & blocked_policies:
+            return True
+    title = normalize_section_title(section_title or "")
+    hit_specific = _specific_categories(policy_categories)
+
+    if section_specific & frozenset({"payment"}):
+        if hit_specific & _PRIVACY_POLICY_CATEGORIES and not (
+            hit_specific & _FINANCE_POLICY_CATEGORIES
+        ):
+            return True
+        if hit_specific & _SECURITY_POLICY_CATEGORIES and not (
+            hit_specific & _FINANCE_POLICY_CATEGORIES
+        ):
+            return True
+
+    if section_specific & _PRIVACY_POLICY_CATEGORIES:
+        if hit_specific and hit_specific <= _FINANCE_POLICY_CATEGORIES:
+            return True
+
+    if section_specific & _INDEMNITY_SECTION_CATEGORIES:
+        if hit_specific & _PRIVACY_POLICY_CATEGORIES and not (
+            hit_specific & _INDEMNITY_POLICY_CATEGORIES
+        ):
+            return True
+
+    if title and _FORCE_MAJEURE_TITLE.search(title):
+        incompatible_fm = _INCIDENT_POLICY_CATEGORIES | _SECURITY_POLICY_CATEGORIES
+        if hit_cats & incompatible_fm and not hit_cats & frozenset({"business_continuity"}):
+            return True
+
+    if title and _NOTICE_TITLE.search(title):
+        notice_incompatible = _INCIDENT_POLICY_CATEGORIES | _SECURITY_POLICY_CATEGORIES
+        if hit_cats & notice_incompatible and not hit_cats & _FINANCE_POLICY_CATEGORIES:
+            return True
+    return False
+
+
 def is_incompatible_hit(
     section_categories: list[str],
     section_title: str,
@@ -93,13 +174,12 @@ def is_incompatible_hit(
     doc_catalog_categories: dict[str, list[str]] | None = None,
 ) -> bool:
     """Block known cross-family pairings (e.g. governing law vs incident response)."""
-    section_specific = _specific_categories(section_categories)
     hit_cats = set(_effective_hit_categories(hit, doc_catalog_categories))
-    for blocked_sections, blocked_policies in _INCOMPATIBLE_SECTION_CATEGORIES:
-        if section_specific & blocked_sections and hit_cats & blocked_policies:
-            return True
-    title = normalize_section_title(section_title or "")
-    if title and _NOTICE_TITLE.search(title) and hit_cats & _INCIDENT_POLICY_CATEGORIES:
+    if is_incompatible_policy_categories(
+        section_categories,
+        section_title,
+        list(hit_cats),
+    ):
         return True
     return False
 

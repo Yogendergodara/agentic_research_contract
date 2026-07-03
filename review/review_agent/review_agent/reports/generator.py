@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from document_core.schemas.compliance import ComplianceFinding, ComplianceStatus, ReviewReport
 from review_agent.schemas.review_artifact import ReviewArtifact
+from review_agent.services.review_coverage_summary import summarize_review_coverage
 
 
 def render_markdown_report(
@@ -56,14 +57,19 @@ def _render_executive_summary(
     report: ReviewReport,
     artifact: ReviewArtifact | None,
 ) -> list[str]:
+    coverage = summarize_review_coverage(report=report, artifact=artifact)
     ops = artifact.ops if artifact else None
-    reviewable_count = 0
-    discovery_count = 0
-    if artifact:
+    reviewable_count = coverage.sections_reviewable
+    discovery_count = coverage.policies_discovered
+    if not reviewable_count and artifact:
         reviewable_count = len(artifact.sections)
-        discovery_count = len(artifact.discovery.get("discovered_policy_document_ids") or [])
-    elif report.metadata:
+    elif not reviewable_count and report.metadata:
         reviewable_count = int(report.metadata.get("reviewable_section_count") or 0)
+    if not discovery_count and artifact:
+        discovery_count = len(
+            (artifact.discovery or {}).get("discovered_policy_document_ids") or []
+        )
+    elif not discovery_count and report.metadata:
         discovery_count = len(report.metadata.get("discovered_policy_document_ids") or [])
 
     non_compliant = sum(
@@ -84,17 +90,14 @@ def _render_executive_summary(
     guard_inference = ops.guard_inference_ok if ops else 0
     quote_repaired = ops.quote_repair_success if ops else 0
     downgrade_validate = 0
-    coverage_pct: float | None = None
-    incomplete_review = False
+    obligation_covered = 0
+    obligation_expected = 0
     if artifact and artifact.compliance_stats:
         rc = artifact.compliance_stats.get("review_confidence") or {}
         downgrade_validate = int(rc.get("downgrade_quote_validate") or 0)
         stats = artifact.compliance_stats
-        expected = int(stats.get("extract_sections_expected") or 0)
-        covered = int(stats.get("extract_sections_covered") or 0)
-        if expected > 0:
-            coverage_pct = round(100.0 * covered / expected, 1)
-            incomplete_review = coverage_pct < 80.0
+        obligation_expected = int(stats.get("extract_sections_expected") or 0)
+        obligation_covered = int(stats.get("extract_sections_covered") or 0)
     elif report.metadata:
         rc = report.metadata.get("review_confidence") or {}
         downgrade_validate = int(rc.get("downgrade_quote_validate") or 0)
@@ -104,14 +107,26 @@ def _render_executive_summary(
         "",
         f"Reviewed **{reviewable_count}** contract sections against **{discovery_count}** discovered policies. "
         f"**{non_compliant}** non-compliant, **{critical}** critical, **{policy_conflict}** policy conflicts.",
+        (
+            f"Section compare coverage: **{coverage.sections_compared}** compared, "
+            f"**{coverage.sections_degraded}** degraded/failed."
+        ),
     ]
-    if coverage_pct is not None:
+    if coverage.rate_limit_events > 0:
+        lines.append(f"LLM rate-limit events during review: **{coverage.rate_limit_events}**.")
+    if coverage.obligation_extract_pct is not None:
         lines.append(
-            f"Obligation extract coverage: **{coverage_pct}%** of sections ({covered}/{expected})."
+            f"Obligation extract coverage: **{coverage.obligation_extract_pct}%** "
+            f"of sections ({obligation_covered}/{obligation_expected})."
         )
-    if incomplete_review:
+    if coverage.is_incomplete:
+        reasons = "; ".join(coverage.incomplete_reasons)
+        lines.append(f"**REVIEW INCOMPLETE:** {reasons} — do not treat as full contract sign-off.")
+    if coverage.policy_recommendations:
         lines.append(
-            "**Review incomplete:** section/obligation coverage below 80% — do not treat as full contract sign-off."
+            "Recommended policy library additions: "
+            + ", ".join(f"**{r}**" for r in coverage.policy_recommendations)
+            + "."
         )
     lines.append(
         f"Retrieval retried **{retrieval_retry}** section(s); **{backfill}** coverage backfill(s). "

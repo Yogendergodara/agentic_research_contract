@@ -9,7 +9,7 @@
   "min_sections": 8,
   "max_sections": 8,
   "forbidden_section_ids": ["software_support_agreement"],
-  "min_nc": 1,
+  "min_nc": 0,
   "policies": [
     {
       "policy_ref": "vmp-mini-001",

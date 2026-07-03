@@ -679,11 +679,31 @@ async def run_final_gap_verify(
             if fid not in unclear_supersede[sid]:
                 unclear_supersede[sid].append(fid)
 
-        candidate_section_ids.sort(key=lambda sid: conf_by_section.get(sid, 1.0))
+        candidate_section_ids.sort(
+            key=lambda sid: (
+                0
+                if any(
+                    classify_unclear_finding(findings_map[fid])
+                    in ("compare_failed", "rate_limited")
+                    for fid in unclear_supersede.get(sid, [])
+                    if fid in findings_map
+                )
+                else 1,
+                conf_by_section.get(sid, 1.0),
+            )
+        )
         reviewable_count = len(sections_by_id)
+        compare_failed_count = sum(
+            1
+            for fid in recompare_finding_ids
+            if fid in findings_map
+            and classify_unclear_finding(findings_map[fid])
+            in ("compare_failed", "rate_limited")
+        )
         max_sections = effective_unclear_recompare_max_sections(
             cfg,
             reviewable_sections=reviewable_count,
+            compare_failed_count=compare_failed_count,
         )
         stats["unclear_recompare_cap_effective"] = max_sections
         stats["unclear_recompare_cap_mode"] = cfg.final_verify_unclear_recompare_cap_mode

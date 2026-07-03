@@ -24,15 +24,23 @@ def effective_unclear_recompare_max_sections(
     settings: ReviewSettings,
     *,
     reviewable_sections: int,
+    compare_failed_count: int = 0,
 ) -> int:
-    """Dynamic tail cap — scales with contract size; never zero when eligible exist."""
+    """Dynamic tail cap — scales with contract size; boost when compare_failed backlog exists."""
     fixed = max(0, settings.final_verify_unclear_recompare_max_sections)
     if settings.final_verify_unclear_recompare_cap_mode == "fixed":
-        return fixed
-    if reviewable_sections <= 0:
-        return fixed
-    scaled = max(2, math.ceil(reviewable_sections * 0.20))
-    return min(fixed, scaled)
+        scaled = fixed
+    elif reviewable_sections <= 0:
+        scaled = fixed
+    else:
+        scaled = max(2, math.ceil(reviewable_sections * 0.20))
+        scaled = min(fixed, scaled)
+    if compare_failed_count > 0:
+        boosted = max(scaled, compare_failed_count + 2)
+        if reviewable_sections > 0:
+            boosted = min(reviewable_sections, boosted)
+        return boosted
+    return scaled
 
 
 def evaluate_config_advisories(

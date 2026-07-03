@@ -115,12 +115,36 @@ def _ipc_fallback_section_ids_from_evidence(state: ReviewState) -> set[str]:
     return ipc_only
 
 
+def _obligation_sections_without_findings(state: ReviewState) -> set[str]:
+    """COV-1: sections with extracted obligations but no surfaced obligation finding."""
+    obligations = [
+        ContractObligation.model_validate(item) for item in (state.get("obligations") or [])
+    ]
+    if not obligations:
+        return set()
+    covered = {ob.section_id for ob in obligations}
+    with_findings: set[str] = set()
+    for raw in state.get("obligation_findings") or []:
+        finding = (
+            raw
+            if isinstance(raw, ComplianceFinding)
+            else ComplianceFinding.model_validate(raw)
+        )
+        if finding.contract_section_id:
+            with_findings.add(finding.contract_section_id)
+    return covered - with_findings
+
+
 def _ipc_fallback_section_ids_for_cutover(state: ReviewState, settings) -> set[str]:
-    """PG-2: prefer evidence-based ipc_fallback when evidence gate has run."""
+    """PG-2 / SC-2 / COV-1: post-obligation findings + silent obligation sections."""
     _ = settings
-    if state.get("obligation_evidence_by_id"):
-        return _ipc_fallback_section_ids_from_evidence(state)
-    return _ipc_fallback_section_ids(state)
+    base: set[str] = set()
+    if state.get("obligation_findings"):
+        base |= _ipc_fallback_section_ids(state)
+    elif state.get("obligation_evidence_by_id"):
+        base |= _ipc_fallback_section_ids_from_evidence(state)
+    base |= _obligation_sections_without_findings(state)
+    return base
 
 
 def _sections_for_legacy_compare(
@@ -139,6 +163,9 @@ def _sections_for_legacy_compare(
         for item in (state.get("obligations") or [])
     }
     if not covered:
+        return sections
+    prior_stats = state.get("compliance_stats") or {}
+    if prior_stats.get("obligation_compare_failed"):
         return sections
     if mode == "ipc_fallback":
         ipc_fallback = _ipc_fallback_section_ids_for_cutover(state, settings)

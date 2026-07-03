@@ -372,6 +372,11 @@ def _better_finding(left: ComplianceFinding, right: ComplianceFinding) -> Compli
 
 
 def _findings_should_arbitrate(left: ComplianceFinding, right: ComplianceFinding) -> bool:
+    _operational_gaps = frozenset({"coverage_backfill", "compare_failed"})
+    for finding in (left, right):
+        gap_type = (finding.metadata or {}).get("gap_type")
+        if gap_type in _operational_gaps:
+            return False
     if left.contract_section_id != right.contract_section_id:
         return False
     if _quotes_overlap(left.contract_quote or "", right.contract_quote or ""):

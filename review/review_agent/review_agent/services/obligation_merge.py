@@ -11,6 +11,7 @@ from review_agent.config import ReviewSettings, get_settings
 from review_agent.schemas.obligation_compare import ObligationCompareItem
 from review_agent.schemas.section_compare import SectionCompareItem
 from review_agent.services.finding_dedupe import dedupe_compare_items
+from review_agent.services.ipc_classification import apply_ipc_reason_metadata
 from review_agent.services.playbook_context import PlaybookHints
 
 
@@ -82,6 +83,10 @@ def obligation_items_to_findings(
             ComplianceStatus.NON_COMPLIANT,
         ) and (item.contract_quote or item.policy_quote):
             metadata["quote_validated_at_compare"] = True
+        if item.status == ComplianceStatus.INSUFFICIENT_POLICY_CONTEXT:
+            metadata = apply_ipc_reason_metadata(
+                {**metadata, "rationale": item.rationale or ""}
+            )
 
         findings.append(
             ComplianceFinding(
