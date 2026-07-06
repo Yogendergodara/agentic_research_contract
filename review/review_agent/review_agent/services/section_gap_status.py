@@ -45,18 +45,26 @@ def normalize_section_title(title: str) -> str:
     return normalized or t
 
 
-def is_boilerplate_section(section: IndexedChunk) -> bool:
-    """Title-level boilerplate (parties, purpose, definitions, notices, counterparts)."""
-    body_head = (section.text or "")[:240]
+def is_boilerplate_title_text(title: str, text: str) -> bool:
+    """Boilerplate check using raw title and text strings (no IndexedChunk needed)."""
+    body_head = (text or "")[:240]
     if _BOILERPLATE_BODY.search(body_head):
         return True
-    raw = (section.title or section.section_id or "").strip()
+    raw = (title or "").strip()
     if not raw:
         return False
-    title = normalize_section_title(raw)
-    if _GOVERNING_LAW_TITLE.search(title):
+    normalized = normalize_section_title(raw)
+    if _GOVERNING_LAW_TITLE.search(normalized):
         return False
-    return bool(_BOILERPLATE_TITLE.search(title))
+    return bool(_BOILERPLATE_TITLE.search(normalized))
+
+
+def is_boilerplate_section(section: IndexedChunk) -> bool:
+    """Title-level boilerplate (parties, purpose, definitions, notices, counterparts)."""
+    return is_boilerplate_title_text(
+        title=section.title or section.section_id or "",
+        text=section.text or "",
+    )
 
 
 def is_non_substantive_section(section: IndexedChunk) -> bool:

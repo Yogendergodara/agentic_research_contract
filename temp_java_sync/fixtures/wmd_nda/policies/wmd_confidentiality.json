@@ -1,0 +1,19 @@
+{
+  "tenant_id": "wmd-nda-demo",
+  "policy_ref": "wmd-vendor-confidentiality-v1",
+  "title": "WmD Vendor Policy — Confidentiality & NDA",
+  "policy_type": "nda",
+  "categories": ["confidentiality"],
+  "metadata": {
+    "source": "wmd-internal",
+    "categories": ["confidentiality"],
+    "preferred_position": "Written consent before disclosure; same care as own affairs; 6-year survival; return/destroy on request within 14 days."
+  },
+  "sections": [
+    {
+      "section_id": "1",
+      "title": "Confidentiality",
+      "text": "Partners shall treat WmD Confidential Information as confidential, use it only for agreed purposes, and obtain prior written consent before any other use or disclosure. Partners shall apply at least the same degree of care as for their own confidential information. Upon request, Partners shall return or destroy Confidential Information within fourteen (14) days unless retention is required by law."
+    }
+  ]
+}

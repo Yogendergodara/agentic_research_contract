@@ -31,7 +31,7 @@ def make_search_cache_key(
     payload: dict[str, Any] = {
         "endpoint": endpoint,
         "tenant_id": request.tenant_id,
-        "query": request.query,
+        "query": " ".join(request.query.strip().lower().split()),
         "document_ids": doc_ids,
         "top_k": request.top_k,
         "contract_type": request.contract_type,

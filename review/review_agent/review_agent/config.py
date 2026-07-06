@@ -117,6 +117,7 @@ class ReviewSettings(BaseSettings):
     section_compare_max_section_chars: int = 32_000
     section_retrieval_concurrency: int = 8
     section_compare_concurrency: int = 2
+    obligation_compare_concurrency: int = 2
     compare_policy_hit_mode: Literal["all_top_k", "category_aligned", "primary_only"] = "category_aligned"
     compare_max_policy_hits: int = 3
     compare_hit_min_relevance_score: float = 0.35
@@ -358,6 +359,8 @@ def _apply_rate_limit_profile(settings: ReviewSettings) -> ReviewSettings:
         updates["llm_rate_limit_max_retries"] = 5
     if "LLM_RATE_LIMIT_BACKOFF_MAX_SECONDS" not in os.environ:
         updates["llm_rate_limit_backoff_max_seconds"] = 60.0
+    if "LLM_HOT_ACQUIRE_PAUSE_MAX_SECONDS" not in os.environ:
+        updates["llm_hot_acquire_pause_max_seconds"] = 10.0
     if not updates:
         return settings
     return settings.model_copy(update=updates)

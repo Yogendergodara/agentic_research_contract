@@ -193,8 +193,10 @@ def gateway_max_attempts(
     return max(0, max_retries) + 1
 
 
-def should_record_breaker_failure(failure_class: FailureClass) -> bool:
-    return failure_class not in (FailureClass.QUOTA,)
+def should_record_breaker_failure(failure_class: FailureClass, *, quota_events: int = 0) -> bool:
+    if failure_class == FailureClass.QUOTA:
+        return quota_events >= 5
+    return True
 
 
 def enrich_compliance_stats_with_posture(stats: dict[str, Any] | None) -> dict[str, Any]:

@@ -2,14 +2,11 @@
 
 from __future__ import annotations
 
-from uuid import UUID
-
 from review_agent.services.obligation_dedupe import obligation_has_substantive_duties
 from review_agent.services.section_gap_status import (
-    is_boilerplate_section,
+    is_boilerplate_title_text,
     normalize_section_title,
 )
-from document_core.schemas.chunk import DocumentKind, ChunkRole, IndexedChunk
 
 BOILERPLATE_OBLIGATION_TYPES = frozenset({
     "counterparts",
@@ -43,33 +40,11 @@ def infer_obligation_boilerplate(
     lowered = f"{title} {text}".lower()
     if ("governing law" in lowered or "jurisdiction" in title.lower()) and obligation_has_substantive_duties(text):
         return False
-    stub = IndexedChunk(
-        chunk_id="stub",
-        document_id=UUID("00000000-0000-0000-0000-000000000001"),
-        tenant_id="stub",
-        kind=DocumentKind.CONTRACT,
-        chunk_role=ChunkRole.PARENT,
-        section_id="stub",
-        section_path="stub",
-        title=section_title,
-        text=text,
-    )
-    return is_boilerplate_section(stub)
+    return is_boilerplate_title_text(section_title, text)
 
 
 def section_title_is_boilerplate(section_title: str) -> bool:
     title = normalize_section_title(section_title)
     if "governing law" in title.lower() or "dispute" in title.lower():
         return False
-    stub = IndexedChunk(
-        chunk_id="stub",
-        document_id=UUID("00000000-0000-0000-0000-000000000001"),
-        tenant_id="stub",
-        kind=DocumentKind.CONTRACT,
-        chunk_role=ChunkRole.PARENT,
-        section_id="stub",
-        section_path="stub",
-        title=section_title,
-        text="",
-    )
-    return is_boilerplate_section(stub)
+    return is_boilerplate_title_text(section_title, "")

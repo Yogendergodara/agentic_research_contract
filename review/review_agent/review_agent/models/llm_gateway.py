@@ -125,7 +125,7 @@ def _is_rate_limit_error(exc: BaseException) -> bool:
     seen: set[int] = set()
     current: BaseException | None = exc
     depth = 0
-    while current is not None and id(current) not in seen and depth < 4:
+    while current is not None and id(current) not in seen and depth < 8:
         seen.add(id(current))
         depth += 1
         try:
@@ -352,6 +352,10 @@ async def invoke_structured(
                     if _is_rate_limit_error(exc):
                         last_exc = exc
                         limiter.rate_limit_events += 1
+                        if should_record_breaker_failure(
+                            FailureClass.QUOTA, quota_events=limiter.rate_limit_events
+                        ):
+                            breaker.record_failure()
                         if not retried_with_new_key and rotate_api_key_on_rate_limit(cfg):
                             retried_with_new_key = True
                             active_model = _rebuild_review_model()

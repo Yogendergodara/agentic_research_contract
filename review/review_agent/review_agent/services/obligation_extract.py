@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import random
 from pathlib import Path
 
 from document_core.schemas.chunk import IndexedChunk
@@ -210,8 +212,10 @@ async def extract_obligations_batch(
                 posture_enabled=cfg.llm_review_posture_enabled,
                 stage="obligation_extract",
             ):
-                for section in batch:
+                for idx, section in enumerate(batch):
                     extract_single_retries += 1
+                    if idx > 0:
+                        await asyncio.sleep(0.8 + random.uniform(0, 0.7))
                     try:
                         recovered, single_backfill = await _extract_sections_batch(
                             [section], cfg=cfg, system_tpl=system_tpl

@@ -169,4 +169,6 @@ def test_gateway_max_attempts_disabled():
 
 def test_breaker_skips_quota_failures():
     assert should_record_breaker_failure(FailureClass.QUOTA) is False
+    assert should_record_breaker_failure(FailureClass.QUOTA, quota_events=4) is False
+    assert should_record_breaker_failure(FailureClass.QUOTA, quota_events=5) is True
     assert should_record_breaker_failure(FailureClass.STRUCTURE) is True

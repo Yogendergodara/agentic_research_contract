@@ -70,4 +70,8 @@ def apply_runtime_review_adjustments(
 
     if not updates:
         return settings, warnings
-    return settings.model_copy(update=updates), warnings
+    from review_agent.config import _apply_rate_limit_profile
+
+    adjusted = settings.model_copy(update=updates)
+    adjusted = _apply_rate_limit_profile(adjusted)
+    return adjusted, warnings

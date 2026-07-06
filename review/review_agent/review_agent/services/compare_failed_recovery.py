@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import random
 from typing import TYPE_CHECKING
 
 from document_core.schemas.chunk import IndexedChunk, RetrievalHit
@@ -97,7 +98,8 @@ async def apply_deferred_compare_failed_retry(
     for index, sid in enumerate(to_retry):
         if index > 0 and delay_base > 0:
             delay = delay_base * (backoff ** index)
-            await asyncio.sleep(delay)
+            jitter = random.uniform(0, 0.3 * delay)
+            await asyncio.sleep(delay + jitter)
         section = sections_by_id[sid]
         single_hits = {sid: hits_by_section.get(sid, [])}
         single_ctx = ""

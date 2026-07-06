@@ -7,11 +7,20 @@ def test_mistral_conservative_profile_defaults(monkeypatch):
     monkeypatch.delenv("LLM_GLOBAL_CONCURRENCY", raising=False)
     monkeypatch.delenv("LLM_RATE_LIMIT_MAX_RETRIES", raising=False)
     monkeypatch.delenv("LLM_RATE_LIMIT_BACKOFF_MAX_SECONDS", raising=False)
+    monkeypatch.delenv("LLM_HOT_ACQUIRE_PAUSE_MAX_SECONDS", raising=False)
     base = ReviewSettings(llm_rate_limit_profile="mistral_conservative")
     applied = _apply_rate_limit_profile(base)
     assert applied.llm_global_concurrency == 1
     assert applied.llm_rate_limit_max_retries == 5
     assert applied.llm_rate_limit_backoff_max_seconds == 60.0
+    assert applied.llm_hot_acquire_pause_max_seconds == 10.0
+
+
+def test_mistral_conservative_respects_explicit_hot_pause_env(monkeypatch):
+    monkeypatch.setenv("LLM_HOT_ACQUIRE_PAUSE_MAX_SECONDS", "3.5")
+    base = ReviewSettings(llm_rate_limit_profile="mistral_conservative")
+    applied = _apply_rate_limit_profile(base)
+    assert applied.llm_hot_acquire_pause_max_seconds == 3.5
 
 
 def test_mistral_conservative_respects_explicit_env(monkeypatch):

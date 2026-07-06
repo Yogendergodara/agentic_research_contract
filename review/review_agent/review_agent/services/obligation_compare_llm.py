@@ -382,13 +382,11 @@ async def compare_obligations_batch(
         else 0
     )
 
-    single_retry_batches = 0
-    single_recovered = 0
-
-    async def run_batch(batch: list[ContractObligation]):
-        nonlocal single_retry_batches, single_recovered
+    async def run_batch(
+        batch: list[ContractObligation],
+    ) -> tuple[BatchObligationCompareLLMResult, bool]:
         batch_hits = {ob.obligation_id: hits_by_obligation.get(ob.obligation_id, []) for ob in batch}
-        result, retried = await _compare_obligation_batch_with_retry(
+        return await _compare_obligation_batch_with_retry(
             batch,
             batch_hits,
             contract_type=contract_type,
@@ -396,15 +394,24 @@ async def compare_obligations_batch(
             cfg=cfg,
             playbook_hints_by_document=playbook_hints_by_document,
         )
+
+    outcomes = await gather_limited(
+        [run_batch(batch) for batch in batches],
+        limit=cfg.obligation_compare_concurrency,
+    )
+
+    single_retry_batches = 0
+    single_recovered = 0
+    results: list[BatchObligationCompareLLMResult | BaseException] = []
+    for outcome in outcomes:
+        if isinstance(outcome, BaseException):
+            results.append(outcome)
+            continue
+        result, retried = outcome
         if retried:
             single_retry_batches += 1
             single_recovered += len(result.items)
-        return result
-
-    results = await gather_limited(
-        [run_batch(batch) for batch in batches],
-        limit=cfg.section_compare_concurrency,
-    )
+        results.append(result)
 
     text_by_obligation = {ob.obligation_id: ob.text or "" for ob in compare_queue}
     items: list[ObligationCompareItem] = []

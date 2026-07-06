@@ -170,10 +170,8 @@ def get_llm_breaker() -> CircuitBreaker:
 
 
 def reset_all_breakers() -> None:
-    """Reset both breakers (tests / settings reload)."""
+    """Reset both breakers and force rebuild with fresh config on next access."""
     global _mcp_breaker, _llm_breaker  # noqa: PLW0603
-    if _mcp_breaker is not None:
-        _mcp_breaker.reset()
-    if _llm_breaker is not None:
-        _llm_breaker.reset()
+    _mcp_breaker = None
+    _llm_breaker = None
     reset_breaker_open_events()

@@ -148,7 +148,8 @@ async def test_hot_posture_single_attempt_on_429(monkeypatch: pytest.MonkeyPatch
 
 
 @pytest.mark.asyncio
-async def test_quota_429_does_not_trip_breaker(monkeypatch: pytest.MonkeyPatch):
+async def test_quota_429_does_not_trip_breaker_below_threshold(monkeypatch: pytest.MonkeyPatch):
+    """A handful of transient 429s (below the sustained-quota threshold) must not trip the breaker."""
     from review_agent.config import get_settings
     from review_agent.resilience.circuit_breaker import get_llm_breaker, reset_all_breakers
 
@@ -163,16 +164,49 @@ async def test_quota_429_does_not_trip_breaker(monkeypatch: pytest.MonkeyPatch):
     rate_exc = RuntimeError("HTTP 429 rate limit exceeded")
     model = _FakeModel(structured_failures=[rate_exc] * 100)
 
-    for _ in range(20):
-        with pytest.raises(RuntimeError, match="429"):
-            await llm_gateway.invoke_structured(
-                model,  # type: ignore[arg-type]
-                _DummyResult,
-                system="s",
-                user="u",
-            )
+    with pytest.raises(RuntimeError, match="429"):
+        await llm_gateway.invoke_structured(
+            model,  # type: ignore[arg-type]
+            _DummyResult,
+            system="s",
+            user="u",
+        )
 
     assert get_llm_breaker().state == get_llm_breaker().CLOSED
+
+
+@pytest.mark.asyncio
+async def test_sustained_quota_429_eventually_trips_breaker(monkeypatch: pytest.MonkeyPatch):
+    """Sustained 429 storms (>=5 quota events) should trip the breaker so callers fail fast (RC-8)."""
+    from review_agent.config import get_settings
+    from review_agent.resilience.circuit_breaker import get_llm_breaker, reset_all_breakers
+
+    async def _noop_sleep(_seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr(llm_gateway.asyncio, "sleep", _noop_sleep)
+    reset_all_breakers()
+    llm_gateway.reset_llm_limiter()
+    get_settings.cache_clear()
+
+    rate_exc = RuntimeError("HTTP 429 rate limit exceeded")
+    model = _FakeModel(structured_failures=[rate_exc] * 100)
+
+    try:
+        for _ in range(20):
+            with pytest.raises(RuntimeError, match="429"):
+                await llm_gateway.invoke_structured(
+                    model,  # type: ignore[arg-type]
+                    _DummyResult,
+                    system="s",
+                    user="u",
+                )
+            if get_llm_breaker().state != get_llm_breaker().CLOSED:
+                break
+
+        assert get_llm_breaker().state == get_llm_breaker().OPEN
+    finally:
+        reset_all_breakers()
 
 
 @pytest.mark.asyncio

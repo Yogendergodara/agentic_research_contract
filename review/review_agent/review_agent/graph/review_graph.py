@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import os
 import time
 import uuid
 from functools import partial
@@ -236,9 +235,8 @@ async def run_review(
     settings = get_settings()
     scope = (policy_scope or settings.review_policy_scope or "indexed").strip().lower()
     if scope in ("indexed", "session"):
-        os.environ["REVIEW_POLICY_SCOPE"] = "indexed" if scope == "indexed" else "request"
-        get_settings.cache_clear()
-        settings = get_settings()
+        scope_val = "indexed" if scope == "indexed" else "request"
+        settings = settings.model_copy(update={"review_policy_scope": scope_val})
 
     configure_review_logging(json_logs=settings.review_log_json)
     configure_metrics(settings.review_metrics_enabled)
@@ -251,6 +249,8 @@ async def run_review(
     if adjusted_settings is not settings:
         set_runtime_review_override(adjusted_settings)
         settings = adjusted_settings
+    else:
+        set_runtime_review_override(settings)
 
     parsed_doc_id, normalized_policy_ids, input_warnings = validate_review_inputs(
         contract_document_id=contract_document_id,

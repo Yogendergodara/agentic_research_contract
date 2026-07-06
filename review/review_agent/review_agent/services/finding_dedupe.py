@@ -31,7 +31,14 @@ _DIMENSION_ALIASES: dict[str, frozenset[str]] = {
         {"security measures"}
     ),
     "data retention": frozenset(
-        {"data retention", "retention period", "retention requirements"}
+        {
+            "data retention",
+            "retention period",
+            "retention requirements",
+            "prompt deletion",
+            "deletion",
+            "personal data",
+        }
     ),
     "incorporation by reference": frozenset(
         {"incorporation by reference", "adopted by reference", "incorporates by reference"}
@@ -68,14 +75,6 @@ _DIMENSION_ALIASES: dict[str, frozenset[str]] = {
             "confidentiality",
             "mutual confidentiality",
             "confidential information",
-        }
-    ),
-    "data retention": frozenset(
-        {
-            "data retention",
-            "prompt deletion",
-            "deletion",
-            "personal data",
         }
     ),
 }
