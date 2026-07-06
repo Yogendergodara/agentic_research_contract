@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from document_core.schemas.chunk import IndexedChunk
-from document_core.schemas.compliance import ComplianceFinding, ComplianceStatus
+from document_core.schemas.compliance import ComplianceFinding, ComplianceStatus, Severity
 from review_agent.clients.document_client import DocumentMCPClient
 from review_agent.config import ReviewSettings, get_settings
 from review_agent.models.llm_gateway import get_review_model, invoke_structured
@@ -68,6 +68,26 @@ def _gap_item_to_finding(item: FinalGapVerifyItem, section: IndexedChunk) -> Com
             "compliance_mode": "section_first_final",
             "gap_type": "no_policy",
             "final_verify": "gap_llm",
+        },
+    )
+
+
+def _gap_llm_failed_finding(section: IndexedChunk) -> ComplianceFinding:
+    return ComplianceFinding(
+        finding_id=str(uuid.uuid4()),
+        dimension_id=f"{section.section_id}:final_gap",
+        dimension_label=section.title or section.section_id,
+        status=ComplianceStatus.INSUFFICIENT_POLICY_CONTEXT,
+        severity=Severity.INFO,
+        contract_quote="",
+        contract_section_id=section.section_id,
+        rationale=(
+            "Gap verification failed after retry — insufficient policy context assumed."
+        ),
+        metadata={
+            "compliance_mode": "section_first_final",
+            "gap_type": "no_policy",
+            "final_verify": "gap_llm_failed",
         },
     )
 
@@ -215,16 +235,26 @@ async def verify_gap_sections_llm(
             contract_type=(contract_type or "unknown").strip() or "unknown",
             gaps_block=gaps_block,
         )
-        try:
-            result = await invoke_structured(
-                model,
-                BatchFinalGapVerifyLLMResult,
-                system=system_tpl,
-                user=user,
-            )
-        except Exception as exc:  # noqa: BLE001
+        result = None
+        last_exc: Exception | None = None
+        for _attempt in range(2):
+            try:
+                result = await invoke_structured(
+                    model,
+                    BatchFinalGapVerifyLLMResult,
+                    system=system_tpl,
+                    user=user,
+                )
+                break
+            except Exception as exc:  # noqa: BLE001
+                last_exc = exc
+        if result is None:
             failed += len(batch)
-            warnings.append(f"gap LLM failed for batch starting {batch[0].section_id}: {exc}")
+            warnings.append(
+                f"gap LLM failed for batch starting {batch[0].section_id}: {last_exc}"
+            )
+            for section in batch:
+                findings.append(_gap_llm_failed_finding(section))
             continue
 
         if not result.items:

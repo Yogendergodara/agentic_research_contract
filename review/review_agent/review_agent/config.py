@@ -361,6 +361,18 @@ def _apply_rate_limit_profile(settings: ReviewSettings) -> ReviewSettings:
         updates["llm_rate_limit_backoff_max_seconds"] = 60.0
     if "LLM_HOT_ACQUIRE_PAUSE_MAX_SECONDS" not in os.environ:
         updates["llm_hot_acquire_pause_max_seconds"] = 10.0
+    if "SECTION_COMPARE_CONCURRENCY" not in os.environ:
+        updates["section_compare_concurrency"] = 1
+    if "OBLIGATION_COMPARE_CONCURRENCY" not in os.environ:
+        updates["obligation_compare_concurrency"] = 1
+    if "SECTION_COMPARE_BATCH_SIZE" not in os.environ:
+        updates["section_compare_batch_size"] = 4
+    if "OBLIGATION_COMPARE_BATCH_SIZE" not in os.environ:
+        updates["obligation_compare_batch_size"] = 12
+    if "COMPARE_RATE_LIMIT_RETRY_DELAY_SECONDS" not in os.environ:
+        updates["compare_rate_limit_retry_delay_seconds"] = 15.0
+    if "COMPARE_DEFERRED_RETRY_DELAY_SECONDS" not in os.environ:
+        updates["compare_deferred_retry_delay_seconds"] = 20.0
     if not updates:
         return settings
     return settings.model_copy(update=updates)

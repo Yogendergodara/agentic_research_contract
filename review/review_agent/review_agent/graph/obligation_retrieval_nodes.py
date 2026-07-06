@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from document_core.schemas.chunk import IndexedChunk
@@ -24,6 +25,8 @@ from review_agent.services.obligation_retrieval import (
 )
 from review_agent.services.routing_tenant import obligation_routing_active
 from review_agent.state.review_state import ReviewState
+
+logger = logging.getLogger(__name__)
 
 
 def _aggregate_obligation_retrieval_stats(
@@ -124,8 +127,11 @@ async def obligation_retrieval_node(
     )
 
     bundles: dict[str, ObligationRetrievalBundle] = {}
+    retrieval_errors = 0
     for item in results:
         if isinstance(item, BaseException):
+            retrieval_errors += 1
+            logger.warning("obligation retrieval failed: %s", item)
             continue
         obligation_id, bundle = item
         bundles[obligation_id] = bundle
@@ -142,6 +148,7 @@ async def obligation_retrieval_node(
             "obligation_retrieval_zero_hit": zero_hit,
             "obligation_retrieval_section_skip_count": section_skip_count,
             "obligation_section_hit_reuse_count": section_hit_reuse_count,
+            "obligation_retrieval_errors": retrieval_errors,
             **_aggregate_obligation_retrieval_stats(bundles),
         }
     )
@@ -268,6 +275,7 @@ async def evidence_sufficiency_node(
         )
         return obligation_id, result, result.decision == "compare"
 
+    expand_errors = 0
     if expand_jobs:
         expand_results = await gather_limited(
             [_expand_job(job) for job in expand_jobs],
@@ -275,6 +283,8 @@ async def evidence_sufficiency_node(
         )
         for item in expand_results:
             if isinstance(item, BaseException):
+                expand_errors += 1
+                logger.warning("evidence expand failed: %s", item)
                 continue
             obligation_id, result, became_compare = item
             if became_compare:
@@ -292,6 +302,7 @@ async def evidence_sufficiency_node(
             "obligation_evidence_ipc_count": ipc_count,
             "obligation_evidence_expand_count": expand_count,
             "obligation_evidence_expand_success": expand_success,
+            "obligation_evidence_expand_errors": expand_errors,
             "obligation_evidence_skip_by_reason": tally_skip_reasons(evidence),
         }
     )

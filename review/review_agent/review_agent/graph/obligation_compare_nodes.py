@@ -51,15 +51,28 @@ async def obligation_compare_node(
         if not settings.compare_branch_fail_open:
             raise
         prior = dict(state.get("compliance_stats") or {})
+        obligations = [
+            ContractObligation.model_validate(item)
+            for item in (state.get("obligations") or [])
+        ]
+        dropped = len(obligations)
         return {
             "obligation_compare_items": [],
             "obligation_findings": [],
             "compliance_stats": {
                 **prior,
                 "obligation_compare_failed": True,
+                "obligation_compare_degraded": True,
                 "obligation_compare_fail_reason": str(exc)[:500],
+                "obligation_compare_dropped_count": dropped,
             },
-            "warnings": [f"obligation compare branch failed (fail-open): {exc}"],
+            "warnings": [
+                f"obligation compare branch failed (fail-open): {exc}",
+                (
+                    f"DEGRADED: {dropped} obligation(s) could not be compared — "
+                    "findings may be incomplete"
+                ),
+            ],
         }
 
 

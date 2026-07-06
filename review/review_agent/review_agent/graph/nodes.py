@@ -384,7 +384,7 @@ async def report_node(state: ReviewState, client: DocumentMCPClient) -> dict[str
         metadata={
             "thread_id": state.get("thread_id"),
             "memory_hits": len(state.get("memory_hits") or []),
-            "review_policy_source": "request",
+            "review_policy_source": settings.review_policy_scope,
             "contract_document_id": str(ingest.document_id),
             "compliance_stats": stats,
             "section_retrieval_count": len(state.get("section_retrieval_by_id") or {}),

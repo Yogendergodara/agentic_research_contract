@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import os
 import time
 
 from legal_ai_platform.config import get_settings
@@ -88,7 +87,6 @@ class QueryOrchestrator:
         )
 
         if task_type == "review":
-            agent_request = self._prepare_review_scope(agent_request)
             effective_context = agent_request.effective_context()
             self._validate_review_payload(agent_request, effective_context)
 
@@ -126,15 +124,6 @@ class QueryOrchestrator:
             Latency(operation="orchestrator.handle", latency_ms=latency_ms)
         )
         return response
-
-    @staticmethod
-    def _prepare_review_scope(request: AgentRequest) -> AgentRequest:
-        """Align review_policy_scope env with request policy_source."""
-        if request.policy_source == "session":
-            os.environ["REVIEW_POLICY_SCOPE"] = "request"
-        else:
-            os.environ["REVIEW_POLICY_SCOPE"] = "indexed"
-        return request
 
     @staticmethod
     def _validate_review_payload(request: AgentRequest, context: dict) -> None:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Any
 from uuid import UUID
 
 from document_core.schemas.chunk import (
@@ -41,6 +42,70 @@ class DocumentMCPClient(BaseMCPClient):
         data = await self._post("/tools/search_policy", request.model_dump(mode="json"))
         return [RetrievalHit.model_validate(hit) for hit in data.get("results", [])]
 
+    async def search_policy_recall(self, request: SearchRequest) -> list[RetrievalHit]:
+        data = await self._post("/tools/search_policy_recall", request.model_dump(mode="json"))
+        return [RetrievalHit.model_validate(hit) for hit in data.get("results", [])]
+
+    async def search_policy_fts(self, request: SearchRequest) -> list[RetrievalHit]:
+        data = await self._post("/tools/search_policy_fts", request.model_dump(mode="json"))
+        return [RetrievalHit.model_validate(hit) for hit in data.get("results", [])]
+
+    async def search_policy_by_categories(
+        self,
+        request: SearchRequest,
+        *,
+        categories: list[str],
+    ) -> list[RetrievalHit]:
+        payload = request.model_dump(mode="json")
+        payload["metadata"] = {**(payload.get("metadata") or {}), "categories": categories}
+        data = await self._post("/tools/search_policy_by_categories", payload)
+        return [RetrievalHit.model_validate(hit) for hit in data.get("results", [])]
+
+    async def list_policy_ids_by_categories(
+        self,
+        tenant_id: str,
+        categories: list[str],
+        *,
+        contract_type: str | None = None,
+    ) -> list[UUID]:
+        data = await self._post(
+            "/tools/list_policy_ids_by_categories",
+            {
+                "tenant_id": tenant_id,
+                "categories": categories,
+                "contract_type": contract_type,
+            },
+        )
+        return [UUID(doc_id) for doc_id in data.get("document_ids", [])]
+
+    async def probe_search_metadata_capability(self, *, tenant_id: str = "e2e-demo") -> None:
+        """Raise ``RuntimeError`` when document-mcp lacks metadata category search."""
+        health_data = await self.health()
+        capabilities = list(health_data.get("capabilities") or [])
+        if "search_request_metadata" not in capabilities:
+            raise RuntimeError(
+                "document-mcp does not support SearchRequest.metadata — likely a stale process"
+            )
+
+        payload = SearchRequest(
+            tenant_id=tenant_id, query="preflight-probe", top_k=1
+        ).model_dump(mode="json")
+        payload["metadata"] = {**(payload.get("metadata") or {}), "categories": []}
+        async with self._acquire_client() as client:
+            response = await client.post(
+                f"{self.base_url}/tools/search_policy_by_categories", json=payload
+            )
+        if response.status_code >= 400:
+            body = (response.text or "").lower()
+            if "metadata" in body:
+                raise RuntimeError(
+                    "document-mcp does not support SearchRequest.metadata — likely a stale process"
+                )
+            raise RuntimeError(
+                "document-mcp category search probe failed "
+                f"({response.status_code}): {response.text[:300]}"
+            )
+
     async def search_policy_catalog(self, request: CatalogSearchRequest) -> list[CatalogSearchHit]:
         data = await self._post("/tools/search_policy_catalog", request.model_dump(mode="json"))
         return [CatalogSearchHit.model_validate(hit) for hit in data.get("results", [])]
@@ -78,6 +143,17 @@ class DocumentMCPClient(BaseMCPClient):
 
         payload = request if isinstance(request, RegisterPolicyRequest) else RegisterPolicyRequest.model_validate(request)
         data = await self._post("/tools/register_policy", payload.model_dump(mode="json"))
+        return PolicyRegistryRecord.model_validate(data)
+
+    async def register_contract(self, request) -> Any:
+        from document_core.schemas.registry import PolicyRegistryRecord, RegisterContractRequest
+
+        payload = (
+            request
+            if isinstance(request, RegisterContractRequest)
+            else RegisterContractRequest.model_validate(request)
+        )
+        data = await self._post("/tools/register_contract", payload.model_dump(mode="json"))
         return PolicyRegistryRecord.model_validate(data)
 
     async def get_policy_by_ref(self, tenant_id: str, policy_ref: str):
