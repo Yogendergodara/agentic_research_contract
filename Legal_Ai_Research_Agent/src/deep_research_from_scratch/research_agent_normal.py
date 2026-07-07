@@ -319,6 +319,9 @@ Self-check (silent):
 - [ ] No internal metadata (RETRIEVAL_MODE, TURN_TYPE, PRIOR CONTEXT) in output?
 - [ ] Disclaimer present?
 - [ ] Response complete — no truncation?
+- [ ] ESOP query + startup employer → mentioned DPIIT Section 192 IT Act deferral option?
+- [ ] Specific performance query → applied POST-2018 mandatory enforcement (not discretionary)?
+- [ ] Conclusion consistent with analysis? (opening certainty ↔ analysis conclusion)
 """
 )
 
@@ -851,9 +854,11 @@ def _fix_numbered_list_gaps(text: str) -> str:
             indent = m.group(1)
             if prev_num is not None and num > prev_num + 1 and num != 1:
                 for missing in range(prev_num + 1, num):
+                    # Same text _check_numbered_list_content() emits, so the inserted
+                    # line survives that pass unchanged.
                     result.append(
                         f"{indent}{missing}. "
-                        "[Step details not generated — please ask again for complete steps]"
+                        "[Analysis of this point continues — query for more detail]"
                     )
                     logger.warning(
                         "_fix_numbered_list_gaps: inserted placeholder for missing step %d", missing
@@ -863,6 +868,41 @@ def _fix_numbered_list_gaps(text: str) -> str:
             prev_num = None
         result.append(line)
 
+    return "\n".join(result)
+
+
+_ITEM_PLACEHOLDER_PATTERNS = (
+    "step details not generated",
+    "please ask again",
+    "details not available",
+    "not generated",
+    "content not generated",
+)
+
+
+def _check_numbered_list_content(text: str) -> str:
+    """Replace empty or placeholder-content numbered items with a cleaner message."""
+    lines = text.split("\n")
+    result: list[str] = []
+    for line in lines:
+        m = re.match(r"^(\s*)(\d+)\.\s*(.*)", line)
+        if m:
+            indent, num, content = m.group(1), m.group(2), m.group(3)
+            content_stripped = content.strip()
+            is_empty_or_placeholder = not content_stripped or any(
+                p in content_stripped.lower() for p in _ITEM_PLACEHOLDER_PATTERNS
+            )
+            if is_empty_or_placeholder:
+                result.append(
+                    f"{indent}{num}. [Analysis of this point continues — query for more detail]"
+                )
+                logger.warning(
+                    "_check_numbered_list_content: empty/placeholder item at %s", num
+                )
+            else:
+                result.append(line)
+        else:
+            result.append(line)
     return "\n".join(result)
 
 
@@ -1455,6 +1495,47 @@ async def generate_normal_answer(state: AgentState, config: RunnableConfig) -> d
         for n in ([findings] if findings else ["No sources retrieved"])
     )
     if not citable or (fetched_count == 0 and all_searches_empty):
+        # TIER 3 fallback: answer from LLM knowledge with a mode-specific warning.
+        # MODE 1 never reaches this point — it returns early above.
+        # MODE 2: targeted retrieval failed → live-retrieval warning.
+        # MODE 3: full pipeline failed → stronger citations-unverified warning.
+        if retrieval_mode in (2, 3):
+            try:
+                mode1_prompt = _MODE1_ANSWER_PROMPT.format(brief=brief, date=get_today_str())
+                fallback_response = await ainvoke_with_retry(
+                    _get_answer_model_mode1(),
+                    [HumanMessage(content=mode1_prompt)],
+                )
+                fallback_content = str(getattr(fallback_response, "content", "") or "").strip()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Hard Stop 1 MODE %s fallback failed: %s", retrieval_mode, exc)
+                fallback_content = ""
+            if fallback_content:
+                if retrieval_mode == 3:
+                    warning = (
+                        "\n\n⚠️ *Live retrieval was unavailable — this answer is based on "
+                        "established legal knowledge only and ALL citations in it are "
+                        "UNVERIFIED. Do not rely on any specific case citation, section "
+                        "number, or figure without confirming it at indiankanoon.org or "
+                        "indiacode.nic.in. Consult a qualified Indian lawyer before acting.*"
+                    )
+                else:
+                    warning = (
+                        "\n\n⚠️ *Live retrieval was unavailable — answer based on established "
+                        "legal knowledge only. Verify independently before relying on any specific "
+                        "figures or case citations. For verified sources consult indiankanoon.org "
+                        "or a qualified Indian lawyer.*"
+                    )
+                content = fallback_content + warning
+                content = sanitize_output(content)
+                await asyncio.to_thread(
+                    record_transcript, get_session_id(config), "assistant", content, config
+                )
+                group_end(
+                    "analyze",
+                    f"Mode {retrieval_mode} LLM fallback (retrieval unavailable)",
+                )
+                return {"final_report": content, "messages": [AIMessage(content=content)]}
         content = (
             "⚠️ **Retrieval temporarily unavailable** — verified legal sources could not be "
             "fetched for this query at this time.\n\n"
@@ -1585,6 +1666,7 @@ async def generate_normal_answer(state: AgentState, config: RunnableConfig) -> d
 
     content = sanitize_output(content)
     content = _fix_numbered_list_gaps(content)
+    content = _check_numbered_list_content(content)
     content = _apply_truncation_guard(content)
 
     record_transcript(get_session_id(config), "assistant", content, config)

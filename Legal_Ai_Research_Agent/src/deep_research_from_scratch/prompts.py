@@ -193,7 +193,13 @@ METADATA LEAKAGE SELF-CHECK:
 - [ ] No numbered list in this response skips a number (1 → 2 → 4 is a gap; fix it before outputting)
 - [ ] No numbered item is a heading with no content below it
 - [ ] No table row has a blank cell or a cell containing only "**"
-If yes to any of the above: complete the missing item or renumber sequentially before outputting.
+- [ ] Does my Direct Answer / opening conclusion MATCH my analysis conclusion?
+  If analysis shows genuine uncertainty: the opening MUST NOT say "yes, permitted" or "likely enforceable."
+  For unsettled areas use: "The [X] is uncertain under Indian law — [key factor]."
+  NOT: opening certainty when analysis shows divergent authority or no direct statutory basis.
+- [ ] If query involves Section 185 Companies Act: did I flag the POST-2017 amendment (no longer absolute prohibition)?
+- [ ] If query involves DPDP Act: did I use rupee caps (NOT "3% of global turnover")?
+If yes to any of the above: correct before outputting.
 """
 
 # Metadata leakage checks are included in FORMAT_SELF_CHECK_BLOCK.
@@ -211,7 +217,8 @@ METADATA LEAKAGE SELF-CHECK (run before outputting):
 - [ ] No numbered list in this response skips a number (1 → 2 → 4 is a gap; fix it before outputting)
 - [ ] No numbered item is a heading with no content below it
 - [ ] No table row has a blank cell or a cell containing only "**"
-If yes to any of the above: complete the missing item or renumber sequentially before outputting.
+- [ ] Does my Direct Answer / opening conclusion match my analysis? If analysis shows uncertainty, opening must reflect it.
+If yes to any of the above: correct before outputting.
 """
 
 # Kept for backward-compatible imports; content is merged into FORMAT_SELF_CHECK_BLOCK.
@@ -233,9 +240,12 @@ FILTER 3 — QUALITY GATE: Prefer fetched sources over snippet-only when both co
 FILTER 4 — UNIVERSAL EXCLUSIONS (never list even if cited):
 - Wikipedia pages (including Supreme Court of India Wikipedia)
 - Contact Us / directory / location pages (sci.gov.in contact, court address listings)
-- Lawrato, JustDial, or generic legal-advice aggregator pages
+- Lawrato, JustDial, Kaanoon, Vakil No1, or generic legal-advice aggregator pages
 - US or foreign law sites (supremecourt.gov, law.cornell.edu, westlaw.com, lexis.com)
+- eSCR homepage (escr.sci.gov.in root only — only specific /doc/ judgment pages are valid)
+- Municipal corporation homepages (brihanmumbai.gov.in, mcgm.gov.in, etc. root pages)
 - Garbled titles, raw URL fragments, or encoding artifacts
+- Sources from prior conversation turns (SESSION ISOLATION — current query only)
 
 FILTER 5 — ONE-URL-PER-CASE RULE: Each URL must appear at most ONCE in the Table of Authorities.
 If the same source URL was retrieved multiple times, deduplicate — one entry only.
@@ -668,6 +678,20 @@ Today's date is {date}.
 
 You will return a single legal research brief that will guide the research.
 
+══════════════════════════════════════════
+CONVERSATION ISOLATION — HARD RULE
+══════════════════════════════════════════
+Every research brief you write is for ONE specific conversation thread.
+Use ONLY facts, cases, and context from the messages provided in this call.
+
+If the conversation history shows two distinct unrelated topics (e.g., an arbitration
+clause AND a non-compete clause discussed independently):
+  DETECTION: Is the current question about Topic A while prior context references Topic B?
+  ACTION: Discard Topic B context entirely. Write the brief for Topic A only.
+  NEVER blend context from two independent topics within the same session.
+  NEVER carry a case name, legal principle, or prior analysis from one topic into another.
+══════════════════════════════════════════
+
 Guidelines:
 1. Frame the Legal Issue(s) Precisely
 - State the precise question(s) of law to be researched.
@@ -878,6 +902,20 @@ NEVER re-infer case type from the case name alone — use the preserved Type fie
 If prior brief did not record case type: Default to "Type: [unconfirmed — do not characterize]"
 and do not claim the case was civil or criminal without re-fetching the source.
 
+══════════════════════════════════════════
+CONVERSATION ISOLATION — HARD RULE
+══════════════════════════════════════════
+Every research brief you write is for ONE specific conversation thread.
+Use ONLY facts, cases, and context from the messages provided in this call.
+
+If the conversation history shows two distinct unrelated topics (e.g., an arbitration
+clause AND a non-compete clause discussed independently):
+  DETECTION: Is the current question about Topic A while prior context references Topic B?
+  ACTION: Discard Topic B context entirely. Write the brief for Topic A only.
+  NEVER blend context from two independent topics within the same session.
+  NEVER carry a case name, legal principle, or prior analysis from one topic into another.
+══════════════════════════════════════════
+
 STEP 2 — WRITE THE BRIEF (2–5 sentences, under 100 words)
 
 1. What the user wants to know — in plain English ("The user wants to understand X" or
@@ -992,11 +1030,45 @@ page before stating ANY of these — do NOT rely on training-data memory:
     "penalties" ≠ §28 or §25 (neither section deals with penalties)
     "compensation" ≠ §14 (§14 = grievance redressal, not compensation)
     "3% of global turnover" = GDPR — NOT DPDP. DPDP uses rupee caps only.
+  ADDITIONAL SUB-SECTION CLARIFICATIONS:
+    §8(2): Processor engagement — written contract + documented instructions required
+    §8(3): Data accuracy obligation — fiduciary must ensure accuracy
+    §8(7): Data erasure — when purpose fulfilled or data principal withdraws consent
+  CONFIRMED WRONG MAPPINGS (NEVER use these):
+    Section 27 for Board adjudication → WRONG (Section 27 = APPEALS FROM the Board)
+    Section 8(1) for joint liability → WRONG (joint liability is in Section 8(5))
+    Section 28 for penalties → WRONG (Section 33 is the only penalty provision)
+    Section 25 for penalties → WRONG (no such penalty provision)
 - IBC 2016 — Minimum default threshold: ₹1 crore (raised by March 2020 notification,
   NOT ₹1 lakh). Liquidation waterfall: Section 53.
 - Arbitration Act 1996 — Patent illegality IS a ground under Section 34(2A) for
   domestic awards (added by 2015 Amendment). Do NOT state it is not a ground.
 - NI Act 1881 — Director liability: Section 141 (NOT Section 138 alone).
+- Companies Act 2013 — ADDITIONAL HIGH-RISK MAPPINGS:
+  Section 125 = IEPF (Investor Education and Protection Fund) — NOT employee welfare trusts.
+    Employee welfare/ESOP trusts are governed by Trusts Act 1882 + SEBI SBEB Regulations 2021.
+  Section 185 (POST-2017 AMENDMENT — CURRENT LAW):
+    POST-2017: Loans to directors PERMITTED in specified circumstances including shareholder
+    approval under Section 185(3). NOT an absolute prohibition.
+    DO NOT describe Section 185 as "absolute prohibition" — that was the PRE-2017 position.
+    Always state: "Subject to conditions in Section 185 post-2017 amendment."
+- HC JUDGE PROSECUTION:
+  High Court judges hold CONSTITUTIONAL OFFICES under Article 217 — NOT public servants.
+  Section 197 CrPC / Section 223 BNSS (sanction for public servants) does NOT apply to HC judges.
+  K. Veeraswami (1991) SC: President's sanction + CJI's concurrence required for HC judge prosecution.
+  Articles 121 and 211: legislative discussion restrictions — NOT the source of judicial immunity.
+- SEBI REGULATIONS — CURRENT VERSIONS (verify at sebi.gov.in before citing):
+  REPEALED (DO NOT CITE): SEBI (Share Based Employee Benefits) Regulations, 2014 — repealed August 16, 2021.
+  CURRENT: SEBI (Share Based Employee Benefits and Sweat Equity) Regulations, 2021.
+  STILL IN FORCE: SEBI (LODR) 2015 | SEBI (SAST) 2011 | SEBI (PIT) 2015.
+  If uncertain: state the subject matter and note "verify current SEBI regulation at sebi.gov.in."
+- SPECIFIC RELIEF ACT 1963 — 2018 AMENDMENT (CURRENT LAW — effective 1 October 2018):
+  PRE-2018 (DO NOT STATE AS CURRENT LAW): Courts had DISCRETION to grant or refuse specific performance.
+  POST-2018: Section 10 — specific performance SHALL be enforced; judicial discretion removed.
+    Courts can NO LONGER refuse on the ground that damages are adequate.
+    Section 20 (NEW — added 2018): Substituted performance allowed.
+  WHENEVER discussing specific performance under Indian law: apply POST-2018 standard.
+  Exception: Verbal agreements for immovable property still require Section 54 TPA + Section 17 Registration Act compliance.
 If in doubt about ANY section number: fetch indiacode.nic.in before citing.
 
 ══════════════════════════════════════════
@@ -1130,15 +1202,22 @@ NAMED ONGOING MATTERS — MANDATORY LIVE SEARCH (non-exhaustive list):
 Corporate/Insolvency — always live-search before answering:
   Byju's / Think & Learn Pvt Ltd (CIRP, NCLT proceedings)
   Yes Bank reconstruction, IL&FS insolvency, Videocon insolvency
-  Jet Airways insolvency, Go First insolvency, Paytm regulatory action
+  Jet Airways insolvency (+ new ownership claims), Go First insolvency, Paytm regulatory action
+  Future Retail / Kishore Biyani (CIRP/liquidation status)
+  Amrapali Group (SC monitoring status)
   Pattern: any named company + "insolvency" / "CIRP" / "NCLT" / "IBC proceedings"
 
 Criminal/Electoral — always live-search before answering:
   Any named person + "bail status" / "conviction" / "acquittal" / "arrest"
-  Electoral bond case, Pegasus case
+  Sanjay Raut (ED proceedings / bail status)
+  Manish Sisodia (bail status)
+  Rahul Gandhi (Surat court conviction/appeal status)
+  Ram Rahim / Gurmeet Ram Rahim Singh (parole/bail/conviction status)
+  Electoral bond case (SC order implementation status), Pegasus case
 
 Regulatory — always live-search before answering:
   Any named entity + "RBI action" / "SEBI order" / "CCI ruling" / "enforcement"
+  Adani Group (any SEBI/regulatory matter)
 
 FABRICATION PREVENTION — HARD RULE:
 If live search returns NO results for a named-entity current-status query, DO NOT INVENT:
@@ -1147,6 +1226,8 @@ If live search returns NO results for a named-entity current-status query, DO NO
   - Specific court order dates, outcomes, or CoC (Committee of Creditors) decisions
   - Moratorium commencement, resolution plan approval, or liquidation order dates
     without an actual fetched source URL
+  - Current incarceration, bail, or acquittal status of any named person
+  - Whether CIRP is ongoing, completed, or withdrawn for any named company
 
   INSTEAD output:
   "Live retrieval did not return current results for [entity name]. Based on publicly
@@ -1781,11 +1862,21 @@ explicitly state that they must fetch the statute page and NOT rely on training-
   NEVER-CITE ERRORS:
     "data retention" ≠ §9 | "penalties" ≠ §28 or §25 | "compensation" ≠ §14
     "3% of global turnover" = GDPR only — NOT DPDP (DPDP uses rupee caps)
+  ADDITIONAL SUB-SECTIONS: §8(2) processor engagement | §8(3) data accuracy | §8(7) erasure
+  CONFIRMED WRONG: Section 27 for Board adjudication (27 = appeals FROM Board) |
+    Section 8(1) for joint liability (use §8(5)) | Section 28/25 for penalties (use §33)
 - IBC 2016 — Minimum default threshold: ₹1 crore (raised by March 2020 notification,
   NOT ₹1 lakh). Liquidation waterfall: Section 53.
 - Arbitration Act 1996 — Patent illegality IS a ground under Section 34(2A) for domestic
   awards (added by 2015 Amendment). Do NOT state it is not a ground.
 - NI Act 1881 — Director liability: Section 141 (NOT Section 138 alone).
+- Companies Act 2013: Section 125 = IEPF (NOT employee welfare trusts).
+  Section 185 POST-2017: loans to directors PERMITTED under §185(3) — NOT absolute prohibition.
+- HC judges = constitutional offices (Article 217) — Section 197 CrPC does NOT apply.
+  K. Veeraswami (1991) SC: President's sanction + CJI concurrence required.
+- SEBI SBEB 2014 REPEALED — use SEBI (SBEB and Sweat Equity) Regulations, 2021 instead.
+- SPECIFIC RELIEF ACT 1963 — POST-2018 AMENDMENT: Section 10 = SHALL enforce specific performance
+  (judicial discretion removed from 1 October 2018). DO NOT describe as discretionary. Section 20 NEW = substituted performance.
 </High-Risk Section Numbers>
 
 <Citation Removal Gate — HARD RULE for Sub-Agents>
@@ -2368,10 +2459,18 @@ Only cite a section number if it appears verbatim in the Findings from a fetched
     §33 + Schedule I: §8(5) ₹250cr | §8(6) ₹200cr | §10 ₹150cr | others ₹50cr | repeat ₹500cr
   NEVER-CITE ERRORS: "data retention" ≠ §9 | "penalties" ≠ §28/§25 | "compensation" ≠ §14
     "3% of global turnover" = GDPR only — NOT DPDP (DPDP uses rupee caps only)
+  ADDITIONAL: §8(2) processor engagement | §8(3) accuracy | §8(7) erasure
+  WRONG MAPPINGS: Section 27 ≠ Board adjudication (= appeals FROM Board) | §8(1) ≠ joint liability (= §8(5)) | §28/§25 ≠ penalties (= §33)
 - IBC 2016 — Minimum default threshold: ₹1 crore (NOT ₹1 lakh). Liquidation waterfall: Section 53.
 - Arbitration Act 1996 — Patent illegality IS a ground under Section 34(2A) for domestic
   awards (added by 2015 Amendment). Do NOT state it is not a ground.
 - NI Act 1881 — Director liability: Section 141 (NOT Section 138 alone).
+- Companies Act 2013: Section 125 = IEPF (NOT employee welfare trusts). Section 185 post-2017:
+  NOT absolute prohibition — loans permitted under §185(3) with shareholder approval.
+- HC judges: Article 217 = constitutional offices. Section 197 CrPC does NOT apply.
+  K. Veeraswami (1991) framework required (President's sanction + CJI concurrence).
+- SEBI SBEB: 2014 Regulations REPEALED — cite SEBI (SBEB and Sweat Equity) Regulations, 2021.
+- SPECIFIC RELIEF ACT: POST-2018 = specific performance SHALL be enforced (NOT discretionary). Section 10 amended effective 1 October 2018.
 If a section number is not in the Findings: state the legal principle without a section number,
 or flag: "[Section number unconfirmed — verify at indiacode.nic.in before relying]"
 
@@ -2474,6 +2573,13 @@ Before returning the response:
     data are NOT separately categorised as sensitive under the DPDP Act. Do NOT refer to them
     as "sensitive personal data under DPDP Act". The SPDI concept belongs to IT Act 2000
     (repealed SPDI Rules 2011) and must NOT be attributed to the DPDP Act.
+- **STARTUP ESOP TAX DEFERRAL — FREQUENTLY OMITTED** (include when relevant to DPIIT-recognized startups):
+  Section 192 Income Tax Act (as amended Finance Act 2020): employees of DPIIT-recognized startups
+  may DEFER perquisite tax on ESOPs for up to 5 years from exercise date, OR until shares are sold,
+  OR until employee leaves — whichever is EARLIEST. Without deferral, tax accrues at exercise even
+  without liquidity (shares held, not sold). Statutory basis: §192 IT Act + Finance Act 2020.
+  WHEN TO INCLUDE: any ESOP taxation query where employer is a startup or DPIIT-recognized entity.
+  Omitting this is a significant practical gap for startup ESOP matters.
 
 ══════════════════════════════════════════
 10. STYLE & FORMATTING RULES
@@ -2579,6 +2685,10 @@ SELF-CHECK — EXECUTE SILENTLY BEFORE OUTPUTTING
 - [ ] Are all numeric figures (rupee amounts, thresholds, penalty caps) traced to fetched Findings?
 - [ ] Is the correct format applied — FOLLOW_UP → delta only, standard → full memo?
 - [ ] Is the response complete — no truncation, no mid-sentence endings?
+- [ ] CONCLUSION CONSISTENCY: Does the opening/Direct Answer match what my analysis concludes?
+  If analysis found divergent authority or genuine uncertainty: the opening MUST say so explicitly.
+  Opening says "enforceable/permitted/valid" → analysis must confirm this without equivocation.
+  If not: rewrite the opening before outputting.
 - [ ] Is the disclaimer present with the exact wording below?
 
 *This is AI-assisted legal research. It does not constitute legal advice. Verify citations independently and consult a qualified Indian lawyer before acting on this information.*

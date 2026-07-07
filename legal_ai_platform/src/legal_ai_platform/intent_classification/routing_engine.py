@@ -11,7 +11,14 @@ from typing import Any
 _ADVISORY_BYPASS_RE = re.compile(
     r"\b(risk|worst[\s-]?case|what\s+can\s+happen|what\s+should\s+(?:we|i)\s+do"
     r"|remedy|challenge|can\s+they\s+sue|are\s+we\s+liable|our\s+exposure"
-    r"|implications|consequences|what\s+happens\s+(?:if|when))\b",
+    r"|implications|consequences|what\s+happens\s+(?:if|when)"
+    r"|how\s+do\s+(?:we|i)\s+(?:start|file|initiate|begin|proceed|challenge|register)"
+    r"|how\s+to\s+(?:start|file|initiate|begin|proceed|challenge|register)"
+    r"|steps\s+to|procedure\s+for|process\s+of|what\s+are\s+(?:our\s+)?options"
+    r"|what\s+is\s+the\s+(?:process|procedure|timeline|deadline)"
+    r"|can\s+(?:we|i|they)\s+(?:still|also|now)\b"
+    r"|(?:legal\s+)?(?:options?|remedies?|recourse)"
+    r"|go\s+to\s+(?:court|arbitration|tribunal|nclt|nclat|drat))\b",
     re.IGNORECASE,
 )
 

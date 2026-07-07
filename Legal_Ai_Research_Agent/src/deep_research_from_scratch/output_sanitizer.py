@@ -143,6 +143,7 @@ _RAW_ERROR_RE = re.compile(
     r"|NoneType.*research_brief"
     r"|AttributeError:.*"
     r"|KeyError:.*"
+    r"|TypeError:.*"
     r"|Traceback\s+\(most recent call last\)"
     r"|File\s+\"[^\"]+\.py\""
     r"|researchbrief"
