@@ -9,10 +9,13 @@ from document_core.services.quote_match import quote_matches
 
 from review_agent.schemas.compliance_llm import ComplianceLLMResult
 
+QUOTE_VALIDATE_DOWNGRADE_MARKER = "Downgraded: model quotes were not exact substrings"
+
 _ALIGNMENT_RATIONALE = re.compile(
     r"(?i)\b("
-    r"aligns? with|no deviation|satisfies|incorporation|adopted by reference|"
-    r"consistent with|complies with|matches the policy"
+    r"aligns? with|explicitly aligns|incorporat(?:es|ion)|no material deviation|"
+    r"no deviation|satisfies|adopted by reference|consistent with|complies with|"
+    r"matches the policy|explicitly supports|treated as compliant"
     r")\b"
 )
 
@@ -27,14 +30,14 @@ def truncate_section(text: str, max_chars: int) -> str:
         cut = cut.rsplit("\n\n", 1)[0]
     elif " " in cut:
         cut = cut.rsplit(" ", 1)[0]
-    return cut + "\n\n[... section truncated for model context ...]"
+    return cut + "\n\n[truncated]"
 
 
 def quote_is_substring(quote: str, haystack: str) -> bool:
     return quote_matches(quote, haystack)
 
 
-def allows_empty_policy_quote(
+def allows_compliant_without_policy_quote(
     status: ComplianceStatus,
     rationale: str,
     *,
@@ -45,6 +48,17 @@ def allows_empty_policy_quote(
         status == ComplianceStatus.COMPLIANT
         and contract_ok
         and bool(_ALIGNMENT_RATIONALE.search(rationale or ""))
+    )
+
+
+def allows_empty_policy_quote(
+    status: ComplianceStatus,
+    rationale: str,
+    *,
+    contract_ok: bool,
+) -> bool:
+    return allows_compliant_without_policy_quote(
+        status, rationale, contract_ok=contract_ok
     )
 
 
@@ -97,6 +111,7 @@ def validate_and_normalize_quotes(
     policy_text: str,
     quote_stats: dict[str, int] | None = None,
     anchor_enabled: bool = True,
+    preserve_non_compliant_on_quote_fail: bool = False,
 ) -> ComplianceLLMResult:
     """Ensure quotes are verbatim substrings; anchor paraphrases before downgrade."""
     contract_ok = quote_is_substring(result.contract_quote, contract_text)
@@ -121,13 +136,30 @@ def validate_and_normalize_quotes(
                     quote_stats["compare_quote_anchored"] = quote_stats.get("compare_quote_anchored", 0) + 1
 
     if result.status in (ComplianceStatus.COMPLIANT, ComplianceStatus.NON_COMPLIANT):
-        if allows_empty_policy_quote(
+        if allows_compliant_without_policy_quote(
             result.status,
             result.rationale,
             contract_ok=contract_ok,
-        ) and not (result.policy_quote or "").strip():
+        ):
+            if not policy_ok:
+                result = result.model_copy(update={"policy_quote": ""})
             policy_ok = True
         if not contract_ok or not policy_ok:
+            if (
+                preserve_non_compliant_on_quote_fail
+                and result.status == ComplianceStatus.NON_COMPLIANT
+                and contract_ok
+            ):
+                return result.model_copy(
+                    update={
+                        "contract_quote": result.contract_quote if contract_ok else "",
+                        "policy_quote": result.policy_quote if policy_ok else "",
+                        "rationale": (
+                            f"{result.rationale} "
+                            f"({QUOTE_VALIDATE_DOWNGRADE_MARKER}; status preserved.)"
+                        )[:2000],
+                    }
+                )
             return ComplianceLLMResult(
                 status=ComplianceStatus.INCONCLUSIVE,
                 severity=Severity.IMPORTANT,
@@ -135,7 +167,7 @@ def validate_and_normalize_quotes(
                 policy_quote=result.policy_quote if policy_ok else "",
                 rationale=(
                     f"{result.rationale} "
-                    "(Downgraded: model quotes were not exact substrings of the provided sections.)"
+                    f"({QUOTE_VALIDATE_DOWNGRADE_MARKER} of the provided sections.)"
                 )[:2000],
                 confidence=result.confidence,
             )

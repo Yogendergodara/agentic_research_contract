@@ -15,6 +15,9 @@ from review_agent.errors import (
 )
 from review_agent.resilience.circuit_breaker import (
     CircuitBreaker,
+    breaker_open_events,
+    breaker_open_events_llm,
+    breaker_open_events_mcp,
     get_llm_breaker,
     get_mcp_breaker,
     reset_all_breakers,
@@ -145,14 +148,44 @@ class TestSingletons:
     def test_reset_all_breakers(self):
         mcp = get_mcp_breaker()
         llm = get_llm_breaker()
-        for _ in range(10):
+        trips = max(mcp.failure_threshold, llm.failure_threshold)
+        for _ in range(trips):
             mcp.record_failure()
             llm.record_failure()
         assert mcp.state == CircuitBreaker.OPEN
         assert llm.state == CircuitBreaker.OPEN
         reset_all_breakers()
-        assert mcp.state == CircuitBreaker.CLOSED
-        assert llm.state == CircuitBreaker.CLOSED
+        assert get_mcp_breaker().state == CircuitBreaker.CLOSED
+        assert get_llm_breaker().state == CircuitBreaker.CLOSED
+        assert breaker_open_events() == 0
+
+    def test_mcp_breaker_threshold_from_settings(self, monkeypatch):
+        from review_agent.resilience import circuit_breaker as cb_mod
+
+        reset_all_breakers()
+        cb_mod._mcp_breaker = None
+        monkeypatch.setenv("MCP_CIRCUIT_BREAKER_FAILURE_THRESHOLD", "10")
+        from review_agent.config import get_settings
+
+        get_settings.cache_clear()
+        mcp = get_mcp_breaker()
+        assert mcp.failure_threshold == 10
+        for _ in range(9):
+            mcp.record_failure()
+            assert mcp.state == CircuitBreaker.CLOSED
+        mcp.record_failure()
+        assert mcp.state == CircuitBreaker.OPEN
+        reset_all_breakers()
+        cb_mod._mcp_breaker = None
+
+    def test_open_events_counted_per_breaker(self):
+        reset_all_breakers()
+        mcp = get_mcp_breaker()
+        for _ in range(mcp.failure_threshold):
+            mcp.record_failure()
+        assert breaker_open_events() == 1
+        assert breaker_open_events_mcp() == 1
+        assert breaker_open_events_llm() == 0
 
 
 # ---------------------------------------------------------------------------

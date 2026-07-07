@@ -16,11 +16,10 @@ from review_agent.resilience.failed_sections import (
 )
 from review_agent.schemas.section_retrieval import SectionRetrievalBundle
 from review_agent.services.async_limits import gather_limited
-from review_agent.services.multi_retrieval import _is_general_only, multi_retrieve_for_section
+from review_agent.services.multi_retrieval import multi_retrieve_for_section
 from review_agent.services.section_classifier import classify_all_sections
 from review_agent.services.section_cross_reference import resolve_all_related_sections
 from review_agent.services.section_filter import filter_review_sections
-from review_agent.services.section_gap_status import is_boilerplate_section
 from review_agent.state.review_state import ReviewState
 
 logger = logging.getLogger(__name__)
@@ -41,7 +40,7 @@ async def section_policy_retrieval_node(
         or state.get("discovered_policy_document_ids")
         or []
     )
-    classifications = await classify_all_sections(
+    classifications, classify_stats = await classify_all_sections(
         sections,
         contract_type=state.get("contract_type"),
         settings=settings,
@@ -99,15 +98,6 @@ async def section_policy_retrieval_node(
         classification = classifications.get(section.section_id)
         if classification is not None and not classification.substantive:
             coros.append(None)
-            continue
-        if (
-            classification is not None
-            and settings.gap_boilerplate_skip_compare
-            and _is_general_only(classification.categories)
-            and is_boilerplate_section(section)
-        ):
-            coros.append(None)
-            boilerplate_skipped += 1
             continue
         coros.append(
             multi_retrieve_for_section(
@@ -171,6 +161,9 @@ async def section_policy_retrieval_node(
     reranker_cross_encoder_sections = 0
     reranker_lexical_fallback_sections = 0
     reranker_off_sections = 0
+    category_filter_blocked = 0
+    scope_fallback_sections = 0
+    retry_recovered_sections = 0
     for section_id, bundle in bundles.items():
         meta = bundle.retrieval_meta or {}
         path_totals["dense"] += int(meta.get("dense_count") or 0)
@@ -181,11 +174,23 @@ async def section_policy_retrieval_node(
             retry_sections += 1
         if meta.get("skipped_reason") == "boilerplate":
             continue
+        if meta.get("category_filter_miss") or meta.get("category_filter_skipped") == (
+            "scope_fallback_on_category_miss"
+        ):
+            category_filter_blocked += 1
+        if meta.get("category_filter_skipped") == "scope_fallback_on_category_miss":
+            scope_fallback_sections += 1
         if not bundle.policy_hits:
             zero_hit_sections += 1
             failed_sections.append(zero_hit_failed_entry(section_id))
         if attempts:
             max_attempts_used = max(max_attempts_used, len(attempts))
+            if (
+                len(attempts) > 1
+                and bundle.policy_hits
+                and int(attempts[0].get("final_count") or 0) == 0
+            ):
+                retry_recovered_sections += 1
         used = meta.get("reranker_used")
         if used == "cross_encoder":
             reranker_cross_encoder_sections += 1
@@ -210,6 +215,7 @@ async def section_policy_retrieval_node(
         "failed_sections": failed_sections,
         "compliance_stats": {
             **dict(state.get("compliance_stats") or {}),
+            **classify_stats,
             "sections_retrieved": len(bundles),
             "classify_boilerplate_skipped": boilerplate_skipped,
             "classify_general_blocked": general_blocked,
@@ -218,6 +224,9 @@ async def section_policy_retrieval_node(
             "retrieval_retry_sections": retry_sections,
             "retrieval_zero_hit_sections": zero_hit_sections,
             "retrieval_max_attempts_used": max_attempts_used,
+            "retrieval_category_filter_blocked": category_filter_blocked,
+            "retrieval_scope_fallback_sections": scope_fallback_sections,
+            "retrieval_retry_recovered_sections": retry_recovered_sections,
             "reranker_cross_encoder_sections": reranker_cross_encoder_sections,
             "reranker_lexical_fallback_sections": reranker_lexical_fallback_sections,
             "reranker_off_sections": reranker_off_sections,

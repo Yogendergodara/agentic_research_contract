@@ -14,6 +14,7 @@ import httpx
 from review_agent.errors import FatalPipelineError, MCPUnreachableError, RecoverableError
 from review_agent.observability.metrics import record_mcp_request
 from review_agent.resilience.circuit_breaker import get_mcp_breaker
+from review_agent.resilience.mcp_limiter import mcp_concurrency_slot
 
 logger = logging.getLogger(__name__)
 
@@ -29,13 +30,16 @@ from document_core.schemas.chunk import (
     RetrievalHit,
     SearchRequest,
 )
+from document_core.schemas.policy_catalog import CatalogSearchHit, CatalogSearchRequest
 
 _PATH_TIMEOUTS: dict[str, float] = {
     "/health": 5.0,
     "/tools/ingest_document": 120.0,
     "/tools/index_policy": 120.0,
+    "/tools/sync_policies": 900.0,
     "/tools/search_policy": 30.0,
     "/tools/search_policy_by_categories": 30.0,
+    "/tools/search_policy_catalog": 30.0,
     "/tools/search_policy_fts": 30.0,
     "/tools/search_policy_recall": 30.0,
     "/tools/search_contract": 30.0,
@@ -73,11 +77,21 @@ class DocumentMCPClient:
         self._ingest_timeout = ingest_timeout_seconds if ingest_timeout_seconds is not None else 120.0
         self._search_timeout = search_timeout_seconds if search_timeout_seconds is not None else 30.0
         self._owns_client = http_client is None
-        self._client = http_client or httpx.AsyncClient(
-            base_url=self.base_url,
-            timeout=httpx.Timeout(timeout_seconds),
-            limits=httpx.Limits(max_keepalive_connections=20, max_connections=50),
-        )
+        if http_client is None:
+            from review_agent.config import get_settings
+
+            cfg = get_settings()
+            limits = httpx.Limits(
+                max_keepalive_connections=cfg.mcp_http_max_keepalive_connections,
+                max_connections=cfg.mcp_http_max_connections,
+            )
+            self._client = httpx.AsyncClient(
+                base_url=self.base_url,
+                timeout=httpx.Timeout(timeout_seconds),
+                limits=limits,
+            )
+        else:
+            self._client = http_client
         self._injected_client = None if self._owns_client else self._client
 
     @classmethod
@@ -104,6 +118,7 @@ class DocumentMCPClient:
                 return self._search_timeout
             if mapped == 120.0:
                 return self._ingest_timeout
+            return mapped
         return self.timeout_seconds
 
     def _request_url(self, path: str) -> str:
@@ -149,47 +164,48 @@ class DocumentMCPClient:
         resolved_timeout = timeout if timeout is not None else self._timeout_for(path)
         last_error: Exception | None = None
 
-        for attempt in range(1, self.max_retries + 1):
-            try:
-                response = await self._client.request(
-                    method,
-                    url,
-                    json=json,
-                    timeout=resolved_timeout,
-                )
-                if allow_404 and response.status_code == 404:
+        async with mcp_concurrency_slot(method=method, path=path):
+            for attempt in range(1, self.max_retries + 1):
+                try:
+                    response = await self._client.request(
+                        method,
+                        url,
+                        json=json,
+                        timeout=resolved_timeout,
+                    )
+                    if allow_404 and response.status_code == 404:
+                        breaker.record_success()
+                        return response
+                    if raise_for_status:
+                        response.raise_for_status()
                     breaker.record_success()
+                    record_mcp_request(path, str(response.status_code))
                     return response
-                if raise_for_status:
-                    response.raise_for_status()
-                breaker.record_success()
-                record_mcp_request(path, str(response.status_code))
-                return response
-            except httpx.HTTPStatusError as exc:
-                if allow_404 and exc.response.status_code == 404:
-                    breaker.record_success()
-                    return exc.response
-                status = exc.response.status_code
-                if 400 <= status < 500:
-                    record_mcp_request(path, str(status))
-                    raise FatalPipelineError(
-                        f"document-mcp {method} {path} returned {status}"
-                    ) from exc
-                # 5xx — record failure, may retry
-                breaker.record_failure()
-                last_error = exc
-            except (httpx.ConnectError, httpx.ReadTimeout) as exc:
-                breaker.record_failure()
-                last_error = exc
-                if attempt < self.max_retries:
-                    await self._wait_healthy()
-                    continue
-            except Exception as exc:  # noqa: BLE001
-                breaker.record_failure()
-                last_error = exc
+                except httpx.HTTPStatusError as exc:
+                    if allow_404 and exc.response.status_code == 404:
+                        breaker.record_success()
+                        return exc.response
+                    status = exc.response.status_code
+                    if 400 <= status < 500:
+                        record_mcp_request(path, str(status))
+                        raise FatalPipelineError(
+                            f"document-mcp {method} {path} returned {status}"
+                        ) from exc
+                    # 5xx — record failure, may retry
+                    breaker.record_failure()
+                    last_error = exc
+                except (httpx.ConnectError, httpx.ReadTimeout) as exc:
+                    breaker.record_failure()
+                    last_error = exc
+                    if attempt < self.max_retries:
+                        await self._wait_healthy()
+                        continue
+                except Exception as exc:  # noqa: BLE001
+                    breaker.record_failure()
+                    last_error = exc
 
-            if attempt < self.max_retries:
-                await asyncio.sleep(min(0.5 * attempt, 2.0))
+                if attempt < self.max_retries:
+                    await asyncio.sleep(min(0.5 * attempt, 2.0))
 
         if isinstance(last_error, (httpx.ConnectError, httpx.ReadTimeout)):
             record_mcp_request(path, "error")
@@ -294,6 +310,10 @@ class DocumentMCPClient:
         )
         return [UUID(doc_id) for doc_id in data.get("document_ids", [])]
 
+    async def search_policy_catalog(self, request: CatalogSearchRequest) -> list[CatalogSearchHit]:
+        data = await self._post("/tools/search_policy_catalog", request.model_dump(mode="json"))
+        return [CatalogSearchHit.model_validate(hit) for hit in data.get("results", [])]
+
     async def list_sections(self, request: ListSectionsRequest) -> list[IndexedChunk]:
         data = await self._post("/tools/list_sections", request.model_dump(mode="json"))
         return [IndexedChunk.model_validate(item) for item in data.get("sections", [])]
@@ -381,3 +401,14 @@ class DocumentMCPClient:
             payload["index_status"] = index_status
         data = await self._post("/tools/list_policy_registry", payload)
         return ListPolicyRegistryResponse.model_validate(data)
+
+    async def sync_policies(self, request) -> Any:
+        from document_core.schemas.policy_sync import SyncPoliciesRequest, SyncPoliciesResponse
+
+        payload = (
+            request
+            if isinstance(request, SyncPoliciesRequest)
+            else SyncPoliciesRequest.model_validate(request)
+        )
+        data = await self._post("/tools/sync_policies", payload.model_dump(mode="json"))
+        return SyncPoliciesResponse.model_validate(data)

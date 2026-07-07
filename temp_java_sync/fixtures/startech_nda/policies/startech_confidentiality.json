@@ -1,0 +1,19 @@
+{
+  "tenant_id": "startech-demo",
+  "policy_ref": "startech-vendor-confidentiality-v1",
+  "title": "StarTech Vendor Playbook — Confidentiality",
+  "policy_type": "nda",
+  "categories": ["confidentiality"],
+  "metadata": {
+    "source": "startech-internal",
+    "categories": ["confidentiality"],
+    "preferred_position": "Confidential Information protected with at least reasonable care; survive at least 3 years post-termination; flow-down to contractors under equivalent terms."
+  },
+  "sections": [
+    {
+      "section_id": "1",
+      "title": "Confidentiality Standard",
+      "text": "Each party shall protect the other party's Confidential Information using no less than reasonable care and shall not disclose Confidential Information to third parties except as required by law or with prior written consent. Confidentiality obligations survive termination for at least three (3) years."
+    }
+  ]
+}

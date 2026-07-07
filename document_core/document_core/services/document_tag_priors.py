@@ -4,7 +4,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from document_core.config import get_settings
 from document_core.schemas.taxonomy import BROAD_POLICY_CATEGORIES, normalize_categories
+from document_core.services.tag_quality_metrics import (
+    compute_tag_quality_metrics,
+    tag_quality_warnings,
+)
 
 
 @dataclass(frozen=True)
@@ -12,6 +17,7 @@ class DocumentTagPrior:
     title_keys: tuple[str, ...]
     prefer: tuple[str, ...]
     suppress: frozenset[str]
+    append_prefer: bool = True
 
 
 _DOCUMENT_PRIORS: tuple[DocumentTagPrior, ...] = (
@@ -50,6 +56,22 @@ _DOCUMENT_PRIORS: tuple[DocumentTagPrior, ...] = (
         ("security", "access_control"),
         frozenset({"compliance", "general", "ip"}),
     ),
+    DocumentTagPrior(
+        ("data processing", "dpa"),
+        ("privacy", "cross_border_transfer"),
+        frozenset({"employment", "payment"}),
+    ),
+    DocumentTagPrior(
+        ("acceptable use", "aup"),
+        ("access_control",),
+        frozenset({"sla", "payment"}),
+        append_prefer=False,
+    ),
+    DocumentTagPrior(
+        ("ai terms", "artificial intelligence"),
+        ("ai_usage", "ip"),
+        frozenset({"employment", "hr"}),
+    ),
 )
 
 
@@ -67,9 +89,10 @@ def apply_document_priors(categories: list[str], *, document_title: str) -> list
     if prior is None:
         return norm
     kept = [cat for cat in norm if cat not in prior.suppress]
-    for pref in prior.prefer:
-        if pref not in kept:
-            kept.append(pref)
+    if prior.append_prefer:
+        for pref in prior.prefer:
+            if pref not in kept:
+                kept.append(pref)
     return kept
 
 
@@ -79,10 +102,17 @@ def document_prior_hint(document_title: str) -> str:
         return ""
     prefer = ", ".join(prior.prefer)
     suppress = ", ".join(sorted(prior.suppress))
-    return (
+    base = (
         f"Document family hint: prefer {prefer}; "
         f"do NOT use {suppress} unless the section explicitly requires them."
     )
+    if any(key in (document_title or "").lower() for key in ("acceptable use", "aup")):
+        return (
+            f"{base} For Acceptable Use sections, tag specific topics: "
+            "access_control, incident_reporting, ip, trademark, ai_usage as applicable; "
+            "use compliance or security only when no specific tag fits."
+        )
+    return base
 
 
 def assess_policy_tag_quality(
@@ -91,8 +121,10 @@ def assess_policy_tag_quality(
     section_categories: list[list[str]],
     tagger: str,
     document_union: list[str] | None = None,
+    tagger_broad_fallback_count: int = 0,
 ) -> list[str]:
     """Return ingest/sync warnings for weak or polluted policy tags."""
+    cfg = get_settings()
     warnings: list[str] = []
     if tagger == "keyword":
         warnings.append("tagger=keyword; re-sync with CATEGORY_TAGGER_MODE=llm recommended")
@@ -112,4 +144,18 @@ def assess_policy_tag_quality(
         if unexpected:
             warnings.append(f"unexpected_tags:{','.join(unexpected)}")
 
+    metrics = compute_tag_quality_metrics(
+        section_categories,
+        uniform_stamp_threshold=cfg.tag_quality_uniform_stamp_threshold,
+        tagger_broad_fallback_count=tagger_broad_fallback_count,
+    )
+    warnings.extend(
+        tag_quality_warnings(
+            metrics,
+            document_title=document_title,
+            max_broad_only_section_pct=cfg.tag_quality_max_broad_only_section_pct,
+            min_sections_for_broad_ratio=cfg.tag_quality_min_sections_for_ratio,
+            uniform_stamp_threshold=cfg.tag_quality_uniform_stamp_threshold,
+        )
+    )
     return warnings

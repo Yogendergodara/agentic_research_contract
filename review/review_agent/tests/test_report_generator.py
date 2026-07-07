@@ -17,6 +17,9 @@ def test_render_markdown_includes_summary_and_ops():
         contract_title="MSA",
         sections=[SectionAuditRow(section_id="s1", title="Liability")],
         discovery={"discovered_policy_document_ids": ["p1", "p2"]},
+        compliance_stats={
+            "review_confidence": {"downgrade_quote_validate": 2},
+        },
         ops=ReviewArtifactOps(
             retrieval_retry_sections=3,
             backfill_count=1,
@@ -43,6 +46,8 @@ def test_render_markdown_includes_summary_and_ops():
     )
     md = render_markdown_report(report, artifact=artifact)
     assert "## Executive summary" in md
+    assert "downgraded at compare quote validate" in md
+    assert "**2** finding(s) downgraded at compare quote validate" in md
     assert "## Pipeline operations" in md
     assert "Retrieval retries (sections) | 3" in md
     assert "Playbook compare findings | 4" in md
@@ -72,6 +77,60 @@ def test_render_markdown_renders_degraded_count():
     md = render_markdown_report(report, artifact=artifact)
     assert "Degraded sections | 2" in md
     assert "Zero-hit section IDs | 6, 7" in md
+
+
+def test_render_markdown_flags_incomplete_extract_coverage() -> None:
+    artifact = ReviewArtifact(
+        run_id="run-3",
+        tenant_id="demo",
+        contract_document_id=str(uuid.uuid4()),
+        contract_title="SSA",
+        compliance_stats={
+            "extract_sections_expected": 10,
+            "extract_sections_covered": 6,
+            "review_confidence": {"downgrade_quote_validate": 0},
+        },
+        ops=ReviewArtifactOps(),
+    )
+    report = ReviewReport(
+        tenant_id="demo",
+        contract_document_id=uuid.uuid4(),
+        contract_title="SSA",
+        findings=[],
+    )
+    md = render_markdown_report(report, artifact=artifact)
+    assert "Obligation extract coverage: **60.0%**" in md
+    assert "**REVIEW INCOMPLETE:**" in md
+
+
+def test_render_markdown_reports_degraded_sections_and_incomplete():
+    artifact = ReviewArtifact(
+        run_id="run-4",
+        tenant_id="demo",
+        contract_document_id=str(uuid.uuid4()),
+        contract_title="VSA",
+        sections=[
+            SectionAuditRow(section_id="s1", title="Payment"),
+            SectionAuditRow(section_id="s2", title="FM"),
+        ],
+        discovery={"discovered_policy_document_ids": ["p1"]},
+        compliance_stats={
+            "compare_items": 1,
+            "llm_rate_limit_events": 5,
+        },
+        degraded_sections=[{"section_id": "s2", "error_code": "compare_failed"}],
+        ops=ReviewArtifactOps(degraded_section_count=1),
+    )
+    report = ReviewReport(
+        tenant_id="demo",
+        contract_document_id=uuid.uuid4(),
+        contract_title="VSA",
+        findings=[],
+    )
+    md = render_markdown_report(report, artifact=artifact)
+    assert "Section compare coverage:" in md
+    assert "**REVIEW INCOMPLETE:**" in md
+    assert "rate-limit" in md.lower()
 
 
 def test_render_markdown_without_artifact_still_works():

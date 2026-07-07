@@ -28,6 +28,8 @@ from document_core.schemas.chunk import (
     RetrievalHit,
     SearchRequest,
 )
+from document_core.schemas.policy_catalog import CatalogSearchHit, CatalogSearchRequest
+from document_core.schemas.policy_sync import SyncPoliciesRequest, SyncPoliciesResponse
 from document_core.schemas.registry import (
     DeletePolicyRequest,
     DeletePolicyResult,
@@ -40,6 +42,7 @@ from document_core.schemas.registry import (
 )
 from document_core.services.grounding import verify_quote
 from document_core.services.ingest import ingest_document
+from document_core.services.policy_sync import sync_policies
 from document_core.services.registry_async import (
     delete_policy_async,
     get_contract_by_ref_async,
@@ -58,6 +61,7 @@ from document_core.services.search import (
     search_policy_fts,
     search_policy_recall,
 )
+from document_core.services.catalog_search import search_policy_catalog
 from document_core.store.memory_store import get_store, set_store
 from mcp.document_server.config import (
     MCP_CAPABILITIES,
@@ -189,6 +193,15 @@ async def index_policy_tool(request: IngestRequest) -> IngestResult:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.post("/tools/sync_policies", response_model=SyncPoliciesResponse)
+async def sync_policies_tool(request: SyncPoliciesRequest) -> SyncPoliciesResponse:
+    """Batch ingest playbooks from Java (register + chunk + index)."""
+    try:
+        return await sync_policies(request)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.post("/tools/register_policy", response_model=PolicyRegistryRecord)
 async def register_policy_tool(request: RegisterPolicyRequest) -> PolicyRegistryRecord:
     return await register_policy_async(request)
@@ -268,6 +281,12 @@ async def search_policy_by_categories_tool(request: SearchRequest) -> dict[str, 
         policy_type=request.policy_type,
         top_k=request.top_k,
     )
+    return {"results": [h.model_dump(mode="json") for h in hits]}
+
+
+@app.post("/tools/search_policy_catalog")
+async def search_policy_catalog_tool(request: CatalogSearchRequest) -> dict[str, Any]:
+    hits = await search_policy_catalog(request)
     return {"results": [h.model_dump(mode="json") for h in hits]}
 
 

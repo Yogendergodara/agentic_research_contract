@@ -17,20 +17,54 @@ ReviewOutcome = Literal[
     "contract_reviewed",
 ]
 
+_GOVERNING_LAW_TITLE = re.compile(r"^governing law\b", re.IGNORECASE)
+_SECTION_PREFIX = re.compile(r"^[\d]+(?:\.[\d]+)*\s+")
+
 _BOILERPLATE_TITLE = re.compile(
     r"^(parties|party|effective date|purpose|background|recitals?|preamble|"
     r"definitions?|interpretation|notices?|notice provisions?|entire agreement|"
     r"counterparts?|signatures?|execution|general provisions?|"
     r"boilerplate|severability|headings?|amendments?|waivers?|"
+    r"assignment|electronic signatures?|agreed and accepted|in witness whereof|"
     r"relationship of (the )?parties)\b",
     re.IGNORECASE,
 )
 
+_BOILERPLATE_BODY = re.compile(
+    r"(?i)^(this agreement constitutes the entire agreement|"
+    r"if any provision.*(invalid|unenforceable)|"
+    r"this agreement may be executed in counterparts|"
+    r"no waiver.*shall be effective)",
+)
+
+
+def normalize_section_title(title: str) -> str:
+    """Strip leading section numbers (e.g. '10.5 Notices' -> 'Notices')."""
+    t = (title or "").strip()
+    normalized = _SECTION_PREFIX.sub("", t, count=1).strip()
+    return normalized or t
+
+
+def is_boilerplate_title_text(title: str, text: str) -> bool:
+    """Boilerplate check using raw title and text strings (no IndexedChunk needed)."""
+    body_head = (text or "")[:240]
+    if _BOILERPLATE_BODY.search(body_head):
+        return True
+    raw = (title or "").strip()
+    if not raw:
+        return False
+    normalized = normalize_section_title(raw)
+    if _GOVERNING_LAW_TITLE.search(normalized):
+        return False
+    return bool(_BOILERPLATE_TITLE.search(normalized))
+
 
 def is_boilerplate_section(section: IndexedChunk) -> bool:
     """Title-level boilerplate (parties, purpose, definitions, notices, counterparts)."""
-    title = (section.title or section.section_id or "").strip()
-    return bool(title and _BOILERPLATE_TITLE.search(title))
+    return is_boilerplate_title_text(
+        title=section.title or section.section_id or "",
+        text=section.text or "",
+    )
 
 
 def is_non_substantive_section(section: IndexedChunk) -> bool:

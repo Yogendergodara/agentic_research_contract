@@ -47,8 +47,41 @@ def test_merge_adds_no_policy_gap():
     assert len(merged.findings) == 1
     assert merged.findings[0].status == ComplianceStatus.INSUFFICIENT_POLICY_CONTEXT
     assert merged.findings[0].metadata.get("gap_type") == "no_policy"
+    assert merged.findings[0].metadata.get("policy_recommendations")
+    assert "Privacy" in (merged.findings[0].rationale or "")
     assert merged.gap_section_ids == ["s2"]
     assert merged.warnings
+
+
+def test_merge_compare_transient_gap_type():
+    items = [
+        SectionCompareItem(
+            section_id="s1",
+            dimension_label="Liability",
+            status=ComplianceStatus.INCONCLUSIVE,
+            severity=Severity.INFO,
+            rationale="Section compare failed: 429 rate limit",
+        ),
+    ]
+    bundles = {
+        "s1": SectionRetrievalBundle(section_id="s1", categories=["liability"], policy_hits=[]),
+    }
+    findings = section_items_to_findings(items)
+    assert findings[0].metadata.get("gap_type") == "compare_transient"
+
+
+def test_merge_compare_failed_gap_type_ipc():
+    items = [
+        SectionCompareItem(
+            section_id="s1",
+            dimension_label="Liability",
+            status=ComplianceStatus.INSUFFICIENT_POLICY_CONTEXT,
+            severity=Severity.INFO,
+            rationale="Section compare failed: no policy",
+        ),
+    ]
+    findings = section_items_to_findings(items)
+    assert findings[0].metadata.get("gap_type") == "compare_failed"
 
 
 def test_merge_adds_compare_omitted_gap():
@@ -171,6 +204,25 @@ def test_section_items_playbook_metadata():
     assert findings[0].metadata.get("playbook_guidance_used") is True
 
 
+def test_section_items_tags_quote_validate_downgrade_metadata():
+    items = [
+        SectionCompareItem(
+            section_id="5.2",
+            policy_document_id="550e8400-e29b-41d4-a716-446655440000",
+            dimension_label="Human rights",
+            status=ComplianceStatus.INCONCLUSIVE,
+            severity=Severity.IMPORTANT,
+            rationale=(
+                "Section aligns with policy. "
+                "(Downgraded: model quotes were not exact substrings of the provided sections.)"
+            ),
+            confidence=0.8,
+        )
+    ]
+    findings = section_items_to_findings(items)
+    assert findings[0].metadata.get("downgrade_source") == "quote_validate"
+
+
 def test_merge_tags_unclear_recompare_eligibility():
     items = [
         SectionCompareItem(
@@ -200,18 +252,16 @@ def test_merge_tags_unclear_recompare_eligibility():
     }
     merged = merge_section_findings(items, bundles)
     assert len(merged.unclear_finding_ids) == 2
-    assert len(merged.unclear_recompare_finding_ids) == 1
-    eligible = next(
-        f for f in merged.findings if f.finding_id in merged.unclear_recompare_finding_ids
+    assert len(merged.unclear_recompare_finding_ids) == 2
+    low_conf = next(
+        f for f in merged.findings if f.metadata.get("unclear_reason") == "low_confidence"
     )
-    assert eligible.metadata.get("unclear_reason") == "low_confidence"
-    assert eligible.metadata.get("unclear_recompare_eligible") is True
-    skipped = next(
-        f for f in merged.findings if f.finding_id not in merged.unclear_recompare_finding_ids
+    assert low_conf.metadata.get("unclear_recompare_eligible") is True
+    compare_failed = next(
+        f for f in merged.findings if f.metadata.get("unclear_reason") == "compare_failed"
     )
-    assert skipped.metadata.get("unclear_reason") == "compare_failed"
-    assert skipped.metadata.get("unclear_recompare_eligible") is False
-    assert any("skipped for re-compare" in w for w in merged.warnings)
+    assert compare_failed.metadata.get("unclear_recompare_eligible") is True
+    assert not any("not eligible for re-compare" in w for w in merged.warnings)
 
 
 def test_merge_caps_findings_per_section():

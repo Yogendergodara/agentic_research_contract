@@ -1,0 +1,19 @@
+{
+  "tenant_id": "wmd-nda-demo",
+  "policy_ref": "wmd-vendor-data-protection-v1",
+  "title": "WmD Vendor Policy — Data Protection (GDPR)",
+  "policy_type": "nda",
+  "categories": ["data_protection", "privacy"],
+  "metadata": {
+    "source": "wmd-internal",
+    "categories": ["data_protection", "privacy"],
+    "preferred_position": "Art. 32 GDPR technical measures; Art. 28 processor obligations; employee data secrecy."
+  },
+  "sections": [
+    {
+      "section_id": "1",
+      "title": "Data Protection",
+      "text": "When processing personal data contained in Confidential Information, vendors shall implement appropriate technical and organizational measures pursuant to Article 32 GDPR, ensure personnel are bound to data secrecy pursuant to Article 28(3)(b) GDPR, and process data only on documented instructions from WmD."
+    }
+  ]
+}

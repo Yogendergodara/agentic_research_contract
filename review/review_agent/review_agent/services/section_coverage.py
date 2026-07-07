@@ -88,6 +88,12 @@ def ensure_section_coverage(
                     "compliance_mode": "section_first",
                     "gap_type": "coverage_backfill",
                     "review_outcome": review_outcome,
+                    "drop_reason": "pipeline_incomplete",
+                    "drop_reason_hint": (
+                        "No finding survived compare, merge, or final gap verify. "
+                        "Check obligation routing audit, section compare 429 failures, "
+                        "grounding downgrades, or missing policy library coverage."
+                    ),
                     "review_min_section_chars": min_chars,
                 },
             )

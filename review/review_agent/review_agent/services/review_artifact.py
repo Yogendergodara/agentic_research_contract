@@ -11,6 +11,7 @@ from review_agent.config import ReviewSettings, get_settings
 from review_agent.schemas.review_artifact import (
     ARTIFACT_VERSION,
     GapLlmAuditRow,
+    ObligationRoutingAuditRow,
     RetrievalAuditRow,
     RetrievalHitRef,
     ReviewArtifact,
@@ -102,6 +103,47 @@ def _build_discovery(state: ReviewState) -> dict[str, Any]:
     }
 
 
+def _build_obligation_routing(state: ReviewState) -> list[ObligationRoutingAuditRow]:
+    rows: list[ObligationRoutingAuditRow] = []
+    for finding in state.get("obligation_findings") or []:
+        if isinstance(finding, dict):
+            meta = dict(finding.get("metadata") or {})
+            audit = dict(meta.get("routing_audit") or {})
+        else:
+            meta = dict(getattr(finding, "metadata", None) or {})
+            audit = dict(meta.get("routing_audit") or {})
+        if not audit:
+            continue
+        rows.append(
+            ObligationRoutingAuditRow(
+                obligation_id=str(audit.get("obligation_id") or meta.get("obligation_id") or ""),
+                section_id=str(audit.get("section_id") or ""),
+                routing_source=str(audit.get("routing_source") or ""),
+                confidence=float(audit.get("routing_confidence") or 0.0),
+                candidate_doc_ids=[str(x) for x in (audit.get("candidate_doc_ids") or [])],
+                candidate_titles=[str(x) for x in (audit.get("candidate_titles") or [])],
+                evidence_decision=str(audit.get("evidence_decision") or ""),
+                evidence_reason=str(audit.get("evidence_reason") or ""),
+                queries_used=[str(x) for x in (audit.get("queries_used") or [])],
+                hit_count=int(audit.get("hit_count") or 0),
+            )
+        )
+    if rows:
+        return rows
+    for obligation_id, audit in (state.get("obligation_routing_by_id") or {}).items():
+        if not isinstance(audit, dict):
+            continue
+        rows.append(
+            ObligationRoutingAuditRow(
+                obligation_id=str(obligation_id),
+                section_id=str(audit.get("section_id") or ""),
+                routing_source=str(audit.get("routing_source") or ""),
+                confidence=float(audit.get("confidence") or 0.0),
+            )
+        )
+    return rows
+
+
 def _build_gap_llm(findings: list[ComplianceFinding]) -> list[GapLlmAuditRow]:
     rows: list[GapLlmAuditRow] = []
     for finding in findings:
@@ -186,6 +228,8 @@ def build_review_artifact(
     *,
     findings: list[ComplianceFinding] | None = None,
     settings: ReviewSettings | None = None,
+    engine_diagnosis: dict[str, Any] | None = None,
+    compliance_stats: dict[str, Any] | None = None,
 ) -> ReviewArtifact:
     """Pure function — assemble audit JSON from existing pipeline state."""
     cfg = settings or get_settings()
@@ -208,7 +252,7 @@ def build_review_artifact(
 
     superseded_finding_ids = list(state.get("superseded_finding_ids") or [])
     failed_sections = list(state.get("failed_sections") or [])
-    compliance_stats = dict(state.get("compliance_stats") or {})
+    stats = compliance_stats if compliance_stats is not None else dict(state.get("compliance_stats") or {})
     final_verify_stats = dict(state.get("final_verify_stats") or {})
     section_coverage = dict(state.get("section_coverage") or {})
 
@@ -225,10 +269,13 @@ def build_review_artifact(
         for bundle in retrieval_by_id.values()
     ]
 
+    obligation_rows = _build_obligation_routing(state)
+    pipeline = "obligation_routing" if obligation_rows else "section_first"
+
     return ReviewArtifact(
         artifact_version=ARTIFACT_VERSION,
         run_id=str(state.get("thread_id") or ""),
-        pipeline="section_first",
+        pipeline=pipeline,
         generated_at=datetime.now(timezone.utc),
         tenant_id=str(state.get("tenant_id") or ""),
         contract_document_id=contract_document_id,
@@ -245,13 +292,15 @@ def build_review_artifact(
             "conflict_pairs": list(state.get("conflict_pairs") or []),
         },
         gap_llm=_build_gap_llm(final_findings),
+        obligation_routing=obligation_rows,
         superseded_finding_ids=superseded_finding_ids,
         final_verify_stats=final_verify_stats,
         section_coverage=section_coverage,
-        compliance_stats=compliance_stats,
+        compliance_stats=stats,
+        engine_diagnosis=dict(engine_diagnosis or stats.get("engine_diagnosis") or {}),
         degraded_sections=failed_sections,
         ops=_build_ops(
-            compliance_stats=compliance_stats,
+            compliance_stats=stats,
             final_verify_stats=final_verify_stats,
             section_coverage=section_coverage,
             superseded_finding_ids=superseded_finding_ids,

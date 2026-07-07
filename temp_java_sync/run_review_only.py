@@ -8,9 +8,10 @@ import json
 import sys
 from pathlib import Path
 
-from bootstrap_env import load_env, setup_pythonpath
+from bootstrap_env import apply_golden_review_defaults, load_env, setup_pythonpath
 
 load_env()
+apply_golden_review_defaults()
 setup_pythonpath()
 
 from review_agent.clients.document_client import DocumentMCPClient  # noqa: E402
@@ -41,7 +42,11 @@ async def main() -> int:
     get_settings.cache_clear()
     settings = get_settings()
     if not os.environ.get("LLM_API_KEY") and not os.environ.get("MISTRAL_API_KEY"):
-        print("ERROR: set LLM_API_KEY in temp_java_sync/.env for real review", file=sys.stderr)
+        from review_agent.models.llm_key_pool import parse_api_keys
+        from review_agent.config import get_settings
+
+        if not parse_api_keys(get_settings()):
+            print("ERROR: set LLM_API_KEY in temp_java_sync/.env for real review", file=sys.stderr)
         return 1
 
     client = DocumentMCPClient(base_url)

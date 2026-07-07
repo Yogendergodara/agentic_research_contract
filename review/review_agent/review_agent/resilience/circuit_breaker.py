@@ -8,8 +8,13 @@ from __future__ import annotations
 
 import logging
 import time
+from contextvars import ContextVar
 
 logger = logging.getLogger(__name__)
+
+_open_events: ContextVar[int] = ContextVar("breaker_open_events", default=0)
+_llm_open_events: ContextVar[int] = ContextVar("breaker_open_events_llm", default=0)
+_mcp_open_events: ContextVar[int] = ContextVar("breaker_open_events_mcp", default=0)
 
 
 class CircuitBreaker:
@@ -78,12 +83,15 @@ class CircuitBreaker:
             # probe failed — re-open immediately
             self._state = self.OPEN
             self._opened_at = time.monotonic()
+            self._record_open()
             logger.warning(
                 "circuit_breaker:%s → OPEN (half-open probe failed, count=%s)",
                 self.name,
                 self._failure_count,
             )
         elif self._failure_count >= self.failure_threshold:
+            if self._state != self.OPEN:
+                self._record_open()
             self._state = self.OPEN
             self._opened_at = time.monotonic()
             logger.warning(
@@ -91,6 +99,13 @@ class CircuitBreaker:
                 self.name,
                 self.failure_threshold,
             )
+
+    def _record_open(self) -> None:
+        _open_events.set(_open_events.get() + 1)
+        if self.name == "llm":
+            _llm_open_events.set(_llm_open_events.get() + 1)
+        elif self.name == "mcp":
+            _mcp_open_events.set(_mcp_open_events.get() + 1)
 
     def reset(self) -> None:
         """Force-reset to CLOSED (tests / settings reload)."""
@@ -103,19 +118,60 @@ class CircuitBreaker:
 # Module-level singletons
 # ---------------------------------------------------------------------------
 
-_mcp_breaker = CircuitBreaker("mcp", failure_threshold=5, reset_timeout=60.0)
-_llm_breaker = CircuitBreaker("llm", failure_threshold=5, reset_timeout=60.0)
+_mcp_breaker: CircuitBreaker | None = None
+_llm_breaker: CircuitBreaker | None = None
+
+
+def _build_mcp_breaker() -> CircuitBreaker:
+    from review_agent.config import get_settings
+
+    cfg = get_settings()
+    return CircuitBreaker(
+        "mcp",
+        failure_threshold=max(1, cfg.mcp_circuit_breaker_failure_threshold),
+        reset_timeout=max(1.0, cfg.mcp_circuit_breaker_reset_seconds),
+    )
+
+
+def _build_llm_breaker() -> CircuitBreaker:
+    return CircuitBreaker("llm", failure_threshold=15, reset_timeout=60.0)
+
+
+def reset_breaker_open_events() -> None:
+    _open_events.set(0)
+    _llm_open_events.set(0)
+    _mcp_open_events.set(0)
+
+
+def breaker_open_events() -> int:
+    return _open_events.get()
+
+
+def breaker_open_events_llm() -> int:
+    return _llm_open_events.get()
+
+
+def breaker_open_events_mcp() -> int:
+    return _mcp_open_events.get()
 
 
 def get_mcp_breaker() -> CircuitBreaker:
+    global _mcp_breaker  # noqa: PLW0603
+    if _mcp_breaker is None:
+        _mcp_breaker = _build_mcp_breaker()
     return _mcp_breaker
 
 
 def get_llm_breaker() -> CircuitBreaker:
+    global _llm_breaker  # noqa: PLW0603
+    if _llm_breaker is None:
+        _llm_breaker = _build_llm_breaker()
     return _llm_breaker
 
 
 def reset_all_breakers() -> None:
-    """Reset both breakers (tests / settings reload)."""
-    _mcp_breaker.reset()
-    _llm_breaker.reset()
+    """Reset both breakers and force rebuild with fresh config on next access."""
+    global _mcp_breaker, _llm_breaker  # noqa: PLW0603
+    _mcp_breaker = None
+    _llm_breaker = None
+    reset_breaker_open_events()
