@@ -32,7 +32,7 @@ SERVICE_NAME = "retrieval-mcp"
 VERSION = "0.1.0"
 
 InternalStorage = Literal["postgres", "file"]
-WebSearchBackend = Literal["duckduckgo", "tavily", "open-websearch", "legal-index"]
+WebSearchBackend = Literal["duckduckgo", "tavily", "open-websearch", "legal-index", "searxng", "brave"]
 
 
 class Settings(BaseSettings):
@@ -65,6 +65,18 @@ class Settings(BaseSettings):
     tavily_api_key: str = Field(
         default="",
         alias="TAVILY_API_KEY",
+    )
+    brave_api_key: str = Field(
+        default="",
+        alias="BRAVE_API_KEY",
+    )
+    jina_api_key: str = Field(
+        default="",
+        alias="JINA_API_KEY",
+    )
+    jina_reader_enabled: bool = Field(
+        default=True,
+        alias="JINA_READER_ENABLED",
     )
     indiankanoon_api_key: str = Field(
         default="",
@@ -114,6 +126,40 @@ class Settings(BaseSettings):
     search_skip_redundant_web: bool = Field(
         default=True,
         alias="SEARCH_SKIP_REDUNDANT_WEB",
+    )
+    # --- Semantic reranking of live search results ---
+    reranker_enabled: bool = Field(
+        default=False,
+        alias="RERANKER_ENABLED",
+    )
+    # "local" = in-process sentence-transformers cosine (fast, ~300 ms/pool on CPU);
+    # "ollama" = Ollama-served model (higher quality, needs GPU to be fast).
+    reranker_provider: str = Field(
+        default="local",
+        alias="RERANKER_PROVIDER",
+    )
+    reranker_model: str = Field(
+        default="bge-m3",
+        alias="RERANKER_MODEL",
+    )
+    ollama_base_url: str = Field(
+        default="http://localhost:11434",
+        alias="OLLAMA_BASE_URL",
+    )
+    # How many top candidates (post-dedupe, post-authority-boost) to rerank.
+    reranker_pool_size: int = Field(
+        default=25,
+        alias="RERANKER_POOL_SIZE",
+    )
+    reranker_timeout: float = Field(
+        default=8.0,
+        alias="RERANKER_TIMEOUT",
+    )
+    # Blend weight for the semantic score; the remainder keeps the existing
+    # heuristic score (engine position + authority boost).
+    reranker_weight: float = Field(
+        default=0.55,
+        alias="RERANKER_WEIGHT",
     )
 
 

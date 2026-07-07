@@ -1,4 +1,3 @@
-
 """User Clarification and Research Brief Generation.
 
 This module implements the scoping phase of the research workflow, where we:
@@ -9,6 +8,7 @@ The workflow uses structured output to make deterministic decisions about
 whether sufficient context exists to proceed with research.
 """
 
+import logging
 import re
 
 from langchain_core.messages import (
@@ -21,7 +21,8 @@ from langchain_core.messages import (
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command
-from typing_extensions import Literal
+from typing import Optional
+from typing_extensions import Literal, TypedDict
 
 from deep_research_from_scratch.config import config as app_config
 from deep_research_from_scratch.memory_namespace import apply_config_namespace
@@ -40,6 +41,7 @@ from deep_research_from_scratch.retrieval_bridge import set_request_context
 from deep_research_from_scratch.prompts import (
     suggest_directions_prompt,
     transform_messages_into_research_topic_prompt,
+    transform_messages_into_normal_research_topic_prompt,
 )
 from deep_research_from_scratch.state_scope import (
     AgentInputState,
@@ -52,11 +54,31 @@ from deep_research_from_scratch.status_stream import (
     group_end,
     group_start,
 )
+from deep_research_from_scratch.production_nodes import resolve_entities_node
+from deep_research_from_scratch.retrieval_mode import resolve_retrieval_mode
 from deep_research_from_scratch.utils import get_today_str
+
+# Configure logger
+logger = logging.getLogger(__name__)
 
 # Marker prefix identifying the memory block this node injects, so stale blocks
 # can be removed (deduped) on subsequent turns instead of accumulating.
 MEMORY_BLOCK_PREFIX = "## Persistent memory (for your awareness)"
+
+# Valid research modes
+VALID_RESEARCH_MODES = {"normal", "deep"}
+
+# ===== STRUCTURED OUTPUT SCHEMAS =====
+
+class NormalResearchBrief(TypedDict):
+    """Brief for normal/quick research mode (3-6 sentences)."""
+    research_brief: str
+
+
+class DeepResearchBrief(TypedDict):
+    """Brief for deep research mode (comprehensive, multi-section)."""
+    research_brief: str
+
 
 # ===== CONFIGURATION =====
 
@@ -68,10 +90,16 @@ _model = None
 def _get_model():
     global _model
     if _model is None:
-        _model = get_chat_model("reasoning", temperature=0.0)
+        # Scoping, clarification, and brief generation use
+        # .with_structured_output() and need a model that reliably returns
+        # strict JSON. The small model on NVIDIA fails this (empty/non-JSON →
+        # "expected value at line 1 column 1"), so this stays on the large
+        # reasoning model.
+        _model = get_chat_model("reasoning", temperature=0.01)
     return _model
 
 
+# FIXED: Added missing pipe before closing paren in night pattern
 _GREETING_PATTERN = re.compile(
     r"^\s*(?:"
     r"hi(?:\s+there)?|"
@@ -87,9 +115,9 @@ _GREETING_PATTERN = re.compile(
     r"bye|"
     r"goodbye|"
     r"see\s+ya|"
-    r"g(?:ood)?\s*night"
+    r"g(?:ood)?\s*night|"  # FIXED: Added pipe here
     r")"
-    r"(?:\s+[!?.…]+)?\s*$",
+    r"(?:\s*[!?.…]+)?\s*$",
     re.IGNORECASE,
 )
 
@@ -111,6 +139,7 @@ _DEFAULT_GREETING_REPLY = (
 
 
 def _latest_user_text(state: AgentState) -> str:
+    """Extract the most recent user message from state."""
     for msg in reversed(state.get("messages", [])):
         if isinstance(msg, HumanMessage) and isinstance(msg.content, str):
             return msg.content.strip()
@@ -118,12 +147,71 @@ def _latest_user_text(state: AgentState) -> str:
 
 
 def _is_greeting_or_meta(text: str) -> bool:
+    """Check if text is a greeting or meta question."""
     if not text:
         return False
     return bool(_GREETING_PATTERN.match(text) or _META_PATTERN.match(text))
 
 
+_REGULATOR_SCOPE_RE = re.compile(
+    r"\b(rbi|reserve\s+bank|sebi|cci|competition\s+commission|gst|irdai|mca|"
+    r"ministry|government|supreme\s+court|high\s+court|tribunal)\b",
+    re.IGNORECASE,
+)
+_REGULATORY_RATE_SCOPE_RE = re.compile(
+    r"\b(crr|slr|repo\s+rate|mclr|gst\s+rate|tds|fdi|solvency|threshold|"
+    r"cash\s+reserve|statutory\s+liquidity|turnover\s+limit|penalty|compliance)\b",
+    re.IGNORECASE,
+)
+_MIXED_LEGAL_RE = re.compile(
+    # Require explicit legal-evaluation phrasing. Bare advisory verbs like
+    # "fired", "sue", "file a case" were too broad and caused every employment
+    # follow-up to bypass suggest_directions (RULE -2 over-triggering).
+    r"\b(is\s+(?:that|this|it)\s+legal|"
+    r"can\s+(?:they|he|she|my|the)\s+legally|"
+    r"legal\s+(?:right|remedy|action|consequence|risk|liability)|"
+    r"against\s+the\s+law|"
+    r"violates?\s+(?:the\s+)?law|"
+    r"legally\s+(?:valid|invalid|binding|enforceable|permitted|required))\b",
+    re.IGNORECASE,
+)
+
+
+def _is_regulatory_in_scope(query: str) -> bool:
+    """Deterministic pre-check: RBI/SEBI/CCI rate queries must not trigger RULE -2."""
+    if not query:
+        return False
+    text = query.strip()
+    if re.search(r"\b(crr|slr|repo\s+rate|mclr)\b", text, re.IGNORECASE):
+        return True
+    if _REGULATOR_SCOPE_RE.search(text) and _REGULATORY_RATE_SCOPE_RE.search(text):
+        return True
+    if _REGULATOR_SCOPE_RE.search(text) and re.search(
+        r"\b(current|latest|what\s+is|set\s+by|rate|limit|threshold|cap|guideline|circular)\b",
+        text,
+        re.IGNORECASE,
+    ):
+        return True
+    if _MIXED_LEGAL_RE.search(text):
+        return True
+    return False
+
+
+def _validate_research_mode(research_mode: str) -> str:
+    """Validate and normalize research mode."""
+    normalized = research_mode.lower() if research_mode else "normal"
+    if normalized not in VALID_RESEARCH_MODES:
+        logger.warning(f"Invalid research_mode: {research_mode}. Defaulting to 'normal'.")
+        normalized = "normal"
+    return normalized
+
+
 def _direct_response_command(text: str, session_id: str, config: RunnableConfig) -> Command:
+    """Return a direct response command (no research)."""
+    try:
+        group_end("scope", "No research needed")
+    except Exception:
+        pass
     record_transcript(session_id, "assistant", text, config=config)
     return Command(
         goto=END,
@@ -162,6 +250,17 @@ def load_memory(state: AgentState, config: RunnableConfig) -> dict:
         role=role,
         auth_token=auth_token,
     )
+
+    # Open the scope progress group the instant the graph starts so the UI shows
+    # an active "Understanding your query" step during memory load + scoping
+    # instead of the generic placeholder. The brief node closes it on the
+    # research path; clarify_with_user closes it on direct-reply paths.
+    try:
+        group_start("scope", "Understanding your query", "think")
+        emit_think_step("scope", "Loading context and memory")
+    except Exception as exc:
+        logger.debug(f"Status stream unavailable in load_memory: {exc}")
+
     messages = state.get("messages", [])
 
     # The latest user message drives retrieval (built BEFORE we record it, so it
@@ -197,14 +296,21 @@ def load_memory(state: AgentState, config: RunnableConfig) -> dict:
     else:
         relevant_older = "None."
 
-    memory_block = (
-        f"{MEMORY_BLOCK_PREFIX}\n"
-        f"{memory_index}\n\n"
-        f"### CURRENT CONVERSATION (last {RECALL_EXCLUDE_RECENT} messages — HIGHEST PRIORITY)\n"
-        f"{session_ctx}\n\n"
-        f"### Recalled long-term facts relevant to this request\n{recalled_longterm}\n\n"
-        f"### Similar earlier messages (ranked by relevance + recency)\n{relevant_older}"
-    )
+    # IMPROVED: Only inject sections that have meaningful content
+    memory_sections = [memory_index]
+
+    if session_ctx.strip() and session_ctx != "No recent messages.":
+        memory_sections.append(
+            f"### CURRENT CONVERSATION (last {RECALL_EXCLUDE_RECENT} messages — HIGHEST PRIORITY)\n{session_ctx}"
+        )
+
+    if recalled_longterm.strip() and recalled_longterm != "No long-term memories matched this request.":
+        memory_sections.append(f"### Recalled long-term facts relevant to this request\n{recalled_longterm}")
+
+    if relevant_older.strip() and relevant_older != "None.":
+        memory_sections.append(f"### Similar earlier messages (ranked by relevance + recency)\n{relevant_older}")
+
+    memory_block = f"{MEMORY_BLOCK_PREFIX}\n" + "\n\n".join(memory_sections)
 
     # Now persist the newest message to the transcript (after building context).
     if messages:
@@ -227,7 +333,13 @@ def load_memory(state: AgentState, config: RunnableConfig) -> dict:
 
     return {"messages": [*removals, SystemMessage(content=memory_block)]}
 
-def clarify_with_user(state: AgentState, config: RunnableConfig) -> Command[Literal["write_research_brief", "__end__"]]:
+
+def reset_turn_context(state: AgentState, config: RunnableConfig) -> dict:
+    """Clear per-turn source accumulators at the start of each new user query."""
+    return {"turn_retrieved_sources": [], "turn_notes": ""}
+
+
+def clarify_with_user(state: AgentState, config: RunnableConfig) -> Command[Literal["resolve_entities", "__end__"]]:
     """Suggest research directions or ask a targeted clarifying question before starting research.
 
     Four possible actions:
@@ -244,17 +356,19 @@ def clarify_with_user(state: AgentState, config: RunnableConfig) -> Command[Lite
 
     if not app_config.ALLOW_CLARIFICATION:
         return Command(
-            goto="write_research_brief",
+            goto="resolve_entities",
             update={
                 "messages": [AIMessage(content="Proceeding with research based on the information provided.")],
                 "research_directions": [],
             },
         )
 
-    research_mode = (config.get("configurable") or {}).get("research_mode", "normal")
+    research_mode = _validate_research_mode(
+        (config.get("configurable") or {}).get("research_mode", "normal")
+    )
     if research_mode == "deep":
         return Command(
-            goto="write_research_brief",
+            goto="resolve_entities",
             update={
                 "messages": [
                     AIMessage(
@@ -265,15 +379,51 @@ def clarify_with_user(state: AgentState, config: RunnableConfig) -> Command[Lite
             },
         )
 
+    if _is_regulatory_in_scope(latest_user_text):
+        return Command(
+            goto="resolve_entities",
+            update={
+                "messages": [
+                    AIMessage(
+                        content="Proceeding with regulatory legal research based on your query."
+                    )
+                ],
+                "research_directions": [],
+            },
+        )
+
     structured_output_model = _get_model().with_structured_output(SuggestDirections)
 
-    response = structured_output_model.invoke([
-        HumanMessage(content=suggest_directions_prompt.format(
-            messages=get_buffer_string(messages=state["messages"]),
-            date=get_today_str(),
-            current_query=latest_user_text or "(see conversation history)",
-        ))
-    ])
+    try:
+        response = structured_output_model.invoke([
+            HumanMessage(content=suggest_directions_prompt.format(
+                messages=get_buffer_string(messages=state["messages"]),
+                date=get_today_str(),
+                current_query=latest_user_text or "(see conversation history)",
+            ))
+        ])
+    except Exception as exc:  # noqa: BLE001
+        logger.error("clarify_with_user structured output failed: %s", exc, exc_info=True)
+        return Command(
+            goto="resolve_entities",
+            update={
+                "messages": [
+                    AIMessage(content="Proceeding with research based on the information provided.")
+                ],
+                "research_directions": [],
+            },
+        )
+
+    if response is None or not getattr(response, "action", None):
+        return Command(
+            goto="resolve_entities",
+            update={
+                "messages": [
+                    AIMessage(content="Proceeding with research based on the information provided.")
+                ],
+                "research_directions": [],
+            },
+        )
 
     if response.action == "direct_response":
         text = (response.direct_response or _DEFAULT_GREETING_REPLY).strip()
@@ -284,6 +434,10 @@ def clarify_with_user(state: AgentState, config: RunnableConfig) -> Command[Lite
             f"{i + 1}. {d}" for i, d in enumerate(response.research_directions)
         )
         text = f"{response.direction_context}\n\n{directions_list}"
+        try:
+            group_end("scope", "Awaiting your selection")
+        except Exception:
+            pass
         record_transcript(session_id, "assistant", text, config=config)
         return Command(
             goto=END,
@@ -294,6 +448,10 @@ def clarify_with_user(state: AgentState, config: RunnableConfig) -> Command[Lite
         )
 
     if response.action == "ask_clarification":
+        try:
+            group_end("scope", "Awaiting clarification")
+        except Exception:
+            pass
         record_transcript(session_id, "assistant", response.clarification_question, config=config)
         return Command(
             goto=END,
@@ -313,66 +471,148 @@ def clarify_with_user(state: AgentState, config: RunnableConfig) -> Command[Lite
         },
     )
 
-def write_research_brief(state: AgentState, config: RunnableConfig):
-    """Transform the conversation history into a comprehensive research brief.
 
-    Uses structured output to ensure the brief follows the required format
-    and contains all necessary details for effective research.
+def write_research_brief(state: AgentState, config: RunnableConfig) -> dict:
+    """Transform the conversation history into a research brief.
+    
+    Selects the appropriate brief format based on research_mode:
+    - "deep": comprehensive multi-section brief with issue decomposition
+    - "normal": concise 3–6 sentence brief
+    
+    Uses structured output to ensure deterministic, machine-readable briefs.
+    
+    Returns:
+        Dict with keys:
+        - research_brief: str (the generated brief)
+        - supervisor_messages: List[HumanMessage] (for routing to research agent)
     """
-    # Set up structured output model
-    structured_output_model = _get_model().with_structured_output(ResearchQuestion)
+    # Get research mode and validate it
+    research_mode = _validate_research_mode(
+        (config.get("configurable") or {}).get("research_mode", "normal")
+    )
+
+    # FIXED: Select correct prompt and schema based on research mode
+    if research_mode == "deep":
+        brief_prompt = transform_messages_into_research_topic_prompt
+        output_schema = DeepResearchBrief
+    else:
+        brief_prompt = transform_messages_into_normal_research_topic_prompt
+        output_schema = NormalResearchBrief
+
+    structured_output_model = _get_model().with_structured_output(output_schema)
 
     # Extract the latest human message so the prompt can focus on the CURRENT
     # query rather than defaulting to a prior session's research topic.
-    latest_user_text = ""
-    for msg in reversed(state.get("messages", [])):
-        if isinstance(msg, HumanMessage) and isinstance(msg.content, str):
-            latest_user_text = msg.content
-            break
+    latest_user_text = _latest_user_text(state)
+
+    # The "scope" group was opened in load_memory; continue emitting into it
+    # rather than re-opening (which would reset the step's timer in the UI).
+    try:
+        emit_think_step("scope", f"Analyzing {research_mode}-mode research request")
+    except Exception as e:
+        # Status stream might not be available; continue anyway
+        logger.debug(f"Status stream not available: {e}")
 
     # Generate research brief from conversation history
-    group_start("scope", "Understanding your query", "think")
-    emit_think_step("scope", "Reviewing conversation context")
-
-    response = invoke_with_retry(
-        structured_output_model,
-        [
-            HumanMessage(
-                content=transform_messages_into_research_topic_prompt.format(
-                    messages=get_buffer_string(state.get("messages", [])),
-                    date=get_today_str(),
-                    current_query=latest_user_text or "(see conversation history)",
+    # FIXED: Added error handling with fallback brief
+    try:
+        response = invoke_with_retry(
+            structured_output_model,
+            [
+                HumanMessage(
+                    content=brief_prompt.format(
+                        messages=get_buffer_string(state.get("messages", [])),
+                        date=get_today_str(),
+                        current_query=latest_user_text or "(see conversation history)",
+                    )
                 )
-            )
-        ],
-    )
+            ],
+        )
+    except Exception as e:
+        # Fallback: use the latest user message as a minimal brief
+        logger.error(f"Brief generation failed: {e}. Using fallback brief.", exc_info=True)
+        fallback_brief = f"Research query: {latest_user_text or '(see conversation history)'}"
+        
+        if research_mode == "deep":
+            response = {"research_brief": fallback_brief}
+        else:
+            response = {"research_brief": fallback_brief}
 
-    group_end("scope", "Research brief ready")
+    brief_text = ""
+    if isinstance(response, dict):
+        brief_text = str(response.get("research_brief") or "").strip()
+    elif response is not None:
+        brief_text = str(getattr(response, "research_brief", "") or "").strip()
+
+    if not brief_text:
+        brief_text = f"Research query: {latest_user_text or '(see conversation history)'}"
+    retrieval_mode = resolve_retrieval_mode(brief_text, latest_user_text)
+
+    try:
+        group_end("scope", "Research brief ready")
+    except Exception:
+        pass  # Non-fatal if status stream unavailable
 
     # Update state with generated research brief and pass it to the supervisor
+    # Note: supervisor will unpack this and use it in its own prompt routing
     return {
-        "research_brief": response.research_brief,
-        "supervisor_messages": [HumanMessage(content=f"{response.research_brief}.")]
+        "research_brief": brief_text,
+        "retrieval_mode": retrieval_mode,
+        "supervisor_messages": [HumanMessage(content=brief_text)],
+        "turn_retrieved_sources": [],
+        "turn_notes": "",
     }
+
 
 # ===== GRAPH CONSTRUCTION =====
 
-# Build the scoping workflow
-deep_researcher_builder = StateGraph(AgentState, input_schema=AgentInputState)
+def build_scope_graph() -> StateGraph:
+    """Build the scoping workflow graph.
+    
+    Returns:
+        Compiled StateGraph for the scoping phase.
+    """
+    # Build the scoping workflow
+    deep_researcher_builder = StateGraph(AgentState, input_schema=AgentInputState)
 
-# Add workflow nodes
-deep_researcher_builder.add_node("load_memory", load_memory)
-deep_researcher_builder.add_node("compact_conversation", compact_conversation)
-deep_researcher_builder.add_node("clarify_with_user", clarify_with_user)
-deep_researcher_builder.add_node("write_research_brief", write_research_brief)
+    # Add workflow nodes
+    deep_researcher_builder.add_node("load_memory", load_memory)
+    deep_researcher_builder.add_node("compact_conversation", compact_conversation)
+    deep_researcher_builder.add_node("reset_turn_context", reset_turn_context)
+    deep_researcher_builder.add_node("clarify_with_user", clarify_with_user)
+    deep_researcher_builder.add_node("resolve_entities", resolve_entities_node)
+    deep_researcher_builder.add_node("write_research_brief", write_research_brief)
 
-# Add workflow edges
-# START -> load_memory (inject memory + persist) -> compact_conversation
-# (summarize if the chat is long) -> clarify_with_user (routes onward)
-deep_researcher_builder.add_edge(START, "load_memory")
-deep_researcher_builder.add_edge("load_memory", "compact_conversation")
-deep_researcher_builder.add_edge("compact_conversation", "clarify_with_user")
-deep_researcher_builder.add_edge("write_research_brief", END)
+    # Add workflow edges
+    # START -> load_memory (inject memory + persist) -> compact_conversation
+    # (summarize if the chat is long) -> clarify_with_user (routes onward)
+    deep_researcher_builder.add_edge(START, "load_memory")
+    deep_researcher_builder.add_edge("load_memory", "compact_conversation")
+    deep_researcher_builder.add_edge("compact_conversation", "reset_turn_context")
+    deep_researcher_builder.add_edge("reset_turn_context", "clarify_with_user")
+    deep_researcher_builder.add_edge("resolve_entities", "write_research_brief")
+    deep_researcher_builder.add_edge("write_research_brief", END)
 
-# Compile the workflow
-scope_research = deep_researcher_builder.compile()
+    # Compile the workflow
+    return deep_researcher_builder.compile()
+
+
+# Lazy-compile the graph on first use
+_scope_research = None
+
+
+def get_scope_graph():
+    """Get the compiled scoping graph (lazy initialization)."""
+    global _scope_research
+    if _scope_research is None:
+        _scope_research = build_scope_graph()
+    return _scope_research
+
+
+# Backwards-compatible alias: ``scope_research`` lazily resolves to the compiled
+# graph (not the getter function) so callers can use it directly like any other
+# compiled LangGraph (e.g. ``.get_graph`` / ``.astream_events``).
+def __getattr__(name: str):
+    if name == "scope_research":
+        return get_scope_graph()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

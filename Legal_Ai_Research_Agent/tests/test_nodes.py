@@ -132,7 +132,9 @@ def test_clarify_with_user_bypass_when_disabled():
 
     with patch("deep_research_from_scratch.research_agent_scope.app_config.ALLOW_CLARIFICATION", False):
         cmd = clarify_with_user(state, config={"configurable": {"thread_id": "s1"}})
-        assert cmd.goto == "write_research_brief"
+        # Clarification bypass now hands off to the entity-resolution chain
+        # (resolve_entities -> resolve_temporal_law -> ... -> write_research_brief).
+        assert cmd.goto == "resolve_entities"
         assert len(cmd.update["messages"]) == 1
         assert "Proceeding with research" in cmd.update["messages"][0].content
 
@@ -146,7 +148,7 @@ def test_clarify_with_user_bypass_for_deep_mode():
             state,
             config={"configurable": {"thread_id": "s1", "research_mode": "deep"}},
         )
-        assert cmd.goto == "write_research_brief"
+        assert cmd.goto == "resolve_entities"
         assert cmd.update["research_directions"] == []
 
 
@@ -178,7 +180,7 @@ def test_clarify_with_user_legal_question_not_greeting():
             state,
             config={"configurable": {"thread_id": "s1", "research_mode": "deep"}},
         )
-        assert cmd.goto == "write_research_brief"
+        assert cmd.goto == "resolve_entities"
 
 
 def test_clarify_with_user_routing():
@@ -288,7 +290,13 @@ def test_graph_compaction_nodes():
 
 @pytest.mark.asyncio
 async def test_supervisor_tools_gather_failure():
-    """Verify supervisor_tools exits cleanly with END and empty/existing notes when gather fails."""
+    """A failing sub-agent is contained (recorded as a note) and the supervisor continues.
+
+    ``_research_with_timeout`` wraps each research coroutine and converts any
+    exception into an error result dict instead of crashing the run. The supervisor
+    therefore records a "[Research failed: ...]" note and routes to
+    ``compact_supervisor_context`` to keep coordinating, rather than ending abruptly.
+    """
     # Scenario: ConductResearch tool called by supervisor
     tool_calls = [
         {"name": "ConductResearch", "args": {"research_topic": "Topic A"}, "id": "call_a"},
@@ -301,17 +309,21 @@ async def test_supervisor_tools_gather_failure():
         notes=[],
         raw_notes=[],
     )
-    
-    # Mock researcher_agent.ainvoke to raise an exception
-    with patch("deep_research_from_scratch.multi_agent_supervisor.researcher_agent.ainvoke") as mock_ainvoke:
-        mock_ainvoke.side_effect = ValueError("Sub-agent process timeout")
-        
+
+    # The sub-agent is launched via astream_with_progress(...); make the awaited
+    # coroutine raise so _research_with_timeout's exception handler kicks in.
+    async def _failing_research(*args, **kwargs):
+        raise ValueError("Sub-agent process timeout")
+
+    with patch(
+        "deep_research_from_scratch.multi_agent_supervisor.astream_with_progress",
+        new=_failing_research,
+    ):
         cmd = await supervisor_tools(state, config={"configurable": {"thread_id": "sup_tools_test"}})
         assert isinstance(cmd, Command)
-        assert cmd.goto == "__end__"
-        # Since it exited cleanly due to exception, notes should be returned based on get_notes_from_tool_calls
-        # which will be empty since there are no ToolMessages in supervisor_messages history yet.
-        assert cmd.update.get("notes") == []
+        assert cmd.goto == "compact_supervisor_context"
+        notes = cmd.update.get("notes") or []
+        assert any("Research failed" in note for note in notes)
 
 
 # ===== 6. SMOKE TESTS & THINK_TOOL =====

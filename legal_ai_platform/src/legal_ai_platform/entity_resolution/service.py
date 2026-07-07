@@ -6,7 +6,7 @@ import logging
 from typing import Any
 
 from deep_research_from_scratch.config import config as app_config
-from deep_research_from_scratch.entity_resolution.resolver import resolve_entity_sync
+from deep_research_from_scratch.entity_resolution.resolver import resolve_entity
 from deep_research_from_scratch.validation.models import ResolvedEntity
 
 logger = logging.getLogger(__name__)
@@ -24,10 +24,14 @@ class EntityResolutionService:
         if not app_config.ENABLE_ENTITY_RESOLUTION:
             return None
         try:
-            return resolve_entity_sync(
+            # Skip retrieval verification here — the research graph performs its
+            # own searches. Running verify via resolve_entity_sync from async
+            # code spun up a nested event loop and hit "Event loop is closed"
+            # on the shared httpx client (~8s wasted on a failed retry).
+            return await resolve_entity(
                 query,
                 retrieval_client=retrieval_client,
-                skip_verification=False,
+                skip_verification=True,
             )
         except Exception as exc:
             logger.warning("Platform entity resolution failed: %s", exc)

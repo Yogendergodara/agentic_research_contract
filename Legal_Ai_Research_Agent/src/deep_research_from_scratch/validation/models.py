@@ -15,6 +15,14 @@ StatementClass = Literal[
     "UNCERTAIN",
 ]
 ConsensusLevel = Literal["high", "medium", "low", "conflicting"]
+EntityType = Literal["person", "case", "scam", "event", "statute", "unknown"]
+ResearchFailureCode = Literal[
+    "ENTITY_UNRESOLVED",
+    "NO_ALIGNED_SOURCES",
+    "COVERAGE_INCOMPLETE",
+    "VERIFICATION_FAILED",
+    "RETRIEVAL_UNAVAILABLE",
+]
 
 
 class SourceValidation(BaseModel):
@@ -87,9 +95,76 @@ class HallucinationReport(BaseModel):
     flagged_claims: list[str] = Field(default_factory=list)
 
 
+class ResolvedEntity(BaseModel):
+    """Structured entity resolution output."""
+
+    entity: str
+    entity_id: str = ""
+    aliases: list[str] = Field(default_factory=list)
+    entity_type: EntityType = "unknown"
+    confidence: float = Field(default=0.0, ge=0, le=100)
+    expanded_search_terms: list[str] = Field(default_factory=list)
+    landmark_candidates: list[str] = Field(default_factory=list)
+    temporal_hint: str | None = None
+    domain: str = "criminal"
+    resolution_method: str = ""
+    verified: bool = False
+    verification_note: str = ""
+
+
+class ResearchPlanStep(BaseModel):
+    """One step in a pre-retrieval research plan."""
+
+    order: int
+    objective: str
+    coverage_targets: list[str] = Field(default_factory=list)
+    search_hints: list[str] = Field(default_factory=list)
+
+
+class ResearchPlan(BaseModel):
+    """Ordered research plan generated before retrieval."""
+
+    steps: list[ResearchPlanStep] = Field(default_factory=list)
+    topic_type: str = "general"
+    summary: str = ""
+
+
+class AlignmentResult(BaseModel):
+    """Query-source entity alignment score."""
+
+    source_url: str
+    query_entity: str
+    retrieved_entity: str = ""
+    alignment_score: int = Field(default=0, ge=0, le=100)
+    aligned: bool = False
+    reason: str = ""
+
+
+class ApplicableLaws(BaseModel):
+    """Temporal law applicability for an offence or event."""
+
+    event_date: str | None = None
+    applicable_statutes: list[str] = Field(default_factory=list)
+    excluded_statutes: list[str] = Field(default_factory=list)
+    reasoning: str = ""
+    confidence: float = Field(default=0.0, ge=0, le=100)
+
+
+class ResearchFailure(BaseModel):
+    """Unified research failure record."""
+
+    code: ResearchFailureCode
+    message: str
+    searches_attempted: list[str] = Field(default_factory=list)
+    required_sources: list[str] = Field(default_factory=list)
+
+
 class ResearchQualityMetrics(BaseModel):
     """Aggregate quality metrics for a research run."""
 
+    # Adaptive research-type classification (Phase 1 + 8 evaluation)
+    research_type: str = ""
+    research_type_confidence: float = 0.0
     citation_coverage_pct: float = 0.0
     unsupported_claim_pct: float = 0.0
     hallucination_rate_pct: float = 0.0
@@ -97,6 +172,10 @@ class ResearchQualityMetrics(BaseModel):
     relevance_score: float = 0.0
     coverage_completeness_pct: float = 0.0
     consensus_score: float = 0.0
+    entity_score: float = 0.0
+    alignment_score: float = 0.0
+    temporal_score: float = 0.0
+    verification_score: float = 0.0
     overall_confidence_pct: float = 0.0
     confidence_reasoning: list[str] = Field(default_factory=list)
     citation_report: CitationCoverageReport = Field(default_factory=CitationCoverageReport)
@@ -114,8 +193,6 @@ REQUIRED_REPORT_SECTIONS = [
     "Source Analysis",
     "Counterpoints and Alternative Views",
     "Risks and Limitations",
-    "Research Gaps",
-    "Confidence Assessment",
     "References and Citations",
 ]
 

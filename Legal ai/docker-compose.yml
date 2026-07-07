@@ -1,26 +1,20 @@
 services:
-  open-websearch:
-    image: ghcr.io/aas-ee/open-web-search:latest
-    container_name: open-websearch
+  searxng:
+    image: searxng/searxng:latest
+    container_name: legalai-searxng
     ports:
-      - "3002:3000"
+      # Host 3002 is frequently held by a stale binding (old open-websearch /
+      # wslrelay). In-network consumers use http://searxng:8080, so the host
+      # port is only for debugging from the host.
+      - "3003:8080"
+    volumes:
+      - ./searxng:/etc/searxng:rw
     environment:
-      OPEN_WEBSEARCH_DAEMON_HOST: "0.0.0.0"
-      OPEN_WEBSEARCH_DAEMON_PORT: "3000"
-      DEFAULT_SEARCH_ENGINE: duckduckgo
-      ENABLE_CORS: "true"
-      CORS_ORIGIN: "*"
-    command: ["node", "build/index.js", "serve", "--host", "0.0.0.0", "--port", "3000"]
+      SEARXNG_BASE_URL: http://searxng:8080
     networks:
       - legalai-internal
     healthcheck:
-      test:
-        [
-          "CMD",
-          "node",
-          "-e",
-          "fetch('http://127.0.0.1:3000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
-        ]
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/healthz || exit 1"]
       interval: 15s
       timeout: 10s
       retries: 5
@@ -73,23 +67,43 @@ services:
     container_name: retrieval-mcp
     ports:
       - "8002:8001"
+    env_file:
+      - ./.env
     environment:
-      WEBSEARCH_BASE_URL: http://open-websearch:3000
-      WEBSEARCH_BACKEND: open-websearch
+      WEBSEARCH_BASE_URL: http://searxng:8080
+      WEBSEARCH_BACKEND: searxng
+      # Jina Reader for full-content fetch fallback (free ~1M tokens/month)
+      JINA_API_KEY: ${JINA_API_KEY:-}
+      JINA_READER_ENABLED: "true"
+      # Fall back to general web when site-restricted legal-authority searches fail
+      SEARCH_SKIP_REDUNDANT_WEB: "false"
       LOG_LEVEL: INFO
       EXTERNAL_TIMEOUT_SECONDS: 30
       DATABASE_URL: postgresql://legalai:legalai@postgres:5432/legalai
       EMBEDDING_MODEL: sentence-transformers/all-MiniLM-L6-v2
       SEMANTIC_HYBRID_ALPHA: 0.5
+      # Semantic reranking of live SearXNG results.
+      # "local" = in-process MiniLM cosine (~300 ms/pool on CPU).
+      # Switch to "ollama" + RERANKER_MODEL=bge-m3 only with a GPU-backed Ollama —
+      # measured ~15 s/pool on CPU, which stalls every search call.
+      RERANKER_ENABLED: "true"
+      RERANKER_PROVIDER: local
+      RERANKER_MODEL: nomic-embed-text
+      OLLAMA_BASE_URL: http://host.docker.internal:11434
+      RERANKER_POOL_SIZE: 25
+      RERANKER_TIMEOUT: 8
+      RERANKER_WEIGHT: 0.55
       # Must match legal-ai-platform when AUTH_REQUIRED=false (dev default)
       AUTH_REQUIRED: "false"
       JWT_SECRET: legalai-jwt-secret-key-dev-only-change-in-production-256bits
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     networks:
       - legalai-internal
     depends_on:
       db-migrate:
         condition: service_completed_successfully
-      open-websearch:
+      searxng:
         condition: service_healthy
     command: uvicorn mcp.retrieval_server.main:app --host 0.0.0.0 --port 8001
     restart: unless-stopped
@@ -115,6 +129,11 @@ services:
       AUTH_REQUIRED: "false"
       DATABASE_URL: postgresql://legalai:legalai@postgres:5432/legalai
       RETRIEVAL_SERVER_URL: http://retrieval-mcp:8001
+      RETRIEVAL_TIMEOUT_SECONDS: "60"
+      RETRIEVAL_MAX_RETRIES: "3"
+      DEEP_RESEARCH_MEMORY_DIR: /app/memory
+      MIN_RELEVANCE_SCORE: "30"
+      MIN_TRUST_SCORE: "30"
       JWT_SECRET: legalai-jwt-secret-key-dev-only-change-in-production-256bits
       PLATFORM_LOG_LEVEL: INFO
     networks:

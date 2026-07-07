@@ -6,6 +6,7 @@ import logging
 from typing import TYPE_CHECKING
 
 from legal_ai_platform.context.context_manager import ContextSummary
+from legal_ai_platform.intent_classification.smalltalk import is_smalltalk
 
 if TYPE_CHECKING:
     from legal_ai_platform.intent_classification.llm_client import LlmClient
@@ -55,6 +56,11 @@ class QueryRewriter:
         - Rewriting fails for any reason
         """
         if not context_summary.is_follow_up:
+            return query
+
+        # Never rewrite greetings/acknowledgments — there is no question to
+        # reconstruct, and the LLM would fabricate one from prior context.
+        if is_smalltalk(query):
             return query
 
         if not context_summary.recent_messages:

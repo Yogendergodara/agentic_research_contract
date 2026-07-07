@@ -80,6 +80,20 @@ def _supplemental_queries(research_brief: str, user_query: str = "") -> list[str
     return ordered
 
 
+def run_fetches_batch(
+    urls: list[str],
+) -> list[tuple[str, RetrievedSource | None]]:
+    """Fetch a batch of URLs sequentially and return (text, source) pairs."""
+    results: list[tuple[str, RetrievedSource | None]] = []
+    for url in urls:
+        try:
+            fetch_text, fetched = run_fetch(url)
+            results.append((fetch_text, fetched))
+        except Exception as exc:  # noqa: BLE001
+            results.append((f"Fetch failed for {url}: {exc}", None))
+    return results
+
+
 def refetch_snippet_sources(
     sources: list[RetrievedSource],
     *,
@@ -98,20 +112,16 @@ def refetch_snippet_sources(
         and not src.access_denied
         and (src.url or "").startswith("http")
         and not is_paywall_url(src.url)
-    ]
+    ][:limit]
 
-    for src in pending:
-        if refetched >= limit:
-            break
-        try:
-            fetch_text, fetched = run_fetch(src.url)
+    if pending:
+        batch_results = run_fetches_batch([src.url for src in pending])
+        for fetch_text, fetched_src in batch_results:
             blocks.append(fetch_text)
-            if fetched:
-                merged = merge_retrieved_sources(merged, [fetched])
-                if fetched.fetched:
+            if fetched_src:
+                merged = merge_retrieved_sources(merged, [fetched_src])
+                if fetched_src.fetched:
                     refetched += 1
-        except Exception as exc:  # noqa: BLE001
-            blocks.append(f"Refetch failed for {src.url}: {exc}")
 
     summary = (
         f"Snippet refetch pass: {refetched} source(s) upgraded to full text "
@@ -197,12 +207,19 @@ def enrich_retrieved_sources(
         if refetch_note:
             notes.append(refetch_note)
 
-    merged, supplement_note = supplement_targeted_sources(
-        merged,
-        research_brief=research_brief,
-        user_query=user_query,
+    # Skip targeted supplement when fetch minimums are already satisfied
+    total_fetches, primary_fetches = count_fetches(merged)
+    fetch_min_met = (
+        total_fetches >= config.DEEP_MIN_FETCHES
+        and primary_fetches >= config.DEEP_MIN_PRIMARY_FETCHES
     )
-    if supplement_note:
-        notes.append(supplement_note)
+    if not fetch_min_met and config.ENABLE_TARGETED_SOURCE_SUPPLEMENT:
+        merged, supplement_note = supplement_targeted_sources(
+            merged,
+            research_brief=research_brief,
+            user_query=user_query,
+        )
+        if supplement_note:
+            notes.append(supplement_note)
 
     return merged, "\n\n".join(notes).strip()

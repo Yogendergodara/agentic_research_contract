@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import time
 from typing import Any
 
@@ -12,6 +13,19 @@ from mcp.retrieval_server.config import Settings
 from mcp.retrieval_server.logging_setup import get_logger, truncate
 
 logger = get_logger(__name__)
+
+# Which ddgs engines to query, in priority order. The "auto"/"all" default makes
+# ddgs fan out to Google/Brave/Mojeek/Startpage/DuckDuckGo, all of which now
+# aggressively rate-limit/CAPTCHA scraping (429/403) — they burn the whole
+# timeout budget and return nothing. Yahoo and Yandex still answer reliably and
+# fast (~1s), so we restrict to them by default. Override with DDGS_BACKENDS
+# (comma-separated engine names, e.g. "yahoo, yandex, duckduckgo").
+_DEFAULT_DDGS_BACKENDS = "yahoo, yandex"
+
+
+def _ddgs_backends() -> str:
+    value = (os.getenv("DDGS_BACKENDS") or "").strip()
+    return value or _DEFAULT_DDGS_BACKENDS
 
 
 async def tavily_search(
@@ -112,7 +126,15 @@ def _duckduckgo_search_sync(
     """
     from ddgs import DDGS
 
-    raw = DDGS(timeout=timeout).text(query, max_results=max_results, region="in-en")
+    backends = _ddgs_backends()
+    try:
+        raw = DDGS(timeout=timeout).text(
+            query, max_results=max_results, region="in-en", backend=backends
+        )
+    except Exception:
+        # A restricted backend can raise "No results found"; fall back to the
+        # library default so a single empty engine never zeroes out the call.
+        raw = DDGS(timeout=timeout).text(query, max_results=max_results, region="in-en")
     results: list[dict[str, Any]] = []
     for idx, item in enumerate(raw):
         if not isinstance(item, dict):
@@ -129,6 +151,133 @@ def _duckduckgo_search_sync(
     return results
 
 
+async def brave_search(
+    query: str,
+    api_key: str,
+    max_results: int = 10,
+    *,
+    http_client: httpx.AsyncClient | None = None,
+    timeout: float = 30.0,
+) -> tuple[list[dict[str, Any]], bool]:
+    """Search via Brave Search API — free 2 000 req/month, no DuckDuckGo dependency.
+
+    Returns (results, degraded). Never raises.
+    """
+    if not api_key:
+        return [], True
+
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Accept": "application/json",
+    }
+    params = {
+        "q": query,
+        "count": max_results,
+        "safesearch": "off",
+    }
+
+    try:
+        client = http_client or httpx.AsyncClient()
+        own_client = http_client is None
+        try:
+            response = await asyncio.wait_for(
+                client.get(
+                    "https://api.search.brave.com/res/v1/web/search",
+                    headers=headers,
+                    params=params,
+                    timeout=timeout,
+                ),
+                timeout=timeout + 5,
+            )
+            response.raise_for_status()
+        finally:
+            if own_client:
+                await client.aclose()
+
+        data = response.json()
+        raw_results = data.get("web", {}).get("results", [])
+        results: list[dict[str, Any]] = []
+        for idx, item in enumerate(raw_results[:max_results]):
+            url = item.get("url", "")
+            if not url:
+                continue
+            description = item.get("description") or ""
+            extra = " ".join(item.get("extra_snippets") or [])
+            snippet = f"{description} {extra}".strip()
+            results.append({
+                "url": url,
+                "title": item.get("title", "Untitled"),
+                "snippet": snippet[:8000],
+                "score": max(0.1, 1.0 - idx * 0.05),
+                "engine": "brave",
+            })
+        logger.info("brave search succeeded", query=truncate(query, 120), count=len(results))
+        return results, False
+
+    except Exception as exc:
+        logger.warning("brave search failed", error=type(exc).__name__, message=str(exc))
+        return [], True
+
+
+async def searxng_search(
+    query: str,
+    base_url: str,
+    max_results: int = 10,
+    *,
+    http_client: httpx.AsyncClient | None = None,
+    timeout: float = 30.0,
+) -> tuple[list[dict[str, Any]], bool]:
+    """Search via self-hosted SearXNG — free, unlimited, aggregates Google/Bing/Brave.
+
+    Returns (results, degraded). Never raises.
+    """
+    if not base_url:
+        return [], True
+
+    url = f"{base_url.rstrip('/')}/search"
+    params = {
+        "q": query,
+        "format": "json",
+        "categories": "general",
+        "pageno": 1,
+    }
+
+    try:
+        client = http_client or httpx.AsyncClient()
+        own_client = http_client is None
+        try:
+            response = await asyncio.wait_for(
+                client.get(url, params=params, timeout=timeout),
+                timeout=timeout + 5,
+            )
+            response.raise_for_status()
+        finally:
+            if own_client:
+                await client.aclose()
+
+        data = response.json()
+        raw_items = _extract_search_results(data)
+        results: list[dict[str, Any]] = []
+        for idx, item in enumerate(raw_items[:max_results]):
+            item_url = item.get("url", "")
+            if not item_url:
+                continue
+            snippet = item.get("content") or item.get("snippet") or ""
+            results.append({
+                "url": item_url,
+                "title": item.get("title", "Untitled"),
+                "snippet": snippet[:8000],
+                "score": float(item.get("score", max(0.1, 1.0 - idx * 0.05))),
+                "engine": item.get("engine", "searxng"),
+            })
+        logger.info("searxng search succeeded", query=truncate(query, 120), count=len(results))
+        return results, False
+
+    except Exception as exc:
+        logger.warning("searxng search failed", error=type(exc).__name__, message=str(exc))
+        return [], True
+
+
 class WebSearchClient:
     """
     Calls a configured search backend.
@@ -143,11 +292,12 @@ class WebSearchClient:
         self._base_url = settings.websearch_base_url.rstrip("/")
         self._timeout = settings.external_timeout_seconds
         self._backend = settings.websearch_backend
+        self._brave_api_key = getattr(settings, "brave_api_key", "") or ""
 
         logger.info(
             "web_search client configured",
             backend=self._backend,
-            base_url=self._base_url if self._backend == "open-websearch" else None,
+            base_url=self._base_url if self._backend in ("open-websearch", "searxng") else None,
         )
 
     async def search(
@@ -170,6 +320,10 @@ class WebSearchClient:
                 http_client=self._client,
                 timeout=self._timeout,
             )
+        if self._backend == "brave":
+            return await self._search_brave(query, max_results, request_id)
+        if self._backend == "searxng":
+            return await self._search_searxng(query, max_results, request_id)
         if self._backend == "duckduckgo":
             return await self._search_duckduckgo(query, max_results, request_id)
         return await self._search_open_websearch(query, max_results, request_id)
@@ -228,6 +382,78 @@ class WebSearchClient:
                 exc_info=True,
             )
             return [], True
+
+    async def _search_brave(
+        self,
+        query: str,
+        max_results: int,
+        request_id: str,
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """Search via Brave Search API."""
+        logger.info(
+            "calling search backend",
+            request_id=request_id,
+            source="brave",
+            query=truncate(query, 200),
+            limit=max_results,
+        )
+        start = time.perf_counter()
+        results, degraded = await brave_search(
+            query,
+            api_key=self._brave_api_key,
+            max_results=max_results,
+            http_client=self._client,
+            timeout=self._timeout,
+        )
+        duration_ms = int((time.perf_counter() - start) * 1000)
+        logger.info(
+            "search backend responded",
+            request_id=request_id,
+            source="brave",
+            count=len(results),
+            duration_ms=duration_ms,
+        )
+        return results, degraded
+
+    async def _search_searxng(
+        self,
+        query: str,
+        max_results: int,
+        request_id: str,
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """Search via self-hosted SearXNG."""
+        logger.info(
+            "calling search backend",
+            request_id=request_id,
+            source="searxng",
+            query=truncate(query, 200),
+            limit=max_results,
+        )
+        start = time.perf_counter()
+        results, degraded = await searxng_search(
+            query,
+            base_url=self._base_url,
+            max_results=max_results,
+            http_client=self._client,
+            timeout=self._timeout,
+        )
+        duration_ms = int((time.perf_counter() - start) * 1000)
+        logger.info(
+            "search backend responded",
+            request_id=request_id,
+            source="searxng",
+            count=len(results),
+            duration_ms=duration_ms,
+        )
+        if not results:
+            # SearXNG's upstream engines may be rate-limited/suspended.
+            # Fall back to direct DuckDuckGo so web search keeps working.
+            logger.info(
+                "searxng empty — falling back to direct DDG",
+                request_id=request_id,
+            )
+            return await self._search_duckduckgo(query, max_results, request_id)
+        return results, degraded
 
     async def _search_open_websearch(
         self,

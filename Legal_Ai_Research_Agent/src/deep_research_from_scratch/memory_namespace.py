@@ -22,6 +22,7 @@ class MemoryNamespace:
 
     tenant_id: str | None
     user_id: str
+    project_id: str | None = None
 
     @property
     def is_platform_scope(self) -> bool:
@@ -32,6 +33,7 @@ class MemoryNamespace:
 class MemoryPaths:
     sessions_dir: Path
     auto_dir: Path
+    project_auto_dir: Path | None = None
 
 
 _namespace_ctx: ContextVar[MemoryNamespace | None] = ContextVar("memory_namespace", default=None)
@@ -58,7 +60,8 @@ def namespace_from_config(config: RunnableConfig | None) -> MemoryNamespace | No
     if not user_id:
         return None
     tenant_id = cfg.get("tenant_id")
-    return MemoryNamespace(tenant_id=tenant_id, user_id=str(user_id))
+    project_id = cfg.get("project_id")
+    return MemoryNamespace(tenant_id=tenant_id, user_id=str(user_id), project_id=project_id)
 
 
 def apply_config_namespace(config: RunnableConfig | None) -> MemoryNamespace:
@@ -74,7 +77,19 @@ def resolve_memory_paths(namespace: MemoryNamespace, *, memory_root: Path) -> Me
         base = memory_root / "platform" / "users" / namespace.user_id
     else:
         base = memory_root / "tenants" / namespace.tenant_id / "users" / namespace.user_id
+
+    project_auto_dir: Path | None = None
+    if namespace.project_id:
+        if namespace.is_platform_scope:
+            project_auto_dir = memory_root / "platform" / "projects" / namespace.project_id / "auto"
+        else:
+            project_auto_dir = (
+                memory_root / "tenants" / namespace.tenant_id
+                / "projects" / namespace.project_id / "auto"
+            )
+
     return MemoryPaths(
         sessions_dir=base / "sessions",
         auto_dir=base / "auto",
+        project_auto_dir=project_auto_dir,
     )

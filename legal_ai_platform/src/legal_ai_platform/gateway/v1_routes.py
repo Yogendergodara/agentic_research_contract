@@ -45,6 +45,7 @@ class V1QueryRequest(BaseModel):
     tenant_id: str | None = None
     user_id: str | None = None
     role: str | None = None
+    project_id: str | None = None
     conversation_history: list[dict[str, str]] | None = Field(
         default=None,
         description=(
@@ -97,7 +98,9 @@ async def _stream_v1_query(
         yield sse_done()
     except Exception as exc:
         logger.exception("v1 stream error session_id=%s", session_id)
-        yield sse_line({"content": f"Error: {exc}"})
+        from deep_research_from_scratch.output_sanitizer import GRACEFUL_ERROR_MESSAGE
+
+        yield sse_line({"content": GRACEFUL_ERROR_MESSAGE})
         yield sse_done()
 
 
@@ -126,6 +129,7 @@ async def handle_query_v1(
             tenant_id=tenant_id,
             user_id=body.user_id,
             role=body.role,
+            project_id=body.project_id,
         ),
         principal,
         db,
@@ -169,6 +173,91 @@ async def handle_query_v1(
         tenant_context=tenant_context,
         conversation_history=body.conversation_history,
     )
+
+
+@router.get("/memories")
+async def get_memories(
+    principal: Annotated[Principal, Depends(get_current_principal)],
+    project_id: str | None = None,
+) -> list[dict[str, str]]:
+    """Return the MEMORY.md index entries for the requesting user (and optionally a project)."""
+    from deep_research_from_scratch.memory_namespace import (
+        MemoryNamespace,
+        resolve_memory_paths,
+    )
+    from deep_research_from_scratch.memory_tools import get_memory_root
+    from deep_research_from_scratch.memory_store import ENTRYPOINT_NAME
+    import re
+
+    ns = MemoryNamespace(
+        tenant_id=principal.tenant_id,
+        user_id=str(principal.user_id or "unknown"),
+        project_id=project_id,
+    )
+    paths = resolve_memory_paths(ns, memory_root=get_memory_root())
+    dirs_to_scan = [paths.auto_dir]
+    if paths.project_auto_dir:
+        dirs_to_scan.append(paths.project_auto_dir)
+
+    entries: list[dict[str, str]] = []
+    pointer_re = re.compile(r"^\s*-\s+\[([^\]]+)\]\(([^)]+)\)(?:\s+-\s+(.*))?$")
+    for memory_dir in dirs_to_scan:
+        index_file = memory_dir / ENTRYPOINT_NAME
+        if not index_file.exists():
+            continue
+        scope_label = "project" if memory_dir == paths.project_auto_dir else "user"
+        for line in index_file.read_text(encoding="utf-8").splitlines():
+            m = pointer_re.match(line)
+            if m:
+                entries.append({
+                    "title": m.group(1),
+                    "filename": m.group(2),
+                    "hook": (m.group(3) or "").strip(),
+                    "scope": scope_label,
+                })
+    return entries
+
+
+@router.delete("/memories/{filename}")
+async def delete_memory(
+    filename: str,
+    principal: Annotated[Principal, Depends(get_current_principal)],
+    project_id: str | None = None,
+) -> dict[str, str]:
+    """Delete a named memory file and remove its pointer from MEMORY.md."""
+    import re as _re
+    from deep_research_from_scratch.memory_namespace import (
+        MemoryNamespace,
+        resolve_memory_paths,
+    )
+    from deep_research_from_scratch.memory_tools import get_memory_root
+    from deep_research_from_scratch.memory_store import ENTRYPOINT_NAME
+
+    # Sanitize filename — allow only safe characters
+    safe_name = _re.sub(r"[^a-zA-Z0-9_\-\.]", "", filename)
+    if not safe_name.endswith(".md"):
+        safe_name += ".md"
+
+    ns = MemoryNamespace(
+        tenant_id=principal.tenant_id,
+        user_id=str(principal.user_id or "unknown"),
+        project_id=project_id,
+    )
+    paths = resolve_memory_paths(ns, memory_root=get_memory_root())
+    memory_dir = paths.project_auto_dir if project_id and paths.project_auto_dir else paths.auto_dir
+
+    target = memory_dir / safe_name
+    if target.exists():
+        target.unlink()
+
+    # Remove pointer from MEMORY.md index
+    index_file = memory_dir / ENTRYPOINT_NAME
+    if index_file.exists():
+        lines = index_file.read_text(encoding="utf-8").splitlines(keepends=True)
+        filtered = [l for l in lines if safe_name not in l]
+        index_file.write_text("".join(filtered), encoding="utf-8")
+
+    return {"deleted": safe_name}
 
 
 @router.get("/health")

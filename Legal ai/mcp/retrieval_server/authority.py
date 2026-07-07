@@ -4,15 +4,12 @@ from __future__ import annotations
 
 from urllib.parse import urlparse
 
-from mcp.retrieval_server.models import SearchResult
-
-_PRIMARY_DOMAINS = (
-    "indiankanoon.org",
-    "indiacode.nic.in",
-    "digiscr.sci.gov.in",
-    "main.sci.gov.in",
-    "sci.gov.in",
+from mcp.retrieval_server.domain_policy import (
+    TRUSTED_DOMAINS,
+    is_trusted_domain,
+    is_trusted_news_domain,
 )
+from mcp.retrieval_server.models import SearchResult
 
 _BLOG_DOMAINS = (
     "lawsikho.com",
@@ -29,14 +26,18 @@ def classify_result_tier(result: SearchResult) -> str:
     if backend in ("indiankanoon", "escr", "indiacode", "supremecourt"):
         return "primary"
 
-    url = (result.url or "").lower()
-    for domain in _PRIMARY_DOMAINS:
-        if domain in url:
+    url = result.url or ""
+    if is_trusted_news_domain(url):
+        return "secondary"
+
+    url_lower = url.lower()
+    for domain in TRUSTED_DOMAINS:
+        if domain in url_lower:
             return "primary"
-    if url.endswith(".gov.in") or url.endswith(".nic.in"):
+    if url_lower.endswith(".gov.in") or url_lower.endswith(".nic.in"):
         return "primary"
 
-    host = urlparse(url).netloc.lower()
+    host = urlparse(url_lower).netloc.lower()
     for blog in _BLOG_DOMAINS:
         if blog in host:
             return "unknown"
@@ -58,6 +59,8 @@ def authority_score_boost(result: SearchResult) -> float:
         boost += 0.30
     elif url.endswith(".gov.in") or url.endswith(".nic.in"):
         boost += 0.25
+    elif is_trusted_domain(url):
+        boost += 0.15
 
     host = urlparse(url).netloc.lower()
     for blog in _BLOG_DOMAINS:

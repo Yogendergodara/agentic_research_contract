@@ -35,7 +35,11 @@ logger = logging.getLogger(__name__)
 # Hard wall-clock ceilings for SSE streaming per mode.
 # Deep research can legitimately take several minutes; normal research is capped lower.
 # Override via env vars if needed.
-_SSE_TIMEOUT_NORMAL: float = float(os.environ.get("NORMAL_SSE_TIMEOUT_SECONDS") or "120")
+_SSE_TIMEOUT_NORMAL: float = float(
+    os.environ.get("NORMAL_SSE_TIMEOUT_SECONDS")
+    or os.environ.get("AGENT_TIMEOUT_SECONDS")
+    or "300"
+)
 _SSE_TIMEOUT_DEEP: float = float(os.environ.get("DEEP_SSE_TIMEOUT_SECONDS") or "660")
 
 # Sentinel used to signal that the producer task has finished
@@ -151,6 +155,8 @@ def _build_run_config(request: AgentRequest, session_id: str) -> dict[str, Any]:
         configurable["required_sections"] = request.response_required_sections
     if request.conversation_history:
         configurable["conversation_history"] = request.conversation_history
+    if request.project_id:
+        configurable["project_id"] = request.project_id
     original_query = request.context.get("original_query")
     if original_query:
         configurable["original_query"] = original_query
@@ -162,6 +168,7 @@ def _build_run_config(request: AgentRequest, session_id: str) -> dict[str, Any]:
     return {"configurable": configurable, "recursion_limit": 150}
 
 
+from deep_research_from_scratch.output_sanitizer import GRACEFUL_ERROR_MESSAGE
 from deep_research_from_scratch.report_sources import strip_status_tags
 
 
@@ -586,7 +593,12 @@ class ResearchAgent(BaseAgent):
                 yield {
                     "content": (
                         f"Research exceeded the {stream_timeout:.0f} s time limit before "
-                        "generating an answer. Please retry, or switch to Normal mode for faster results."
+                        "generating an answer. Please retry"
+                        + (
+                            ", or switch to Normal mode for faster results."
+                            if mode == ResearchMode.DEEP
+                            else " — retrieval or the LLM may be slow; try a shorter query."
+                        )
                     )
                 }
             yield {"event": "done", "timestamp_ms": int(time.time() * 1000)}
@@ -603,7 +615,7 @@ class ResearchAgent(BaseAgent):
                     recoverable=False,
                 )
             )
-            yield {"content": f"Error: {exc}"}
+            yield {"content": GRACEFUL_ERROR_MESSAGE}
         finally:
             if not producer_task.done():
                 producer_task.cancel()
@@ -644,7 +656,7 @@ class ResearchAgent(BaseAgent):
         awaiting_input = not bool(final_report)
         report = _strip_confidence_markers(final_report or self._last_ai_text(state))
 
-        sources = self._map_retrieved_sources(state.get("retrieved_sources") or [])
+        sources = self._map_retrieved_sources(state.get("turn_retrieved_sources") or [])
 
         return ResearchResponse(
             report=report,

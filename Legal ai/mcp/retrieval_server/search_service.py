@@ -10,8 +10,15 @@ import httpx
 
 from mcp.retrieval_server.authority import apply_authority_metadata
 from mcp.retrieval_server.config import Settings
+from mcp.retrieval_server.domain_policy import (
+    is_official_fallback_domain,
+    is_restricted_domain,
+    is_trusted_domain,
+    policy_rank_priority,
+)
 from mcp.retrieval_server.integrations.legal_authority_search import LegalAuthoritySearchClient
 from mcp.retrieval_server.integrations.internal_docs import InternalDocsClient
+from mcp.retrieval_server.integrations.reranker import Reranker, build_reranker
 from mcp.retrieval_server.integrations.web_search import WebSearchClient
 from mcp.retrieval_server.logging_setup import get_logger, truncate
 from mcp.retrieval_server.models import SearchRequest, SearchResponse, SearchResult
@@ -33,10 +40,23 @@ class SearchService:
         self._legal_authority = LegalAuthoritySearchClient(
             call_timeout=settings.legal_authority_call_timeout,
             global_timeout=settings.legal_authority_global_timeout,
-            tavily_api_key=getattr(settings, "tavily_api_key", "") or "",
+            searxng_base_url=(
+                settings.websearch_base_url
+                if settings.websearch_backend == "searxng"
+                else ""
+            ),
             indiankanoon_api_key=getattr(settings, "indiankanoon_api_key", "") or "",
             http_client=http_client,
         )
+        self._reranker: Reranker | None = build_reranker(settings, http_client)
+        if self._reranker is not None:
+            logger.info(
+                "reranker enabled",
+                provider=settings.reranker_provider,
+                model=settings.reranker_model if settings.reranker_provider == "ollama" else settings.embedding_model,
+                pool=settings.reranker_pool_size,
+                weight=settings.reranker_weight,
+            )
 
     async def search(self, request: SearchRequest, request_id: str) -> SearchResponse:
         """Execute a unified search based on search_type."""
@@ -86,11 +106,18 @@ class SearchService:
         backend = self._settings.websearch_backend
 
         results: list[SearchResult] = []
+        skip_redundant = self._settings.search_skip_redundant_web
         for idx, item in enumerate(raw):
             if not isinstance(item, dict):
                 continue
 
             url = str(item.get("url", ""))
+            if is_restricted_domain(url):
+                continue
+            if not skip_redundant and not (
+                is_trusted_domain(url) or is_official_fallback_domain(url)
+            ):
+                continue
             title = str(item.get("title", "Untitled"))
             snippet = str(
                 item.get("snippet") or item.get("description") or item.get("content") or ""
@@ -244,7 +271,9 @@ class SearchService:
             )
             all_results.extend(outcome)
 
-        final = self._dedupe_and_rank(all_results, request.max_results)
+        pool_size = max(request.max_results, self._settings.reranker_pool_size)
+        pooled = self._dedupe_and_rank(all_results, pool_size)
+        final = await self._maybe_rerank(request.query, pooled, request.max_results, request_id)
         return final, degraded, source_failures
 
     async def _search_single(
@@ -307,7 +336,9 @@ class SearchService:
             duration_ms=duration_ms,
         )
 
-        final = self._dedupe_and_rank(results, request.max_results)
+        pool_size = max(request.max_results, self._settings.reranker_pool_size)
+        pooled = self._dedupe_and_rank(results, pool_size)
+        final = await self._maybe_rerank(request.query, pooled, request.max_results, request_id)
         return final, degraded, source_failures
 
     def _dedupe_and_rank(
@@ -328,7 +359,11 @@ class SearchService:
         logger.info("dedupe complete", raw=raw_count, unique=unique_count)
 
         boosted = [apply_authority_metadata(result) for result in unique]
-        ranked = sorted(boosted, key=lambda r: r.relevance_score, reverse=True)
+        ranked = sorted(
+            boosted,
+            key=lambda r: (policy_rank_priority(r.url or ""), r.relevance_score),
+            reverse=True,
+        )
         final = ranked[:max_results]
 
         logger.info("ranking complete", returned=len(final))
@@ -343,6 +378,64 @@ class SearchService:
             )
 
         return final
+
+    async def _maybe_rerank(
+        self,
+        query: str,
+        pooled: list[SearchResult],
+        max_results: int,
+        request_id: str,
+    ) -> list[SearchResult]:
+        """Semantically rerank the candidate pool via Ollama, then truncate.
+
+        Blends the reranker score with the existing heuristic score
+        (engine position + authority boost). Domain policy priority stays the
+        primary sort key so legal-authority tiering is never overridden.
+        Falls back to the heuristic order on any reranker failure.
+        """
+        if self._reranker is None or len(pooled) <= 1:
+            return pooled[:max_results]
+
+        start = time.perf_counter()
+        documents = [f"{r.title}\n{r.text_snippet or ''}" for r in pooled]
+        scores = await self._reranker.score(query, documents)
+
+        if scores is None or len(scores) != len(pooled):
+            logger.warning(
+                "rerank skipped — falling back to heuristic ranking",
+                request_id=request_id,
+            )
+            return pooled[:max_results]
+
+        weight = self._settings.reranker_weight
+        blended: list[SearchResult] = []
+        for result, semantic_score in zip(pooled, scores):
+            combined = round(
+                min(weight * semantic_score + (1.0 - weight) * result.relevance_score, 1.0),
+                4,
+            )
+            metadata = dict(result.metadata or {})
+            metadata["rerank_score"] = round(semantic_score, 4)
+            blended.append(
+                result.model_copy(
+                    update={"relevance_score": combined, "metadata": metadata}
+                )
+            )
+
+        reranked = sorted(
+            blended,
+            key=lambda r: (policy_rank_priority(r.url or ""), r.relevance_score),
+            reverse=True,
+        )
+        duration_ms = int((time.perf_counter() - start) * 1000)
+        logger.info(
+            "rerank complete",
+            request_id=request_id,
+            pool=len(pooled),
+            returned=min(max_results, len(reranked)),
+            duration_ms=duration_ms,
+        )
+        return reranked[:max_results]
 
     def _expected_source_count(self, request: SearchRequest) -> int:
         """Return how many sources are expected for this request."""

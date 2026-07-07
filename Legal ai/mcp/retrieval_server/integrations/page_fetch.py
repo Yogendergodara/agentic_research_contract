@@ -6,6 +6,8 @@ from __future__ import annotations
 
 
 
+import asyncio
+
 import time
 
 from io import BytesIO
@@ -35,6 +37,69 @@ logger = get_logger(__name__)
 
 
 DEFAULT_USER_AGENT = "LegalAI-Fetcher/1.0 (contact@yourco.in)"
+
+_JINA_READER_BASE = "https://r.jina.ai"
+_JINA_MIN_TEXT_LEN = 200
+
+
+async def _jina_reader_fetch(
+    url: str,
+    api_key: str = "",
+    http_client: httpx.AsyncClient | None = None,
+    timeout: float = 30.0,
+) -> dict[str, Any]:
+    """Fetch page content via Jina Reader API.
+
+    Handles JS-rendered pages and returns clean markdown text.
+    Returns same shape as fetch_clean_text(). Never raises — returns empty text on failure.
+    """
+    headers: dict[str, str] = {
+        "Accept": "application/json",
+        "X-Return-Format": "text",
+    }
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+
+    jina_url = f"{_JINA_READER_BASE}/{url}"
+    empty: dict[str, Any] = {
+        "url": url,
+        "title": None,
+        "text": "",
+        "published": None,
+        "raw_html_len": 0,
+        "content_type": "text/plain",
+        "extractor": "jina_reader",
+    }
+
+    try:
+        client = http_client or httpx.AsyncClient()
+        own_client = http_client is None
+        try:
+            response = await asyncio.wait_for(
+                client.get(jina_url, headers=headers, timeout=timeout),
+                timeout=timeout + 5,
+            )
+            response.raise_for_status()
+        finally:
+            if own_client:
+                await client.aclose()
+
+        data = response.json()
+        payload = data.get("data") or {}
+        text = payload.get("content") or ""
+        return {
+            "url": payload.get("url") or url,
+            "title": payload.get("title") or None,
+            "text": text,
+            "published": None,
+            "raw_html_len": len(text),
+            "content_type": "text/plain",
+            "extractor": "jina_reader",
+        }
+
+    except Exception as exc:
+        logger.warning("jina reader fetch failed", url=url, error=type(exc).__name__, message=str(exc))
+        return empty
 
 
 
@@ -282,7 +347,7 @@ async def fetch_clean_text(
 
 
 
-        return {
+        primary: dict[str, Any] = {
 
             "url": str(response.url),
 
@@ -299,6 +364,15 @@ async def fetch_clean_text(
             "extractor": extractor,
 
         }
+
+        # Upgrade via Jina Reader when primary text is too short (JS-rendered / paywalled)
+        if len(text) < _JINA_MIN_TEXT_LEN and cfg.jina_reader_enabled:
+            logger.info("primary text short, trying jina reader upgrade", request_id=request_id, url=url, chars=len(text))
+            jina = await _jina_reader_fetch(url, api_key=cfg.jina_api_key, http_client=http_client, timeout=timeout)
+            if len(jina["text"]) > len(text):
+                return jina
+
+        return primary
 
 
 
@@ -317,6 +391,10 @@ async def fetch_clean_text(
             duration_ms=duration_ms,
 
         )
+
+        if cfg.jina_reader_enabled:
+            logger.info("primary fetch timed out, falling back to jina reader", request_id=request_id, url=url)
+            return await _jina_reader_fetch(url, api_key=cfg.jina_api_key, http_client=http_client, timeout=timeout)
 
         raise
 
@@ -343,6 +421,10 @@ async def fetch_clean_text(
             exc_info=True,
 
         )
+
+        if cfg.jina_reader_enabled:
+            logger.info("primary fetch failed, falling back to jina reader", request_id=request_id, url=url)
+            return await _jina_reader_fetch(url, api_key=cfg.jina_api_key, http_client=http_client, timeout=timeout)
 
         raise
 

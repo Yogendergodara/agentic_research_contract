@@ -15,6 +15,15 @@ OpenAI-compatible API, which ``init_chat_model`` supports via ``base_url`` +
     LLM_PROVIDER=openai          # most OpenAI-compatible servers
     LLM_MODEL=your-model-name    # e.g. llama-3.1-70b-instruct
 
+NVIDIA NIM / integrate API (OpenAI-compatible):
+
+    LLM_PROVIDER=nvidia
+    LLM_BASE_URL=https://integrate.api.nvidia.com/v1
+    NVIDIA_API_KEY=your-nvidia-api-key
+    LLM_MODEL=nvidia/nemotron-3-ultra-550b-a55b
+    LLM_MODEL_SUMMARIZER=nvidia/nemotron-3-nano-30b-a3b   # fast/light roles
+    # compress inherits LLM_MODEL (Ultra) unless LLM_MODEL_COMPRESS is set
+
 You can also override a single role without touching the rest, e.g.
 ``LLM_MODEL_SUMMARIZER=your-small-model``. If no env vars are set, the original
 cloud defaults (OpenAI/Anthropic) are used, so existing behavior is unchanged.
@@ -183,16 +192,21 @@ def is_rate_limit_error(exc: BaseException) -> bool:
 
 
 def _rate_limit_retries() -> int:
-    return int(_env("LLM_RATE_LIMIT_RETRIES") or 6)
+    return int(_env("LLM_RATE_LIMIT_RETRIES") or 2)
 
 
 def _rate_limit_base_delay() -> float:
-    return float(_env("LLM_RATE_LIMIT_BASE_DELAY") or 5.0)
+    # Reduced from 5.0 → 2.0 s: the old 5 s base with 6 retries compounded to
+    # ~40 s stalls on Mistral free-tier 429s.  2 s still gives the API time to
+    # recover while keeping worst-case wait under ~30 s (2+4+8+16 ≈ 30 s).
+    return float(_env("LLM_RATE_LIMIT_BASE_DELAY") or 2.0)
 
 
 def _rate_limit_max_wait() -> float:
     """Cap total time spent sleeping on 429 retries."""
-    return float(_env("LLM_RATE_LIMIT_MAX_WAIT") or 45.0)
+    # 10 s ceiling keeps worst-case backoff under 30 s total response time.
+    # Raise via LLM_RATE_LIMIT_MAX_WAIT env var if you hit sustained rate limits.
+    return float(_env("LLM_RATE_LIMIT_MAX_WAIT") or 10.0)
 
 
 async def ainvoke_with_retry(runnable, input, *, config=None, max_retries: int | None = None):
@@ -294,9 +308,19 @@ def _thinking_disabled() -> bool:
     return _env("LLM_BASE_URL") is not None
 
 
+_CLOUD_OPENAI_BASE_URL_MARKERS = ("integrate.api.nvidia.com",)
+
+
+def _is_cloud_openai_compatible(base_url: str | None) -> bool:
+    """True for hosted OpenAI-compatible APIs (not self-hosted vLLM/Ollama)."""
+    if not base_url:
+        return False
+    return any(marker in base_url for marker in _CLOUD_OPENAI_BASE_URL_MARKERS)
+
+
 def _apply_onprem_model_kwargs(kwargs: dict, base_url: str | None) -> None:
     """Apply defaults for self-hosted OpenAI-compatible servers."""
-    if not base_url:
+    if not base_url or _is_cloud_openai_compatible(base_url):
         return
 
     max_tokens_cap = _env("LLM_MAX_TOKENS")
@@ -373,9 +397,14 @@ def get_chat_model(role: str = "reasoning", **overrides):
 
     kwargs: dict = {}
 
-    base_url = _env("LLM_BASE_URL")
-    api_key = _env("LLM_API_KEY") or _env("MISTRAL_API_KEY")
-    provider = _env("LLM_PROVIDER")
+    base_url = _env(f"LLM_BASE_URL_{role.upper()}") or _env("LLM_BASE_URL")
+    api_key = (
+        _env(f"LLM_API_KEY_{role.upper()}")
+        or _env("LLM_API_KEY")
+        or _env("NVIDIA_API_KEY")
+        or _env("MISTRAL_API_KEY")
+    )
+    provider = _env(f"LLM_PROVIDER_{role.upper()}") or _env("LLM_PROVIDER")
 
     model, provider = _normalize_model_for_api(model, provider, base_url)
 
@@ -442,7 +471,14 @@ def get_embeddings(**overrides):
 
     kwargs: dict = {}
     base_url = _env("EMBEDDING_BASE_URL") or _env("LLM_BASE_URL")
-    api_key = _env("EMBEDDING_API_KEY") or _env("LLM_API_KEY")
+    # Mirror get_chat_model's key fallback so a single provider key (e.g.
+    # NVIDIA_API_KEY) serves both chat and embeddings on the same endpoint.
+    api_key = (
+        _env("EMBEDDING_API_KEY")
+        or _env("LLM_API_KEY")
+        or _env("NVIDIA_API_KEY")
+        or _env("MISTRAL_API_KEY")
+    )
     provider = _env("EMBEDDING_PROVIDER")
 
     if base_url:

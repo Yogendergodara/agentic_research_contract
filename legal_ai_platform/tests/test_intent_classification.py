@@ -435,10 +435,14 @@ class TestOrchestrationFlow:
             body = "".join(response.iter_text())
 
         events = _parse_sse_events(body)
-        assert events[0]["event"] == "intent_detected"
-        assert events[0]["intent"] == "LEGAL_RESEARCH"
-        assert events[1]["event"] == "routing_decided"
-        assert events[1]["agent"] == "research"
+        # Progress events (group_start/sub_step/group_end) may interleave —
+        # assert on the intent/routing events' presence and relative order.
+        typed = [e for e in events if isinstance(e, dict) and "event" in e]
+        intent_events = [e for e in typed if e["event"] == "intent_detected"]
+        routing_events = [e for e in typed if e["event"] == "routing_decided"]
+        assert intent_events and intent_events[0]["intent"] == "LEGAL_RESEARCH"
+        assert routing_events and routing_events[0]["agent"] == "research"
+        assert typed.index(intent_events[0]) < typed.index(routing_events[0])
         assert any(
             isinstance(e, dict) and e.get("content", "").startswith("Stream report:")
             for e in events

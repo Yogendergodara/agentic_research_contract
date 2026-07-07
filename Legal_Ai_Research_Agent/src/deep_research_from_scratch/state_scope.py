@@ -15,8 +15,12 @@ from typing_extensions import Annotated, List, Literal, Optional, Sequence
 
 from deep_research_from_scratch.source_registry import RetrievedSource, merge_retrieved_sources
 from deep_research_from_scratch.validation.models import (
+    ApplicableLaws,
     EvidenceSnippet,
+    ResearchFailure,
+    ResearchPlan,
     ResearchQualityMetrics,
+    ResolvedEntity,
     SourceValidation,
     ValidatedClaim,
 )
@@ -37,6 +41,8 @@ class AgentState(MessagesState):
 
     # Research brief generated from user conversation history
     research_brief: str | None
+    # Search queries pre-planned concurrently with brief generation (normal mode)
+    planned_search_queries: list[str]
     # Messages exchanged with the supervisor agent for coordination
     supervisor_messages: Annotated[Sequence[BaseMessage], add_messages]
     # Raw unprocessed research notes collected during the research phase
@@ -53,6 +59,8 @@ class AgentState(MessagesState):
     retrieved_sources: Annotated[list[RetrievedSource], merge_retrieved_sources] = []
     # Research directions suggested to user before research starts (transient, one-turn)
     research_directions: list[str] = []
+    # Number of retrieval rounds (search+fetch cycles) that ran; populated by researcher nodes.
+    retrieval_round_count: int = 0
     # Validation pipeline outputs
     source_validations: list[SourceValidation] = []
     evidence_pack: list[EvidenceSnippet] = []
@@ -60,6 +68,35 @@ class AgentState(MessagesState):
     research_metrics: ResearchQualityMetrics | None = None
     coverage_gap_queries: list[str] = []
     gap_research_retries: int = 0
+    # Adaptive research-type classification (Phase 1-4 of adaptive research)
+    research_type: str = ""
+    research_type_confidence: float = 0.0
+    # Coverage dimensions the answer must hit for this research type (Phase 4)
+    research_coverage_targets: list[str] = []
+    # Retrieval strategy hints derived from the research type (Phase 3)
+    retrieval_strategy: dict = {}
+    # Production correctness layers
+    resolved_entity: ResolvedEntity | None = None
+    research_plan: ResearchPlan | None = None
+    applicable_laws: ApplicableLaws | None = None
+    alignment_rejected_count: int = 0
+    retrieval_recovery_retries: int = 0
+    recovery_search_queries: list[str] = []
+    research_failure: ResearchFailure | None = None
+    case_scope_key: str = ""
+    # Query routing (latency budget + model role selection)
+    query_class: str = ""
+    query_route_confidence: float = 0.0
+    latency_budget: str = ""
+    answer_model_role: str = ""
+    is_statute_fastpath: bool = False
+    query_route_details: dict = {}
+    early_verification: dict = {}
+    # Retrieval intensity: 1=no search, 2=targeted, 3=full pipeline
+    retrieval_mode: int = 3
+    # Per-turn sources and findings — replaced each brief write (no reducer)
+    turn_retrieved_sources: list[RetrievedSource] = []
+    turn_notes: str = ""
 
 # ===== STRUCTURED OUTPUT SCHEMAS =====
 
@@ -93,6 +130,13 @@ class SuggestDirections(BaseModel):
     direct_response: str = Field(
         default="",
         description="Friendly reply when action == direct_response. Empty otherwise.",
+    )
+    persona: str = Field(
+        default="",
+        description=(
+            "Detected persona trigger from the user's message or conversation. "
+            "One of: judge | lawyer | layperson | law_student | regulator | '' (empty if none)."
+        ),
     )
 
 class ResearchQuestion(BaseModel):

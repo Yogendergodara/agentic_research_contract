@@ -94,8 +94,12 @@ class FileMemoryBackend:
 
         transcript = load_transcript(session_id)
         # Exclude the verbatim recent window — those turns are already injected.
+        # For short sessions (<= window size), search the full transcript.
         exclude_recent = 7
-        searchable = transcript[:-exclude_recent] if len(transcript) > exclude_recent else []
+        if len(transcript) > exclude_recent:
+            searchable = transcript[:-exclude_recent]
+        else:
+            searchable = list(transcript)
         if not searchable:
             return []
 

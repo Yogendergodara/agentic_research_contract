@@ -43,6 +43,14 @@ _INFORMATIONAL_OPENERS: tuple[str, ...] = (
     "what are",
     "what was",
     "what happened",
+    "what will",
+    "what would",
+    "what should i",
+    "what should we",
+    "what do i do",
+    "what do we do",
+    "what can i",
+    "what can we",
     "who is",
     "who was",
     "explain",
@@ -53,6 +61,20 @@ _INFORMATIONAL_OPENERS: tuple[str, ...] = (
     "details about",
     "information about",
     "describe",
+    "how do i",
+    "how do we",
+    "how should i",
+    "how should we",
+    "i received",
+    "we received",
+    "i got a",
+    "we got a",
+    "is it legal",
+    "is that legal",
+    "is this legal",
+    "what are our",
+    "what are my",
+    "what are the",
 )
 
 _WEB_RETRIEVAL_INTENTS = frozenset(
@@ -63,56 +85,12 @@ _WEB_RETRIEVAL_INTENTS = frozenset(
     }
 )
 
-# Greetings / small talk / capability questions that are NOT legal queries.
-# Matched against the whole message (after stripping punctuation), so a real
-# legal question that merely starts with "hi" is unaffected.
-_SMALLTALK_PHRASES = frozenset(
-    {
-        "hi",
-        "hii",
-        "hiya",
-        "hey",
-        "heya",
-        "hello",
-        "helo",
-        "yo",
-        "hola",
-        "namaste",
-        "namaskar",
-        "good morning",
-        "good afternoon",
-        "good evening",
-        "good day",
-        "greetings",
-        "thanks",
-        "thank you",
-        "thank u",
-        "thankyou",
-        "thx",
-        "ty",
-        "ok",
-        "okay",
-        "k",
-        "cool",
-        "great",
-        "nice",
-        "bye",
-        "goodbye",
-        "see you",
-        "how are you",
-        "how are you doing",
-        "whats up",
-        "what's up",
-        "sup",
-        "who are you",
-        "what are you",
-        "what can you do",
-        "what do you do",
-        "help",
-        "help me",
-        "test",
-        "testing",
-    }
+# Small-talk detection lives in the shared smalltalk module so the context
+# manager and routing engine apply the exact same definition. Re-exported here
+# under the original names for backward compatibility (tests import these).
+from legal_ai_platform.intent_classification.smalltalk import (  # noqa: E402
+    SMALLTALK_PHRASES as _SMALLTALK_PHRASES,
+    is_smalltalk as _is_smalltalk,
 )
 
 # Frontend mode dropdown → preferred intent when keyword scores tie
@@ -250,6 +228,18 @@ class IntentClassifier:
                 requires_upload=False,
                 requires_web_retrieval=True,
                 agent_required=UserIntent.LEGAL_RESEARCH,
+            )
+
+        # Follow-up safety net: if we're continuing an advisory conversation, a
+        # requires_upload result is almost certainly a mis-routing. Override it
+        # so the user gets a research answer, not an upload prompt.
+        if (
+            ctx.get("is_follow_up")
+            and merged.requires_upload
+            and _prior_history_is_advisory(history)
+        ):
+            return _research_intent_result(
+                "Follow-up in advisory thread — upload gate overridden"
             )
 
         return merged
@@ -465,14 +455,24 @@ affidavit, memo).
 - OUT_OF_SCOPE: clearly not about law at all.
 - UNCLEAR: only if you genuinely cannot tell what they want.
 
-Examples:
+Examples — LEGAL_RESEARCH (no document needed; research/advisory answer):
 - "tell me about the Sanjay Dutt case" -> LEGAL_RESEARCH
 - "i am asking about the Arms Act on actor Sanjay Dutt" -> LEGAL_RESEARCH
 - "tell me about the 26/11 Taj hotel attack" -> LEGAL_RESEARCH
 - "what is the punishment for theft under BNS 303" -> LEGAL_RESEARCH
+- "what are our risks if we fired someone without a written warning?" -> LEGAL_RESEARCH
+- "he's threatening to file a case — what are our options?" -> LEGAL_RESEARCH
+- "what is the worst case scenario for us financially?" -> LEGAL_RESEARCH
+- "i received a legal notice for copyright infringement, what should i do?" -> LEGAL_RESEARCH
+- "we got a notice from the labour commissioner, what are our rights?" -> LEGAL_RESEARCH
+- "is terminating an employee without notice legal in india?" -> LEGAL_RESEARCH
+- "what are the legal consequences of not paying rent?" -> LEGAL_RESEARCH
+
+Examples — CASE_PREPARATION (user needs to prepare THEIR OWN case documents):
 - "review my vendor NDA" -> CONTRACT_REVIEW
 - "help me prepare my bail application" -> CASE_PREPARATION
 - "draft a legal notice for unpaid dues" -> PLEADING_DRAFT
+- "analyze this FIR and tell me if the charges are correct" -> CASE_PREPARATION (has document)
 {ui_mode_line}{history_block}
 Current query: "{query}"
 
@@ -490,8 +490,11 @@ Rules:
 - confidence: 0.0 to 1.0
 - agent_required: null if no agent needed, else intent name
 - Prefer LEGAL_RESEARCH for any question asking about a law, a case, or a legal topic.
+- CRITICAL: "What are our risks?", "What should I do?", "Is this legal?", \
+"I received a legal notice", "He is threatening to sue" are ALL LEGAL_RESEARCH — \
+the user wants advice, not to upload documents. requires_upload must be false.
 - Only choose CASE_PREPARATION / CONTRACT_REVIEW / DOC_PARSING when the user is \
-clearly working on their OWN matter or documents.
+clearly asking you to READ or PREPARE a specific document they have.
 - If genuinely not about law at all → OUT_OF_SCOPE
 - Do NOT return UNCLEAR if the conversation history makes the intent clear
 """
@@ -626,26 +629,22 @@ def _intent_from_ui_mode(ui_mode: str | None) -> UserIntent | None:
     return _UI_MODE_HINT_INTENTS.get(ui_mode.strip().lower())
 
 
-def _is_smalltalk(query: str) -> bool:
-    """True when the whole message is a greeting / small talk, not a legal query.
-
-    Normalises the message (lowercase, strip surrounding punctuation, collapse
-    whitespace) and checks it against a fixed phrase set. Only matches when the
-    ENTIRE message is small talk, so a real legal question that merely opens with
-    "hi" is never suppressed.
+def _prior_history_is_advisory(history: list[dict[str, str]]) -> bool:
+    """Return True when the most recent assistant turn looks like a research/advisory
+    answer (not an upload request), meaning the current follow-up should also be
+    research, not gated behind document upload.
     """
-    if not query:
-        return False
-    normalized = re.sub(r"[^\w\s]", " ", query.lower())
-    normalized = re.sub(r"\s+", " ", normalized).strip()
-    if not normalized:
-        return False
-    if normalized in _SMALLTALK_PHRASES:
-        return True
-    # Collapse elongated single-word greetings like "hiii" / "heyy" → base form.
-    # Only for single tokens so multi-word phrases (e.g. "good morning") are safe.
-    if " " not in normalized:
-        collapsed = re.sub(r"(.)\1+", r"\1", normalized)
-        if collapsed in _SMALLTALK_PHRASES:
-            return True
+    for msg in reversed(history):
+        if msg.get("role") == "assistant":
+            content = msg.get("content", "").lower()
+            # An upload-prompt response is short and contains these phrases
+            upload_phrases = ("please upload", "upload your", "attach your", "upload the")
+            if any(p in content for p in upload_phrases):
+                return False
+            # A research/advisory response is typically longer and mentions law
+            if len(content) > 200:
+                return True
+            return False
     return False
+
+

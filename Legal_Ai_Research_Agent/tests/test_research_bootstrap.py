@@ -60,11 +60,11 @@ def test_bootstrap_merges_search_and_fetch():
         mock_cfg.DEEP_BOOTSTRAP_RESULTS_PER_QUERY = 5
         mock_cfg.DEEP_BOOTSTRAP_MIN_TARGET_FETCHES = 3
         with patch(
-            "deep_research_from_scratch.research_bootstrap.run_search",
-            return_value=("search results", [search_src]),
+            "deep_research_from_scratch.research_bootstrap.run_searches_batch",
+            side_effect=lambda queries: [("search results", [search_src]) for _ in queries],
         ), patch(
-            "deep_research_from_scratch.research_bootstrap.run_fetch",
-            return_value=("fetch body", fetched_src),
+            "deep_research_from_scratch.research_bootstrap.run_fetches_batch",
+            side_effect=lambda urls: [("fetch body", fetched_src) for _ in urls],
         ):
             note, raw, sources = bootstrap_legal_research(
                 "bank account freeze indefinite",

@@ -33,32 +33,24 @@ from urllib.parse import urlparse
 
 import httpx
 
-from mcp.retrieval_server.integrations.web_search import _duckduckgo_search_sync, tavily_search
+from mcp.retrieval_server.domain_policy import (
+    OFFICIAL_FALLBACK_HC_DOMAINS,
+    TIER0_OFFICIAL_DOMAINS,
+    TIER1_TRUSTED_PUBLISHER_DOMAINS,
+    TIER2_TRUSTED_DATABASE_DOMAINS,
+    is_restricted_domain,
+)
+from mcp.retrieval_server.integrations.web_search import (
+    _duckduckgo_search_sync,
+    searxng_search,
+)
 from mcp.retrieval_server.logging_setup import get_logger, truncate
 
 logger = get_logger(__name__)
 
-# ── Domain tiers ─────────────────────────────────────────────────────────────
+# ── Domain tiers (see domain_policy.py) ──────────────────────────────────────
 
-# Tier-0: always searched.  Covers the vast majority of case law.
-_TIER0_DOMAINS: tuple[tuple[str, str], ...] = (
-    ("indiankanoon.org", "indiankanoon"),   # aggregates ALL Indian courts
-    ("indiacode.nic.in", "indiacode"),      # official statute text
-    ("digiscr.sci.gov.in", "escr"),         # SC e-SCR neutral citations
-)
-
-# Tier-1: fallback when tier-0 yields too few results.
-# Only the most-frequently-cited HC portals are included to keep calls bounded.
-_TIER1_DOMAINS: tuple[tuple[str, str], ...] = (
-    ("main.sci.gov.in", "supremecourt"),
-    ("delhihighcourt.nic.in", "delhi_hc"),
-    ("bombayhighcourt.nic.in", "bombay_hc"),
-    ("allahabadhighcourt.gov.in", "allahabad_hc"),
-    ("hcmadras.tn.gov.in", "madras_hc"),
-    ("karnatakajudiciary.kar.nic.in", "karnataka_hc"),
-)
-
-# ── Query expansion ───────────────────────────────────────────────────────────
+_MIN_TIER_RESULTS = 3      # advance to next tier when fewer than this many hits
 
 # Focused on retrieval quality, not breadth.  Three variants, capped to 2.
 _QUERY_EXPANSIONS: tuple[str, ...] = (
@@ -68,8 +60,9 @@ _QUERY_EXPANSIONS: tuple[str, ...] = (
 )
 
 _MAX_TIER0_EXPANSIONS = 2
-_MAX_TIER1_EXPANSIONS = 1   # only raw query for tier-1
-_MIN_TIER0_RESULTS = 3      # skip tier-1 if tier-0 already found this many
+_MAX_TIER1_EXPANSIONS = 1
+_MAX_TIER2_EXPANSIONS = 1
+_MAX_TIER3_EXPANSIONS = 1
 
 
 def _expand_queries(query: str, max_count: int) -> list[str]:
@@ -95,6 +88,8 @@ def _normalize_hit(
 ) -> dict[str, Any] | None:
     url = str(item.get("url") or item.get("href") or "").strip()
     if not url or not _url_matches_domain(url, domain):
+        return None
+    if is_restricted_domain(url):
         return None
     title = str(item.get("title") or "Untitled")
     snippet = str(item.get("snippet") or item.get("body") or "")
@@ -206,13 +201,16 @@ class LegalAuthoritySearchClient:
         call_timeout: float = 8.0,
         global_timeout: float = 18.0,
         timeout: float | None = None,
-        tavily_api_key: str = "",
+        searxng_base_url: str = "",
         indiankanoon_api_key: str = "",
         http_client: httpx.AsyncClient | None = None,
+        # kept for backward-compat — ignored, Tavily removed
+        tavily_api_key: str = "",
+        brave_api_key: str = "",
     ) -> None:
         self._call_timeout = timeout if timeout is not None else call_timeout
         self._global_timeout = global_timeout
-        self._tavily_api_key = tavily_api_key
+        self._searxng_base_url = searxng_base_url
         self._indiankanoon_api_key = indiankanoon_api_key
         self._http_client = http_client
 
@@ -280,6 +278,44 @@ class LegalAuthoritySearchClient:
             )
             return [], True
 
+    async def _search_domain_premium(
+        self,
+        query: str,
+        domain: str,
+        backend: str,
+        max_results: int,
+        request_id: str,
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """Site-restricted search using SearXNG (free, self-hosted); falls back to DDG."""
+        site_query = f"site:{domain} {query}"
+        if self._searxng_base_url:
+            raw, degraded = await searxng_search(
+                site_query,
+                base_url=self._searxng_base_url,
+                max_results=max_results,
+                http_client=self._http_client,
+                timeout=self._call_timeout,
+            )
+            hits = [
+                hit
+                for idx, item in enumerate(raw)
+                if isinstance(item, dict)
+                for hit in [_normalize_hit(item, domain, "searxng", idx)]
+                if hit is not None
+            ]
+            if hits:
+                return hits, degraded
+            # SearXNG returned nothing — its upstream engines may be
+            # rate-limited/suspended. Fall back to direct DuckDuckGo so a
+            # suspended SearXNG doesn't blank out legal-authority retrieval.
+            logger.info(
+                "searxng empty — falling back to direct DDG",
+                request_id=request_id,
+                domain=domain,
+            )
+        # Fall back to DuckDuckGo (free, no key required)
+        return await self._search_domain(query, domain, backend, max_results, request_id)
+
     def _merge(
         self,
         merged: dict[str, dict[str, Any]],
@@ -297,6 +333,29 @@ class LegalAuthoritySearchClient:
                     merged[url] = hit
         return degraded
 
+    async def _run_tier(
+        self,
+        *,
+        query: str,
+        max_results: int,
+        request_id: str,
+        domains: tuple[tuple[str, str], ...],
+        max_expansions: int,
+        merged: dict[str, dict[str, Any]],
+    ) -> bool:
+        """Search a domain tier; return True if any source degraded."""
+        if not domains:
+            return False
+        per_domain = max(3, (max_results + len(domains) - 1) // len(domains))
+        queries = _expand_queries(query, max_expansions)
+        tasks = [
+            self._search_domain_premium(q, domain, backend, per_domain, request_id)
+            for q in queries
+            for domain, backend in domains
+        ]
+        raw: list[tuple[list[dict[str, Any]], bool]] = await asyncio.gather(*tasks)
+        return self._merge(merged, raw)
+
     async def _run_search(
         self,
         query: str,
@@ -304,7 +363,6 @@ class LegalAuthoritySearchClient:
         request_id: str,
     ) -> tuple[list[dict[str, Any]], bool]:
         """Inner search logic (no global timeout wrapper here)."""
-        per_domain = max(3, (max_results + len(_TIER0_DOMAINS) - 1) // len(_TIER0_DOMAINS))
         merged: dict[str, dict[str, Any]] = {}
         degraded = False
 
@@ -319,76 +377,92 @@ class LegalAuthoritySearchClient:
             )
             degraded = degraded or ik_degraded
             for hit in ik_results:
-                merged[hit["url"]] = hit
+                if not is_restricted_domain(hit.get("url", "")):
+                    merged[hit["url"]] = hit
             logger.info(
                 "indiankanoon api complete",
                 request_id=request_id,
                 unique_hits=len(merged),
             )
 
-        # ── Tavily (use instead of DuckDuckGo when key is set) ────────────────
-        if self._tavily_api_key:
-            # Run Tavily for all three core domains in parallel
-            tavily_tasks = [
-                tavily_search(
-                    f"site:{domain} {query}",
-                    api_key=self._tavily_api_key,
-                    max_results=per_domain,
-                    http_client=self._http_client,
-                    timeout=self._call_timeout,
-                )
-                for domain, _backend in _TIER0_DOMAINS
-            ]
-            tavily_raw: list[tuple[list[dict[str, Any]], bool]] = await asyncio.gather(*tavily_tasks)
-            degraded = degraded or self._merge(merged, tavily_raw)
-            logger.info(
-                "tavily tier-0 search complete",
+        # ── Tier-0 + Tier-1: run in PARALLEL ─────────────────────────────────
+        # Use separate dicts to avoid concurrent mutation; merge after gather.
+        tier0_merged: dict[str, dict[str, Any]] = {}
+        tier1_merged: dict[str, dict[str, Any]] = {}
+
+        tier0_deg, tier1_deg = await asyncio.gather(
+            self._run_tier(
+                query=query,
+                max_results=max_results,
                 request_id=request_id,
-                unique_hits=len(merged),
-            )
+                domains=TIER0_OFFICIAL_DOMAINS,
+                max_expansions=_MAX_TIER0_EXPANSIONS,
+                merged=tier0_merged,
+            ),
+            self._run_tier(
+                query=query,
+                max_results=max_results,
+                request_id=request_id,
+                domains=TIER1_TRUSTED_PUBLISHER_DOMAINS,
+                max_expansions=_MAX_TIER1_EXPANSIONS,
+                merged=tier1_merged,
+            ),
+        )
+        degraded = degraded or tier0_deg or tier1_deg
 
-            # Skip DuckDuckGo if Tavily returned enough results
-            if len(merged) >= _MIN_TIER0_RESULTS:
-                ranked = sorted(merged.values(), key=lambda x: x["score"], reverse=True)
-                return ranked[:max_results], degraded
-
-        # ── DuckDuckGo Tier-0 (fallback when no Tavily key) ───────────────────
-        tier0_queries = _expand_queries(query, _MAX_TIER0_EXPANSIONS)
-        tier0_tasks = [
-            self._search_domain(q, domain, backend, per_domain, request_id)
-            for q in tier0_queries
-            for domain, backend in _TIER0_DOMAINS
-        ]
-        tier0_raw: list[tuple[list[dict[str, Any]], bool]] = await asyncio.gather(*tier0_tasks)
-        degraded = degraded or self._merge(merged, tier0_raw)
+        for url, hit in {**tier0_merged, **tier1_merged}.items():
+            existing = merged.get(url)
+            if existing is None or hit["score"] > existing["score"]:
+                merged[url] = hit
 
         logger.info(
-            "tier-0 legal authority search complete",
+            "tier-0 + tier-1 parallel search complete",
             request_id=request_id,
             unique_hits=len(merged),
             degraded=degraded,
         )
-
-        # ── Early exit: skip tier-1 when tier-0 already has enough ───────────
-        if len(merged) >= _MIN_TIER0_RESULTS:
+        if len(merged) >= _MIN_TIER_RESULTS:
             ranked = sorted(merged.values(), key=lambda x: x["score"], reverse=True)
             return ranked[:max_results], degraded
 
-        # ── Tier-1: fallback (6 domains × 1 expansion = 6 tasks) ─────────────
-        tier1_queries = _expand_queries(query, _MAX_TIER1_EXPANSIONS)
-        tier1_per_domain = max(3, (max_results + len(_TIER1_DOMAINS) - 1) // len(_TIER1_DOMAINS))
-        tier1_tasks = [
-            self._search_domain(q, domain, backend, tier1_per_domain, request_id)
-            for q in tier1_queries
-            for domain, backend in _TIER1_DOMAINS
-        ]
-        tier1_raw: list[tuple[list[dict[str, Any]], bool]] = await asyncio.gather(*tier1_tasks)
-        tier1_degraded = self._merge(merged, tier1_raw)
-        if tier1_degraded:
+        # ── Tier-2: trusted databases (may be paywalled — snippets only) ──────
+        if await self._run_tier(
+            query=query,
+            max_results=max_results,
+            request_id=request_id,
+            domains=TIER2_TRUSTED_DATABASE_DOMAINS,
+            max_expansions=_MAX_TIER2_EXPANSIONS,
+            merged=merged,
+        ):
             degraded = True
-
         logger.info(
-            "tier-1 legal authority search complete",
+            "tier-2 trusted database search complete",
+            request_id=request_id,
+            unique_hits=len(merged),
+            degraded=degraded,
+        )
+        if len(merged) >= _MIN_TIER_RESULTS:
+            ranked = sorted(merged.values(), key=lambda x: x["score"], reverse=True)
+            return ranked[:max_results], degraded
+
+        # ── Tier-3: official HC / gov fallback ────────────────────────────────
+        tier0_hosts = {d for d, _ in TIER0_OFFICIAL_DOMAINS}
+        tier3_domains = tuple(
+            (host, backend)
+            for host, backend in OFFICIAL_FALLBACK_HC_DOMAINS
+            if host not in tier0_hosts
+        )
+        if await self._run_tier(
+            query=query,
+            max_results=max_results,
+            request_id=request_id,
+            domains=tier3_domains,
+            max_expansions=_MAX_TIER3_EXPANSIONS,
+            merged=merged,
+        ):
+            degraded = True
+        logger.info(
+            "tier-3 official fallback search complete",
             request_id=request_id,
             unique_hits=len(merged),
             degraded=degraded,

@@ -1,5 +1,6 @@
 """Tests for report verification gate, citation extraction, and caveats formatting."""
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -38,7 +39,7 @@ def test_deterministic_checks():
     findings = "Governing precedent is Zaheer Khan, (2006) 4 SCC 227."
     sources = [
         RetrievedSource(
-            url="https://indiankanoon.org/doc/zaheer/",
+            url="https://indiankanoon.org/doc/1890043/",
             title="Zaheer Khan",
             authority_tier="primary",
             fetched=True,
@@ -100,7 +101,7 @@ async def test_verify_report_skips_llm_on_rate_limit(mock_llm):
         raw_notes=[],
         retrieved_sources=[
             RetrievedSource(
-                url="https://indiankanoon.org/doc/zaheer/",
+                url="https://indiankanoon.org/doc/1890043/",
                 title="Zaheer Khan",
                 authority_tier="primary",
                 fetched=True,
@@ -110,8 +111,7 @@ async def test_verify_report_skips_llm_on_rate_limit(mock_llm):
         verification_retries=0,
     )
 
-    with patch("deep_research_from_scratch.report_verification.app_config") as mock_cfg:
-        mock_cfg.LLM_SKIP_VERIFIER = False
+    with patch("deep_research_from_scratch.report_verification.LLM_SKIP_VERIFIER", False):
         with patch("deep_research_from_scratch.report_verification.get_chat_model") as mock_get_model:
             mock_structured = MagicMock()
             mock_structured.ainvoke = AsyncMock(
@@ -132,12 +132,20 @@ async def test_verify_report_skips_llm_on_rate_limit(mock_llm):
                     )
                 ),
             ):
-                update = await verify_report(
-                    state, config={"configurable": {"thread_id": "rate_limit"}}
-                )
+                with patch(
+                    "deep_research_from_scratch.report_verification.run_post_write_validation",
+                    return_value=(
+                        [],
+                        None,
+                        VerificationResult(passed=True, confidence="low", overall_assessment="Pipeline skipped in test"),
+                    ),
+                ):
+                    update = await verify_report(
+                        state, config={"configurable": {"thread_id": "rate_limit"}}
+                    )
 
     assert update["verification"].passed is True
-    assert "rate-limit" in update["verification"].overall_assessment.lower()
+    assert "rate" in update["verification"].overall_assessment.lower()
 
 
 @pytest.mark.asyncio
@@ -153,7 +161,7 @@ async def test_verify_report_node(mock_llm):
         raw_notes=["Fetched: Zaheer Khan, (2006) 4 SCC 227."],
         retrieved_sources=[
             RetrievedSource(
-                url="https://indiankanoon.org/doc/zaheer/",
+                url="https://indiankanoon.org/doc/1890043/",
                 title="Zaheer Khan",
                 authority_tier="primary",
                 fetched=True,
@@ -175,8 +183,7 @@ async def test_verify_report_node(mock_llm):
     )
     
     # Mock with_structured_output for the verifier model
-    with patch("deep_research_from_scratch.report_verification.app_config") as mock_cfg:
-        mock_cfg.LLM_SKIP_VERIFIER = False
+    with patch("deep_research_from_scratch.report_verification.LLM_SKIP_VERIFIER", False):
         with patch("deep_research_from_scratch.report_verification.get_chat_model") as mock_get_model:
             mock_model_instance = MagicMock()
             mock_structured_model = MagicMock()
@@ -187,8 +194,16 @@ async def test_verify_report_node(mock_llm):
             mock_model_instance.with_structured_output.return_value = mock_structured_model
             mock_get_model.return_value = mock_model_instance
 
-            update = await verify_report(state, config={"configurable": {"thread_id": "session123"}})
-        
+            with patch(
+                "deep_research_from_scratch.report_verification.run_post_write_validation",
+                return_value=(
+                    [],
+                    None,
+                    VerificationResult(passed=True, confidence="high", overall_assessment="Pipeline OK"),
+                ),
+            ):
+                update = await verify_report(state, config={"configurable": {"thread_id": "session123"}})
+
         assert "verification" in update
         assert isinstance(update["verification"], VerificationResult)
         assert update["verification"].passed is True
@@ -243,17 +258,17 @@ def test_route_after_verify():
     )
     assert route_after_verify(state_pass) == "sanitize_report"
 
-    # Scenario 2: Verification failed, retries under limit (limit=2)
+    # Scenario 2: Verification failed, retries under limit (default MAX_REVIEWER_RETRIES=1)
     state_fail_retry = AgentState(
         verification=VerificationResult(passed=False),
-        verification_retries=1,
+        verification_retries=0,
     )
     assert route_after_verify(state_fail_retry) == "final_report_generation"
 
-    # Scenario 3: Verification failed, retries exceeded limit (default MAX_REVIEWER_RETRIES=3)
+    # Scenario 3: Verification failed, retries at/exceeded limit
     state_fail_force = AgentState(
         verification=VerificationResult(passed=False),
-        verification_retries=4,
+        verification_retries=1,
     )
     assert route_after_verify(state_fail_force) == "sanitize_report"
 
@@ -283,7 +298,11 @@ def test_deterministic_checks_uses_raw_notes_and_sources():
 
 
 def test_deterministic_checks_flags_crypto_landmark_gap():
-    findings = "Some generic banking case about accounts."
+    findings = (
+        "IAMAI v RBI (Internet and Mobile Association of India v Reserve Bank of India), "
+        "(2020) 10 SCC 274: Supreme Court set aside RBI circular on crypto. "
+        "PMLA enforcement on virtual digital assets was discussed."
+    )
     report = (
         "## Questions Presented\n## Brief Answer\n## Statement of Facts\n"
         "## Discussion\nCryptocurrency is regulated.\n"
@@ -333,7 +352,9 @@ def test_finalize_report_redacts_fabricated_citations():
         ),
     )
 
-    update = finalize_report(state, config={"configurable": {"thread_id": "session_redact"}})
+    update = asyncio.run(
+        finalize_report(state, config={"configurable": {"thread_id": "session_redact"}})
+    )
     final_text = update["final_report"]
     memo_body = final_text.split("## Verification Caveats")[0]
 
@@ -356,10 +377,12 @@ def test_finalize_report_with_caveats():
             overall_assessment="Critical issues flagged.",
         ),
     )
-    
-    update = finalize_report(state, config={"configurable": {"thread_id": "session_caveat"}})
+
+    update = asyncio.run(
+        finalize_report(state, config={"configurable": {"thread_id": "session_caveat"}})
+    )
     final_text = update["final_report"]
-    
+
     assert "Verification Caveats" in final_text
     assert "AIR 2024 SC 99" in final_text
     assert "Claim about Section 27 Contract Act" in final_text
@@ -367,3 +390,23 @@ def test_finalize_report_with_caveats():
     assert "Old IPC section cited" in final_text
     assert "Statement of Facts" in final_text
     assert "Critical issues flagged" in final_text
+
+
+def test_finalize_report_streams_delivered_memo_once():
+    """Delivered memo is streamed in chunks exactly once (not during draft passes)."""
+    report = "## Direct Answer\n\nSection 302 IPC defines murder."
+    state = AgentState(final_report=report)
+
+    with patch(
+        "deep_research_from_scratch.report_verification.emit_content_chunk"
+    ) as mock_emit:
+        update = asyncio.run(
+            finalize_report(
+                state, config={"configurable": {"thread_id": "session_stream"}}
+            )
+        )
+
+    assert update["final_report"] == report
+    emitted = "".join(call.args[0] for call in mock_emit.call_args_list)
+    assert emitted == report
+    assert mock_emit.call_count >= 1

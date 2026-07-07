@@ -26,8 +26,10 @@ class MCPClientError(Exception):
 class BaseMCPClient(ABC):
     """Base HTTP client for MCP tool servers.
 
-    Creates a fresh ``httpx.AsyncClient`` per request by default so sync->async
-    bridges (each in its own short-lived event loop) do not share a broken pool.
+    Retrieval calls run on a single shared event loop (see
+    ``retrieval_bridge``), so the client keeps one persistent, connection-pooled
+    ``httpx.AsyncClient``. Reusing keep-alive connections avoids a fresh TCP/TLS
+    handshake on every search/fetch — a large win when fanning out many calls.
     """
 
     server_name: str = "mcp"
@@ -51,18 +53,59 @@ class BaseMCPClient(ABC):
         self.max_retries = max_retries if max_retries is not None else config.RETRIEVAL_MAX_RETRIES
         self._injected_client = http_client
         self._auth_token_getter = auth_token_getter
+        self._owned_client: httpx.AsyncClient | None = None
+        # The event loop the owned client's connection pool is bound to. An
+        # httpx.AsyncClient is NOT safe to reuse across event loops — doing so
+        # raises "Event loop is closed" / cross-loop Future errors. We track the
+        # creating loop and rebuild the client whenever it is used from a
+        # different or closed loop (the platform calls retrieval from both the
+        # uvicorn request loop and the retrieval bridge's background loop).
+        self._client_loop: asyncio.AbstractEventLoop | None = None
+
+    def _build_client(self) -> httpx.AsyncClient:
+        concurrency = max(1, config.RETRIEVAL_MAX_CONCURRENCY)
+        limits = httpx.Limits(
+            max_connections=concurrency * 2,
+            max_keepalive_connections=concurrency,
+        )
+        return httpx.AsyncClient(
+            timeout=httpx.Timeout(self.timeout_seconds),
+            limits=limits,
+        )
 
     @asynccontextmanager
     async def _acquire_client(self) -> AsyncIterator[httpx.AsyncClient]:
         if self._injected_client is not None:
             yield self._injected_client
             return
-        async with httpx.AsyncClient(timeout=httpx.Timeout(self.timeout_seconds)) as client:
-            yield client
+        try:
+            running_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            running_loop = None
+        client = self._owned_client
+        bound_loop = self._client_loop
+        stale_loop = (
+            bound_loop is None
+            or bound_loop.is_closed()
+            or bound_loop is not running_loop
+        )
+        if client is None or client.is_closed or stale_loop:
+            # Drop any client bound to a closed/foreign loop. We deliberately do
+            # not await aclose() on it — its loop may already be gone — and let
+            # GC reclaim the sockets. In steady state (one persistent loop) this
+            # builds exactly once and is reused thereafter.
+            client = self._build_client()
+            self._owned_client = client
+            self._client_loop = running_loop
+        yield client
 
     async def close(self) -> None:
-        """No-op unless a subclass owns the injected HTTP client."""
-        return None
+        """Close the persistent HTTP client if this instance owns one."""
+        client = self._owned_client
+        if client is not None and not client.is_closed:
+            await client.aclose()
+        self._owned_client = None
+        self._client_loop = None
 
     def _request_headers(self) -> dict[str, str]:
         headers: dict[str, str] = {}
@@ -267,6 +310,18 @@ class RetrievalMCPClient(BaseMCPClient):
 
 
 _default_client: RetrievalMCPClient | None = None
+
+
+def set_retrieval_client(client: RetrievalMCPClient | None) -> None:
+    """Register the process-wide retrieval client (e.g. from the platform container)."""
+    global _default_client  # noqa: PLW0603
+    _default_client = client
+
+
+def reset_retrieval_client() -> None:
+    """Clear the singleton retrieval client (for tests)."""
+    global _default_client  # noqa: PLW0603
+    _default_client = None
 
 
 def get_retrieval_client() -> RetrievalMCPClient:

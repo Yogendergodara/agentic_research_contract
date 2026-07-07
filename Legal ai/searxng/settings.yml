@@ -1,0 +1,65 @@
+# SearXNG configuration for Legal AI production stack
+# Docs: https://docs.searxng.org/admin/settings/settings.html
+use_default_settings: true
+
+server:
+  # CHANGE THIS in production: python -c "import secrets; print(secrets.token_hex(32))"
+  secret_key: "legalai-searxng-secret-change-in-production"
+  limiter: false          # disable rate limiting (internal service, no public exposure)
+  image_proxy: false
+
+search:
+  safe_search: 0          # no filtering — legal content may trigger false positives
+  default_lang: "en-IN"
+  max_page: 1             # single page — we need top results only
+  formats:                # default is html-only; retrieval-mcp calls format=json
+    - html
+    - json
+
+engines:
+  - name: google
+    engine: google
+    shortcut: g
+    disabled: false
+
+  - name: bing
+    engine: bing
+    shortcut: b
+    disabled: false
+
+  - name: brave
+    engine: brave
+    shortcut: br
+    disabled: false
+
+  - name: duckduckgo
+    engine: duckduckgo
+    shortcut: ddg
+    disabled: false
+
+  - name: yahoo
+    engine: yahoo
+    shortcut: yh
+    disabled: false
+
+  # Independent-index engines — rarely rate-limit, keep results flowing when
+  # google/brave/ddg suspend this IP after heavy research traffic.
+  - name: mojeek
+    engine: mojeek
+    shortcut: mjk
+    disabled: false
+
+  - name: qwant
+    engine: qwant
+    shortcut: qw
+    disabled: false
+
+outgoing:
+  # Short timeouts: return whatever responsive engines have instead of
+  # stalling the full 8 s whenever one engine is suspended/rate-limited.
+  # (Retrieval-mcp's per-call budget is 8 s — searxng must answer well within it.)
+  request_timeout: 3.0
+  max_request_timeout: 5.0
+  useragent_suffix: "LegalAI-Search"
+  pool_connections: 100
+  pool_maxsize: 20

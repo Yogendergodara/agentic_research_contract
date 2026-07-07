@@ -19,7 +19,8 @@ class PlatformSettings(BaseSettings):
     )
 
     retrieval_server_url: str = "http://localhost:8001"
-    retrieval_timeout_seconds: float = 8.0
+    # Legal-authority fan-out can take ~15–20s; keep above LEGAL_AUTHORITY_GLOBAL_TIMEOUT.
+    retrieval_timeout_seconds: float = 60.0
     retrieval_max_retries: int = 3
     legal_search_backend: str = "custom"
     # Upper bound on a single agent run. 45 s enforces the <30 s target with margin.

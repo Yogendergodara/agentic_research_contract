@@ -91,7 +91,7 @@ _STRATEGY_CONFIGS: dict[ResponseStrategy, ResponseConfig] = {
         strategy=ResponseStrategy.RESEARCH,
         max_length="long",
         tone="analytical",
-        required_sections=["jurisdiction_header", "topic_snapshot", "direct_answer", "key_authorities", "key_points", "analysis", "next_steps"],
+        required_sections=["direct_answer", "topic_snapshot", "key_authorities", "key_points", "analysis", "next_steps", "jurisdiction_header"],
         skip_sections=[],
     ),
     ResponseStrategy.PLANNING: ResponseConfig(
@@ -142,15 +142,33 @@ class ResponseStrategySelector:
         """
         intent_name = intent_result.primary_intent.name
 
-        # Follow-up with a short query → conversational regardless of intent
+        # Follow-up with a short query → conversational regardless of intent,
+        # UNLESS the query is substantive enough to warrant a research response
+        # (e.g. "what is the worst case scenario for us financially?").
         if context_summary.is_follow_up and _is_short_query(query):
-            # Exception: planning intents in a follow-up should keep planning format
             if intent_name in ("CASE_PREPARATION", "STRATEGY_DEVELOPMENT", "ARGUMENT_BUILDING"):
                 return _STRATEGY_CONFIGS[ResponseStrategy.PLANNING]
+            # Research intents keep their full format even in follow-up so that
+            # answers aren't truncated mid-memo by the "short" cap.
+            if intent_name in (
+                "LEGAL_RESEARCH", "CASE_LAW_SEARCH",
+                "STATUTE_INTERPRETATION", "PRECEDENT_SEARCH",
+            ):
+                return _STRATEGY_CONFIGS[ResponseStrategy.INFORMATIONAL]
             return _STRATEGY_CONFIGS[ResponseStrategy.CONVERSATIONAL]
 
         strategy = _INTENT_STRATEGY_MAP.get(intent_name, ResponseStrategy.RESEARCH)
         return _STRATEGY_CONFIGS[strategy]
+
+
+# Maps the string max_length hint to a concrete token ceiling that agents can
+# pass to the LLM.  "long" must be large enough for a full MODE 3 memo
+# (~1500 words ≈ 2000 tokens) plus the Table of Authorities.
+MAX_LENGTH_TOKENS: dict[str, int] = {
+    "short": 400,
+    "medium": 1200,
+    "long": 4096,
+}
 
 
 def _is_short_query(query: str) -> bool:

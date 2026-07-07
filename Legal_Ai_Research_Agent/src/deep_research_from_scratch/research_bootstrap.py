@@ -10,7 +10,11 @@ from __future__ import annotations
 import re
 
 from deep_research_from_scratch.config import config
-from deep_research_from_scratch.retrieval_bridge import run_fetch, run_search
+from deep_research_from_scratch.domain_policy import (
+    official_fallback_site_queries,
+    primary_trusted_site_queries,
+)
+from deep_research_from_scratch.retrieval_bridge import run_fetches_batch, run_searches_batch
 from deep_research_from_scratch.status_stream import emit_crawl_status, emit_search_status, end_search_group
 from deep_research_from_scratch.source_registry import (
     RetrievedSource,
@@ -120,7 +124,7 @@ def _expand_search_queries(topic: str) -> list[str]:
         f"site:indiankanoon.org {topic} supreme court",
         f"{topic} judgment India site:indiankanoon.org",
         f"site:indiacode.nic.in {topic}",
-    ]
+    ] + list(primary_trusted_site_queries(topic, max_queries=4))
 
     if any(
         word in lower
@@ -169,11 +173,8 @@ def _expand_search_queries(topic: str) -> list[str]:
             f"site:indiankanoon.org writ petition {topic} high court",
         ])
 
-    # Non-site-restricted fallback: ensures results even when DDG blocks site: queries
-    queries.extend([
-        f"{topic} site:indiankanoon.org judgment",
-        f"{topic} supreme court India judgment 2023 OR 2024",
-    ])
+    # Official gov/nic fallback only — never open web or forums.
+    queries.extend(official_fallback_site_queries(topic, max_queries=3))
 
     # Recent judgment sweep — always include year-specific queries for trends
     queries.extend([
@@ -199,23 +200,27 @@ def _collect_search_hits(
     queries: list[str],
     results_per_query: int,
 ) -> tuple[list[str], list[RetrievedSource]]:
-    """Run searches and dedupe sources by URL."""
+    """Run searches concurrently and dedupe sources by URL."""
     search_blocks: list[str] = []
     search_sources: list[RetrievedSource] = []
     seen_urls: set[str] = set()
 
     for query in queries:
         emit_search_status(query)
-        try:
-            text, sources = run_search(query, results_per_query)
-            search_blocks.append(f"--- Query: {query} ---\n{text}")
-            for src in sources:
-                key = normalize_url(src.url)
-                if key and key not in seen_urls:
-                    seen_urls.add(key)
-                    search_sources.append(src)
-        except Exception as exc:  # noqa: BLE001
-            search_blocks.append(f"Search failed ({query}): {exc}")
+
+    results = run_searches_batch([(query, results_per_query) for query in queries])
+
+    for query, result in zip(queries, results):
+        if isinstance(result, Exception):
+            search_blocks.append(f"Search failed ({query}): {result}")
+            continue
+        text, sources = result
+        search_blocks.append(f"--- Query: {query} ---\n{text}")
+        for src in sources:
+            key = normalize_url(src.url)
+            if key and key not in seen_urls:
+                seen_urls.add(key)
+                search_sources.append(src)
 
     return search_blocks, search_sources
 
@@ -224,32 +229,42 @@ def _fetch_primary_sources(
     search_sources: list[RetrievedSource],
     max_fetches: int,
 ) -> tuple[list[str], list[RetrievedSource]]:
-    """Fetch unique primary URLs, preferring Indian Kanoon judgments."""
+    """Fetch unique primary URLs concurrently, preferring Indian Kanoon judgments."""
+    if max_fetches <= 0:
+        return [], list(search_sources)
+
     primary_urls = [s.url for s in search_sources if _is_primary_url(s.url)]
     other_urls = [s.url for s in search_sources if s.url and s.url not in primary_urls]
     fetch_order = primary_urls + other_urls
 
-    merged_sources = list(search_sources)
-    fetch_blocks: list[str] = []
-    fetched_urls: set[str] = set()
-    fetched_count = 0
-
+    # Pick the first ``max_fetches`` unique URLs (primary first), then fetch them
+    # all concurrently instead of one round-trip at a time.
+    fetch_urls: list[str] = []
+    seen: set[str] = set()
     for url in fetch_order:
-        if fetched_count >= max_fetches:
+        if len(fetch_urls) >= max_fetches:
             break
         key = normalize_url(url)
-        if not key or key in fetched_urls:
+        if not key or key in seen:
             continue
-        fetched_urls.add(key)
+        seen.add(key)
+        fetch_urls.append(url)
+
+    for url in fetch_urls:
         emit_crawl_status(url)
-        try:
-            fetch_text, src = run_fetch(url)
-            fetch_blocks.append(fetch_text)
-            if src:
-                merged_sources = merge_retrieved_sources(merged_sources, [src])
-                fetched_count += 1
-        except Exception as exc:  # noqa: BLE001
-            fetch_blocks.append(f"Fetch failed for {url}: {exc}")
+
+    merged_sources = list(search_sources)
+    fetch_blocks: list[str] = []
+
+    results = run_fetches_batch(fetch_urls)
+    for url, result in zip(fetch_urls, results):
+        if isinstance(result, Exception):
+            fetch_blocks.append(f"Fetch failed for {url}: {result}")
+            continue
+        fetch_text, src = result
+        fetch_blocks.append(fetch_text)
+        if src:
+            merged_sources = merge_retrieved_sources(merged_sources, [src])
 
     return fetch_blocks, merged_sources
 
@@ -257,6 +272,7 @@ def _fetch_primary_sources(
 def bootstrap_legal_research(
     research_brief: str,
     user_query: str = "",
+    retrieval_mode: int = 3,
 ) -> tuple[str, str, list[RetrievedSource]]:
     """Search and fetch primary Indian legal sources for a topic.
 
@@ -267,7 +283,10 @@ def bootstrap_legal_research(
         return "", "", []
 
     topic = _topic_phrase(research_brief, user_query)
-    max_queries = config.DEEP_BOOTSTRAP_SEARCH_QUERIES
+    if retrieval_mode == 2:
+        max_queries = config.DEEP_MODE2_BOOTSTRAP_SEARCH_QUERIES
+    else:
+        max_queries = config.DEEP_BOOTSTRAP_SEARCH_QUERIES
     max_fetches = config.DEEP_BOOTSTRAP_MAX_FETCHES
     results_per_query = config.DEEP_BOOTSTRAP_RESULTS_PER_QUERY
     min_target = config.DEEP_BOOTSTRAP_MIN_TARGET_FETCHES
@@ -281,7 +300,11 @@ def bootstrap_legal_research(
     fetch_blocks, merged_sources = _fetch_primary_sources(merged_sources, max_fetches)
 
     _, primary_fetches = count_fetches(merged_sources)
-    if primary_fetches < min_target and len(all_queries) > max_queries:
+    if (
+        primary_fetches < min_target
+        and len(all_queries) > max_queries
+        and retrieval_mode != 2
+    ):
         extra_blocks, extra_sources = _collect_search_hits(
             all_queries[max_queries : max_queries + 3],
             results_per_query,

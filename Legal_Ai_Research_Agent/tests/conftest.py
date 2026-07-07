@@ -10,6 +10,40 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+# ===== 0. HERMETIC ENVIRONMENT =====
+# The application's ``config.py`` auto-loads ``legal_ai_platform/.env`` at import
+# time via ``_load_platform_env()`` (using ``dotenv.load_dotenv``). That is correct
+# for running the app, but it lets a developer's local ``.env`` override the code
+# defaults that unit tests assert against (e.g. MAX_REVIEWER_RETRIES, LLM_MODEL_*,
+# FETCH_MAX_CHARS). Stub ``load_dotenv`` to a no-op BEFORE any project import so the
+# suite is hermetic and runs against code defaults, not the local environment.
+import dotenv as _dotenv
+
+_dotenv.load_dotenv = lambda *args, **kwargs: False
+
+# Drop any platform/.env-derived keys that may already be present in the process
+# environment so they cannot leak into config defaults during tests.
+for _leaked_key in (
+    "FETCH_MAX_CHARS",
+    "DEEP_FETCH_MAX_CHARS",
+    "MAX_REVIEWER_RETRIES",
+    "ALLOW_CLARIFICATION",
+    "RETRIEVAL_TIMEOUT_SECONDS",
+    "LLM_PROVIDER",
+    "LLM_MODEL",
+    "LLM_API_KEY",
+    "LLM_BASE_URL",
+    "LLM_MODEL_REASONING",
+    "LLM_MODEL_FAST",
+    "LLM_MODEL_WRITER",
+    "LLM_MODEL_SUMMARIZER",
+    "LLM_MODEL_COMPRESS",
+    "LLM_MODEL_SUPERVISOR",
+    "LLM_MODEL_RESEARCHER",
+    "LLM_MODEL_VERIFIER",
+):
+    os.environ.pop(_leaked_key, None)
+
 # ===== 1. BOOTSTRAP ENVIRONMENT & PRE-COLLECTION PATCHING =====
 # Establish a temporary memory directory for import-time configurations.
 _initial_temp_dir = tempfile.mkdtemp()

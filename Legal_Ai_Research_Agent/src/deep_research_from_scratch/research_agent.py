@@ -5,6 +5,8 @@ This module implements a research agent that can perform iterative web searches
 and synthesis to answer complex research questions.
 """
 
+import logging
+
 from langchain_core.messages import (
     AIMessage,
     HumanMessage,
@@ -29,7 +31,12 @@ from deep_research_from_scratch.prompts import (
     compress_research_system_prompt,
     research_agent_prompt,
 )
-from deep_research_from_scratch.retrieval_bridge import run_fetch, run_search, run_semantic_search
+from deep_research_from_scratch.retrieval_bridge import (
+    run_fetch,
+    run_retrieval_tools_batch,
+    run_search,
+    run_semantic_search,
+)
 from deep_research_from_scratch.search_tools import fetch_url, semantic_search, web_search
 from deep_research_from_scratch.status_stream import emit_crawl_status, emit_search_status
 from deep_research_from_scratch.source_registry import (
@@ -42,6 +49,8 @@ from deep_research_from_scratch.state_research import (
     ResearcherState,
 )
 from deep_research_from_scratch.utils import get_today_str
+
+logger = logging.getLogger(__name__)
 
 # ===== CONFIGURATION =====
 
@@ -176,25 +185,59 @@ def compact_research_context(state: ResearcherState) -> dict:
     return {"researcher_messages": update} if update else {}
 
 
+_RETRIEVAL_TOOLS = {"web_search", "semantic_search", "fetch_url"}
+
+
 def tool_node(state: ResearcherState):
-    """Execute tool calls and accumulate structured source registry updates."""
+    """Execute tool calls and accumulate structured source registry updates.
+
+    Network-bound retrieval calls (web/semantic search, fetch) in a single LLM
+    turn are run concurrently; cheap local tools (think/memory) run inline.
+    """
     tool_calls = state["researcher_messages"][-1].tool_calls
 
-    observations: list[str] = []
+    observations: list[str | None] = [None] * len(tool_calls)
     new_sources: list[RetrievedSource] = []
     search_delta = 0
     fetch_delta = 0
 
-    for tool_call in tool_calls:
-        text, sources, counters = _execute_retrieval_tool(tool_call["name"], tool_call["args"])
-        observations.append(text)
-        new_sources.extend(sources)
-        search_delta += counters.get("search_count", 0)
-        fetch_delta += counters.get("fetch_count", 0)
+    retrieval_indices: list[int] = []
+    retrieval_calls: list[tuple[str, dict]] = []
+
+    for index, tool_call in enumerate(tool_calls):
+        name = tool_call["name"]
+        args = tool_call["args"]
+        try:
+            if name in _RETRIEVAL_TOOLS:
+                if name == "fetch_url":
+                    emit_crawl_status(str(args.get("url", "")))
+                else:
+                    emit_search_status(str(args.get("query", "")))
+                retrieval_indices.append(index)
+                retrieval_calls.append((name, args))
+            else:
+                text, sources, counters = _execute_retrieval_tool(name, args)
+                observations[index] = text
+                new_sources.extend(sources)
+                search_delta += counters.get("search_count", 0)
+                fetch_delta += counters.get("fetch_count", 0)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("tool_node failed for tool=%r: %s", name, exc)
+            observations[index] = (
+                f"Tool '{name}' could not be executed. Continue with available sources."
+            )
+
+    if retrieval_calls:
+        results = run_retrieval_tools_batch(retrieval_calls)
+        for index, (text, sources, counters) in zip(retrieval_indices, results):
+            observations[index] = text
+            new_sources.extend(sources)
+            search_delta += counters.get("search_count", 0)
+            fetch_delta += counters.get("fetch_count", 0)
 
     tool_outputs = [
         ToolMessage(
-            content=observation,
+            content=observation or "",
             name=tool_call["name"],
             tool_call_id=tool_call["id"],
         )

@@ -149,6 +149,12 @@ def end_search_group() -> None:
     group_end(gid, summary)
 
 
+def emit_content_chunk(text: str) -> None:
+    """Push an answer text token to the SSE stream (live typing in the UI)."""
+    if text:
+        emit_event({"content": text})
+
+
 def emit_done() -> None:
     emit_event({"event": "done", "timestamp_ms": _timestamp_ms()})
 

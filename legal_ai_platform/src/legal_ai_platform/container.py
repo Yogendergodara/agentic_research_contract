@@ -25,6 +25,11 @@ from legal_ai_platform.orchestration.orchestrator import QueryOrchestrator
 from legal_ai_platform.orchestration.registry import AgentRegistry
 from legal_ai_platform.response.strategy_selector import ResponseStrategySelector
 
+from deep_research_from_scratch.mcp_client import (
+    RetrievalMCPClient as ResearchRetrievalClient,
+    set_retrieval_client,
+)
+
 logger = logging.getLogger(__name__)
 
 
@@ -37,9 +42,19 @@ class PlatformContainer:
         self.settings = settings or get_settings()
         os.environ.setdefault("RETRIEVAL_SERVER_URL", self.settings.retrieval_server_url)
         self.hooks = HookRegistry()
+        retrieval_timeout = max(60.0, float(self.settings.retrieval_timeout_seconds))
+        # Raw client for the research graph (returns dict hits from /tools/search).
+        research_retrieval_client = ResearchRetrievalClient(
+            base_url=self.settings.retrieval_server_url,
+            timeout_seconds=retrieval_timeout,
+            max_retries=self.settings.retrieval_max_retries,
+        )
+        self._research_retrieval_client = research_retrieval_client
+        set_retrieval_client(research_retrieval_client)
+        # Platform wrapper normalizes hits to RetrievalResult for gateway/intent flows.
         self.retrieval_client = RetrievalMCPClient(
             base_url=self.settings.retrieval_server_url,
-            timeout_seconds=self.settings.retrieval_timeout_seconds,
+            timeout_seconds=retrieval_timeout,
             max_retries=self.settings.retrieval_max_retries,
             hooks=self.hooks,
         )
@@ -85,6 +100,7 @@ class PlatformContainer:
         """Clean up resources on application shutdown."""
         logger.info("shutting down platform container")
         await self.retrieval_client.close()
+        await self._research_retrieval_client.close()
 
 
 _container: PlatformContainer | None = None
@@ -101,4 +117,7 @@ def get_container() -> PlatformContainer:
 def reset_container() -> None:
     """Reset the singleton container (for testing)."""
     global _container  # noqa: PLW0603
+    from deep_research_from_scratch.mcp_client import reset_retrieval_client
+
     _container = None
+    reset_retrieval_client()

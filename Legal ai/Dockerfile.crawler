@@ -1,6 +1,8 @@
 FROM python:3.11-slim
 
-
+# Guard against IncompleteRead / broken-pipe failures during PyPI wheel downloads
+ENV PIP_DEFAULT_TIMEOUT=120 \
+    PIP_RETRIES=10
 
 WORKDIR /app
 
@@ -21,7 +23,8 @@ COPY ["Legal ai/requirements.txt", "/app/requirements.txt"]
 COPY ["Legal ai/crawler/requirements.txt", "/app/crawler-requirements.txt"]
 
 # Install CPU-only torch first to prevent sentence-transformers from pulling the 900MB CUDA build
-RUN pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu
+# Retries/timeout guard against broken-pipe failures while downloading the large (~192MB) wheel
+RUN pip install --no-cache-dir --retries 10 --timeout 120 torch --index-url https://download.pytorch.org/whl/cpu
 
 RUN pip install --no-cache-dir -r requirements.txt -r crawler-requirements.txt
 

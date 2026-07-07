@@ -33,11 +33,8 @@ asyncio_default_fixture_loop_scope = "function"
 requires = ["setuptools>=73.0.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
-[tool.setuptools]
-packages = ["deep_research_from_scratch"]
-
-[tool.setuptools.package-dir]
-"deep_research_from_scratch" = "src/deep_research_from_scratch"
+[tool.setuptools.packages.find]
+where = ["src"]
 
 [tool.setuptools.package-data]
 "*" = ["py.typed"]

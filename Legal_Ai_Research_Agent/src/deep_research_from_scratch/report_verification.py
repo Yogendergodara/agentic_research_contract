@@ -37,6 +37,7 @@ from deep_research_from_scratch.model_config import (
     get_chat_model,
     is_rate_limit_error,
 )
+from deep_research_from_scratch.output_sanitizer import sanitize_output
 from deep_research_from_scratch.prompts import (
     report_verification_prompt,
 )
@@ -53,8 +54,13 @@ from deep_research_from_scratch.source_registry import (
     normalize_url,
     redact_fabricated_citations,
 )
-from deep_research_from_scratch.report_sources import ensure_sources_section, linkify_citations
+from deep_research_from_scratch.report_sources import (
+    ensure_sources_section,
+    linkify_citations,
+    resolve_delivery_sources,
+)
 from deep_research_from_scratch.state_scope import AgentState, VerificationResult
+from deep_research_from_scratch.status_stream import emit_content_chunk
 from deep_research_from_scratch.utils import get_today_str
 from deep_research_from_scratch.validation.metrics import record_metrics_snapshot
 from deep_research_from_scratch.validation.pipeline import (
@@ -62,7 +68,9 @@ from deep_research_from_scratch.validation.pipeline import (
     sanitize_report as sanitize_validated_report,
 )
 
-MAX_REVIEWER_RETRIES = app_config.MAX_REVIEWER_RETRIES
+MAX_REVIEWER_RETRIES: int = app_config.MAX_REVIEWER_RETRIES
+# Module-level alias so tests can monkeypatch this flag without touching app_config.
+LLM_SKIP_VERIFIER: bool = app_config.LLM_SKIP_VERIFIER
 
 REQUIRED_SECTIONS = [
     "Executive Summary",
@@ -419,7 +427,7 @@ async def verify_report(state: AgentState, config: RunnableConfig) -> dict:
 
     structured_sources_text = _format_sources_for_reviewer(sources)
 
-    if app_config.LLM_SKIP_VERIFIER:
+    if LLM_SKIP_VERIFIER:
         llm_out = _VerifierLLMOutput(
             passed=True,
             confidence="medium",
@@ -546,10 +554,12 @@ async def verify_report(state: AgentState, config: RunnableConfig) -> dict:
 
 def route_after_verify(state: AgentState) -> Literal["final_report_generation", "sanitize_report"]:
     """Decide whether to revise the memo or sanitize and finalize it."""
+    if state.get("retrieval_mode", 3) == 1:
+        return "sanitize_report"
     verification = state.get("verification")
     if verification is not None and verification.passed:
         return "sanitize_report"
-    if state.get("verification_retries", 0) > MAX_REVIEWER_RETRIES:
+    if state.get("verification_retries", 0) >= MAX_REVIEWER_RETRIES:
         return "sanitize_report"
     return "final_report_generation"
 
@@ -600,13 +610,11 @@ def _build_caveats_section(v: VerificationResult) -> str:
     return "\n".join(lines).rstrip()
 
 
-def finalize_report(state: AgentState, config: RunnableConfig) -> dict:
+async def finalize_report(state: AgentState, config: RunnableConfig) -> dict:
     """Deliver the memo: redact fabricated citations, append caveats if needed, persist."""
     report = state.get("final_report", "") or ""
     verification = state.get("verification")
-    sources: list[RetrievedSource] = []
-    for item in state.get("retrieved_sources") or []:
-        sources.append(item if isinstance(item, RetrievedSource) else RetrievedSource(**item))
+    sources = resolve_delivery_sources(state)
 
     report = ensure_sources_section(report, sources)
     report = linkify_citations(report, sources)
@@ -621,9 +629,81 @@ def finalize_report(state: AgentState, config: RunnableConfig) -> dict:
         if not (verification.metrics or state.get("research_metrics")):
             report = report + "\n\n" + _build_caveats_section(verification)
 
+    report = sanitize_output(report)
+
     record_transcript(get_session_id(config), "assistant", report)
+
+    # Stream the final delivered memo in chunks
+    emit_content_chunk(report)
 
     return {
         "final_report": report,
         "messages": [AIMessage(content="Here is the final report: " + report)],
+    }
+
+
+# ── Pre-LLM early verification screen ────────────────────────────────────────
+
+
+def screen_findings_pre_llm(
+    findings: str,
+    sources: list,
+) -> dict:
+    """Lightweight deterministic scan of research findings before the LLM writes.
+
+    Extracts case names mentioned in *findings* and checks whether each appears
+    in at least one retrieved source. Case names that do not appear in any source
+    are flagged as potential hallucinations so the writer prompt can be augmented
+    with a warning.
+
+    When ``ENABLE_EARLY_VERIFICATION`` is False, returns a pass-through result.
+
+    Returns a dict with keys:
+        hallucination_risks  list[dict]  — each risk has risk_level, statement, suggestion
+        high_risk_count      int         — number of high-risk items
+        ready_for_llm        bool        — True when no high-risk items found
+        recommendation       str         — "Proceed" or "Caution"
+    """
+    if not app_config.ENABLE_EARLY_VERIFICATION:
+        return {
+            "hallucination_risks": [],
+            "high_risk_count": 0,
+            "ready_for_llm": True,
+            "recommendation": "Proceed",
+        }
+
+    # Build a corpus of all source titles + excerpts for lookup
+    source_corpus = " ".join(
+        f"{s.title} {s.excerpt}" for s in sources if hasattr(s, "title")
+    ).lower()
+
+    # Extract case-name patterns: "Word v Word" / "Word v. Word" / "Word vs Word"
+    case_pattern = re.compile(
+        r"\b([A-Z][A-Za-z\s&.''-]{1,60}?)\s+v\.?\s+([A-Z][A-Za-z\s&.''-]{1,60})",
+        re.UNICODE,
+    )
+    found_cases = case_pattern.findall(findings)
+
+    risks: list[dict] = []
+    for party1, party2 in found_cases:
+        case_name = f"{party1.strip()} v {party2.strip()}"
+        needle = party1.strip().lower()
+        if needle and needle not in source_corpus:
+            risks.append(
+                {
+                    "risk_level": "high",
+                    "statement": case_name,
+                    "suggestion": (
+                        f"'{case_name}' appears in findings but was not found in any "
+                        "retrieved source. Verify retrieval or remove this citation."
+                    ),
+                }
+            )
+
+    high_count = sum(1 for r in risks if r["risk_level"] == "high")
+    return {
+        "hallucination_risks": risks,
+        "high_risk_count": high_count,
+        "ready_for_llm": high_count == 0,
+        "recommendation": "Proceed" if high_count == 0 else "Caution",
     }

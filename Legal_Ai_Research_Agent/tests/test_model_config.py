@@ -101,6 +101,30 @@ def test_get_chat_model_passes_llm_api_key(monkeypatch):
     assert captured.get("model_provider") == "mistralai"
 
 
+def test_get_chat_model_nvidia_openai_compatible(monkeypatch):
+    monkeypatch.setenv("LLM_MODEL", "mistralai/mistral-large-3-675b-instruct-2512")
+    monkeypatch.setenv("LLM_PROVIDER", "nvidia")
+    monkeypatch.setenv("NVIDIA_API_KEY", "nvidia-test-key")
+    monkeypatch.setenv("LLM_BASE_URL", "https://integrate.api.nvidia.com/v1")
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
+
+    captured: dict = {}
+
+    def fake_init_chat_model(model, **kwargs):
+        captured["model"] = model
+        captured.update(kwargs)
+        return object()
+
+    monkeypatch.setattr(model_config, "init_chat_model", fake_init_chat_model)
+    model_config.get_chat_model("reasoning")
+
+    assert captured.get("model") == "mistralai/mistral-large-3-675b-instruct-2512"
+    assert captured.get("api_key") == "nvidia-test-key"
+    assert captured.get("base_url") == "https://integrate.api.nvidia.com/v1"
+    assert captured.get("model_provider") == "openai"
+    assert "extra_body" not in captured
+
+
 def test_get_chat_model_strips_mistral_prefix(monkeypatch):
     monkeypatch.setenv("LLM_MODEL", "mistral:mistral-small-latest")
     monkeypatch.setenv("LLM_PROVIDER", "mistralai")

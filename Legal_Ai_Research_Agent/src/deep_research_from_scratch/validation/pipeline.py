@@ -11,6 +11,7 @@ from deep_research_from_scratch.source_registry import (
     assign_source_indices,
     build_verification_corpus,
     filter_citable_sources,
+    rank_sources_by_authority,
 )
 from deep_research_from_scratch.validation.claim_validation import validate_claims
 from deep_research_from_scratch.validation.citation_verification import verify_citations
@@ -40,10 +41,43 @@ def _collect_sources(state: dict[str, Any]) -> list[RetrievedSource]:
     return sources
 
 
-def run_pre_write_validation(state: dict[str, Any]) -> dict:
-    """Phases 1, 4, 6 — validate sources, filter, check coverage."""
+def run_pre_write_validation(
+    state: dict[str, Any],
+    *,
+    rank_sources: bool = False,
+) -> dict:
+    """Phases 1, 4, 6 — validate sources, filter, check coverage.
+
+    When ``rank_sources`` is True (deep research only), sources are first ordered by
+    authority + legal significance + recency. Applies alignment and contamination
+    guards when production layers are enabled.
+    """
+    from deep_research_from_scratch.validation.alignment import filter_aligned_sources
+    from deep_research_from_scratch.validation.contamination import filter_contaminated_sources
+    from deep_research_from_scratch.validation.domain_relevance import (
+        filter_domain_irrelevant_sources,
+    )
+
     brief = state.get("research_brief") or ""
-    sources = assign_source_indices(_collect_sources(state))
+    collected = _collect_sources(state)
+    resolved = state.get("resolved_entity")
+
+    if app_config.ENABLE_ENTITY_RESOLUTION and collected:
+        collected, _, _ = filter_aligned_sources(collected, resolved, brief)
+    if app_config.ENABLE_CONTAMINATION_GUARD and collected:
+        collected, _ = filter_contaminated_sources(collected, resolved, brief)
+        collected, _ = filter_domain_irrelevant_sources(collected, brief)
+
+    if rank_sources:
+        if app_config.USE_AUTHORITY_HIERARCHY_RANKING:
+            from deep_research_from_scratch.authority_hierarchy import (
+                rank_sources_by_authority as rank_by_hierarchy,
+            )
+
+            collected = rank_by_hierarchy(collected, verified_only=False)
+        else:
+            collected = rank_sources_by_authority(collected, resolved_entity=resolved)
+    sources = assign_source_indices(collected)
     notes = state.get("notes") or []
 
     validated_pairs = validate_sources(sources, brief)
@@ -51,14 +85,32 @@ def run_pre_write_validation(state: dict[str, Any]) -> dict:
     validations = [val for _, val in validated_pairs]
 
     citable = filter_citable_sources(updated_sources)
-    coverage = check_coverage(brief, citable, notes)
+    required_dims = state.get("research_coverage_targets") or None
+    coverage = check_coverage(
+        brief, citable, notes,
+        required_dimensions=required_dims,
+        research_type=str(state.get("research_type") or ""),
+    )
     gap_queries = build_gap_queries(coverage, brief)
+
+    metrics = state.get("research_metrics") or ResearchQualityMetrics(coverage_report=coverage)
+    if not isinstance(metrics, ResearchQualityMetrics):
+        metrics = ResearchQualityMetrics(coverage_report=coverage)
+    else:
+        metrics = metrics.model_copy(update={"coverage_report": coverage})
+    if resolved:
+        metrics.entity_score = resolved.confidence
+    if state.get("research_type"):
+        metrics.research_type = str(state.get("research_type"))
+        metrics.research_type_confidence = float(
+            state.get("research_type_confidence") or 0.0
+        )
 
     return {
         "retrieved_sources": updated_sources,
         "source_validations": validations,
         "coverage_gap_queries": gap_queries,
-        "research_metrics": ResearchQualityMetrics(coverage_report=coverage),
+        "research_metrics": metrics,
     }
 
 
@@ -112,14 +164,42 @@ def run_post_write_validation(
     claims = apply_consensus(claims)
 
     citation_report = verify_citations(report, findings, sources, claims)
-    coverage = check_coverage(brief, sources, notes)
+    required_dims = state.get("research_coverage_targets") or None
+    coverage = check_coverage(
+        brief, sources, notes,
+        required_dimensions=required_dims,
+        research_type=str(state.get("research_type") or ""),
+    )
     hallucination = detect_hallucinations(report, claims)
     cons_score = consensus_score(claims)
 
     metrics = compute_confidence(
-        validations, citation_report, coverage, claims, cons_score
+        validations,
+        citation_report,
+        coverage,
+        claims,
+        cons_score,
+        entity_score=float(getattr(state.get("resolved_entity"), "confidence", 0) or 0)
+        if state.get("resolved_entity")
+        else 0.0,
+        alignment_score=float(
+            getattr(state.get("research_metrics"), "alignment_score", 0) or 0
+        )
+        if state.get("research_metrics")
+        else 0.0,
+        temporal_score=float(
+            getattr(state.get("applicable_laws"), "confidence", 0) or 0
+        )
+        if state.get("applicable_laws")
+        else 0.0,
+        verification_score=citation_report.coverage_pct,
     )
     metrics.hallucination_report = hallucination
+    if state.get("research_type"):
+        metrics.research_type = str(state.get("research_type"))
+        metrics.research_type_confidence = float(
+            state.get("research_type_confidence") or 0.0
+        )
     metrics.research_gaps = detect_research_gaps(
         brief, coverage, claims, sources, findings, report
     )
@@ -181,49 +261,26 @@ def sanitize_report(
     metrics: ResearchQualityMetrics,
     verification: Any = None,
 ) -> str:
-    """Strip unsupported claims and append structured quality sections."""
+    """Remove unsupported claims from the user-facing report.
+
+    Unsupported claims are deleted outright rather than flagged: the user does
+    not want "[UNCERTAIN: ...]" (or any other) badge surfaced in the memo. Any
+    whitespace/blank lines left by the removal are tidied up.
+    """
     sanitized = report or ""
 
     for claim in claims:
         if claim.support_level == "unsupported" and claim.claim in sanitized:
-            replacement = f"[UNCERTAIN: insufficient evidence]"
-            sanitized = sanitized.replace(claim.claim, replacement)
+            sanitized = sanitized.replace(claim.claim, "")
 
-    # Remove duplicate UNCERTAIN blocks
-    sanitized = re.sub(
-        r"(\[UNCERTAIN: insufficient evidence\]\s*){2,}",
-        "[UNCERTAIN: insufficient evidence] ",
-        sanitized,
-    )
+    # Tidy whitespace and blank lines left behind by removed claims.
+    sanitized = re.sub(r"[ \t]{2,}", " ", sanitized)
+    sanitized = re.sub(r"\n{3,}", "\n\n", sanitized)
 
-    # Append structured sections if missing
-    if "confidence assessment" not in sanitized.lower():
-        conf_lines = [
-            "",
-            "## Confidence Assessment",
-            "",
-            f"**Overall Confidence:** {metrics.overall_confidence_pct}%",
-            "",
-        ]
-        for reason in metrics.confidence_reasoning:
-            conf_lines.append(f"- {reason}")
-        sanitized += "\n".join(conf_lines)
-
-    if "research gaps" not in sanitized.lower() and metrics.research_gaps:
-        gap_lines = ["", "## Research Gaps", ""]
-        for i, gap in enumerate(metrics.research_gaps, 1):
-            gap_lines.append(f"{i}. {gap}")
-        sanitized += "\n".join(gap_lines)
-
-    if verification and not verification.passed:
-        # Replace old Verification Caveats with metrics summary
-        if "verification caveats" not in sanitized.lower():
-            sanitized += (
-                "\n\n## Verification Summary\n\n"
-                f"> Citation coverage: {metrics.citation_coverage_pct}% | "
-                f"Unsupported claims: {metrics.unsupported_claim_pct}% | "
-                f"Hallucination rate: {metrics.hallucination_rate_pct}%\n"
-            )
+    # NOTE: Confidence Assessment, Research Gaps, and Verification Summary
+    # sections are intentionally NOT appended to the user-facing report.
+    # The metrics are still computed and persisted for audit/logging via
+    # record_metrics_snapshot, but never surfaced in the delivered memo.
 
     return sanitized
 

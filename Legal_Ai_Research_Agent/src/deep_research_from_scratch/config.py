@@ -79,11 +79,13 @@ class _Config:
         self.SESSION_KEEP_RECENT: int = _int("DEEP_RESEARCH_SESSION_KEEP_RECENT", 6)
 
         # ── Supervisor / research loop limits ────────────────────────────────
-        self.MAX_RESEARCHER_ITERATIONS: int = _int("MAX_RESEARCHER_ITERATIONS", 15)
+        # 8 caps the supervisor loop's worst-case latency; raise via env for
+        # exhaustive runs where response time is not a concern.
+        self.MAX_RESEARCHER_ITERATIONS: int = _int("MAX_RESEARCHER_ITERATIONS", 8)
         self.MAX_CONCURRENT_RESEARCHERS: int = _int("MAX_CONCURRENT_RESEARCHERS", 3)
 
         # ── Report verification gate ─────────────────────────────────────────
-        self.MAX_REVIEWER_RETRIES: int = _int("MAX_REVIEWER_RETRIES", 3)
+        self.MAX_REVIEWER_RETRIES: int = _int("MAX_REVIEWER_RETRIES", 1)
 
         # ── Fetch discipline (researcher subgraph) ────────────────────────────
         # Ensures the memo has enough cited cases (SC + HC mix) before finishing.
@@ -91,7 +93,9 @@ class _Config:
         self.MIN_PRIMARY_FETCHES: int = _int("MIN_PRIMARY_FETCHES", 8)
         self.MIN_SEARCHES: int = _int("MIN_SEARCHES", 6)
         self.FETCH_MAX_CHARS: int = _int("FETCH_MAX_CHARS", 24000)
-        self.MAX_FETCH_GATE_RETRIES: int = _int("MAX_FETCH_GATE_RETRIES", 8)
+        # Each gate retry is a full researcher round; 3 keeps the fetch targets
+        # while capping the worst-case stall (was 8).
+        self.MAX_FETCH_GATE_RETRIES: int = _int("MAX_FETCH_GATE_RETRIES", 3)
 
         # ── Deterministic research bootstrap (pre-supervisor) ──────────────────
         self.ENABLE_RESEARCH_BOOTSTRAP: bool = _bool("ENABLE_RESEARCH_BOOTSTRAP", True)
@@ -122,6 +126,7 @@ class _Config:
             float(_env("RETRIEVAL_TIMEOUT_SECONDS", "60")),
         )
         self.RETRIEVAL_MAX_RETRIES: int = _int("RETRIEVAL_MAX_RETRIES", 3)
+        self.RETRIEVAL_MAX_CONCURRENCY: int = _int("RETRIEVAL_MAX_CONCURRENCY", 10)
 
         # ── Pluggable backends ───────────────────────────────────────────────
         self.MEMORY_BACKEND: str = _env("MEMORY_BACKEND", "file").lower()
@@ -166,11 +171,14 @@ class _Config:
         self.DEEP_BOOTSTRAP_MIN_TARGET_FETCHES: int = _int(
             "DEEP_BOOTSTRAP_MIN_TARGET_FETCHES", self.BOOTSTRAP_MIN_TARGET_FETCHES
         )
-        self.DEEP_FAST_RESEARCH_MODE: bool = _bool("DEEP_FAST_RESEARCH_MODE", False)
+        # On by default: when the deterministic bootstrap already fetched enough
+        # primary sources, the LLM supervisor loop is skipped entirely
+        # (route_after_bootstrap) — the single largest latency saving.
+        self.DEEP_FAST_RESEARCH_MODE: bool = _bool("DEEP_FAST_RESEARCH_MODE", True)
 
         # Re-fetch snippet-only sources and run targeted BNS/chargesheet searches
         self.ENABLE_SNIPPET_REFETCH: bool = _bool("ENABLE_SNIPPET_REFETCH", True)
-        self.DEEP_SNIPPET_REFETCH_MAX: int = _int("DEEP_SNIPPET_REFETCH_MAX", 20)
+        self.DEEP_SNIPPET_REFETCH_MAX: int = _int("DEEP_SNIPPET_REFETCH_MAX", 8)
         self.ENABLE_TARGETED_SOURCE_SUPPLEMENT: bool = _bool(
             "ENABLE_TARGETED_SOURCE_SUPPLEMENT", True
         )
@@ -185,7 +193,7 @@ class _Config:
         self.MIN_TRUST_SCORE: int = _int("MIN_TRUST_SCORE", 40)
         self.MIN_RELEVANCE_SCORE: int = _int("MIN_RELEVANCE_SCORE", 60)
         self.MIN_COVERAGE_SCORE: int = _int("MIN_COVERAGE_SCORE", 70)
-        self.MAX_GAP_RESEARCH_ROUNDS: int = _int("MAX_GAP_RESEARCH_ROUNDS", 2)
+        self.MAX_GAP_RESEARCH_ROUNDS: int = _int("MAX_GAP_RESEARCH_ROUNDS", 1)
         self.ENABLE_LLM_RELEVANCE_SCORING: bool = _bool("ENABLE_LLM_RELEVANCE_SCORING", False)
         self.ENABLE_SEMANTIC_CITATION_CHECK: bool = _bool("ENABLE_SEMANTIC_CITATION_CHECK", False)
         self.MIN_CITATION_COVERAGE_PCT: float = float(
@@ -198,6 +206,8 @@ class _Config:
         self.NORMAL_MAX_SEARCH_QUERIES: int = _int("NORMAL_MAX_SEARCH_QUERIES", 4)
         # Max document fetches in the normal researcher loop.
         self.NORMAL_MAX_FETCHES: int = _int("NORMAL_MAX_FETCHES", 6)
+        # Concurrent full-text fetches in the normal researcher loop.
+        self.NORMAL_FETCH_CONCURRENCY: int = _int("NORMAL_FETCH_CONCURRENCY", 4)
         # Results requested per search query in normal mode.
         self.NORMAL_RESULTS_PER_QUERY: int = _int("NORMAL_RESULTS_PER_QUERY", 6)
         # Max chars of retrieved text passed to the normal answer writer.
@@ -207,6 +217,66 @@ class _Config:
         # Minimum fetched (full-text) sources before the writer is invoked.
         # When fewer than this many sources are fetched, a "SOURCES INSUFFICIENT" message is returned.
         self.NORMAL_MIN_FETCHED_SOURCES: int = _int("NORMAL_MIN_FETCHED_SOURCES", 2)
+        # MODE 2 targeted retrieval caps (normal pipeline).
+        self.NORMAL_MODE2_MAX_SEARCH_QUERIES: int = _int("NORMAL_MODE2_MAX_SEARCH_QUERIES", 2)
+        self.NORMAL_MODE2_MAX_FETCHES: int = _int("NORMAL_MODE2_MAX_FETCHES", 3)
+        # MODE 1 direct-answer token budget.
+        self.NORMAL_MODE1_ANSWER_MAX_TOKENS: int = _int("NORMAL_MODE1_ANSWER_MAX_TOKENS", 400)
+        # MODE 2 bootstrap search cap (deep pipeline).
+        self.DEEP_MODE2_BOOTSTRAP_SEARCH_QUERIES: int = _int("DEEP_MODE2_BOOTSTRAP_SEARCH_QUERIES", 2)
+        # Run lightweight pre-LLM hallucination screening on research findings.
+        self.ENABLE_EARLY_VERIFICATION: bool = _bool("ENABLE_EARLY_VERIFICATION", True)
+
+        # Enable entity resolution (normalise case/statute names before research).
+        self.ENABLE_ENTITY_RESOLUTION: bool = _bool("ENABLE_ENTITY_RESOLUTION", True)
+        # Cap on the pre-research entity verification search — it runs on the
+        # critical path, so a slow retrieval fan-out must not stall scoping.
+        self.ENTITY_VERIFICATION_TIMEOUT_SECONDS: float = float(
+            _env("ENTITY_VERIFICATION_TIMEOUT_SECONDS", "8")
+        )
+        # Optional path to a static entity knowledge-base JSON file.
+        self.ENTITY_KB_PATH: str = _env("ENTITY_KB_PATH", "")
+
+        # ── Temporal law selector (IPC/CrPC → BNS/BNSS/BSA transition) ─────────
+        self.ENABLE_TEMPORAL_LAW: bool = _bool("ENABLE_TEMPORAL_LAW", True)
+
+        # ── Research-type classification (deep vs normal routing) ───────────────
+        self.ENABLE_RESEARCH_TYPE_CLASSIFICATION: bool = _bool(
+            "ENABLE_RESEARCH_TYPE_CLASSIFICATION", False
+        )
+
+        # ── Query routing (statute fast-path, jurisdictional routing) ───────────
+        # On by default so simple tiers (statute lookup, definition) get the
+        # "fast" writer role instead of the heavyweight reasoning model.
+        self.ENABLE_QUERY_ROUTING: bool = _bool("ENABLE_QUERY_ROUTING", True)
+        self.ENABLE_STATUTE_FAST_PATH: bool = _bool("ENABLE_STATUTE_FAST_PATH", False)
+
+        # ── Retrieval recovery (retry degraded MCP results) ──────────────────────
+        self.MAX_RETRIEVAL_RECOVERY_ROUNDS: int = _int("MAX_RETRIEVAL_RECOVERY_ROUNDS", 2)
+
+        # ── Retrieval result cache ───────────────────────────────────────────────
+        self.ENABLE_RETRIEVAL_CACHE: bool = _bool("ENABLE_RETRIEVAL_CACHE", True)
+        # Statute text and decided cases are effectively immutable — long TTLs
+        # make repeat queries hit the cache instead of the retrieval server.
+        self.RETRIEVAL_CACHE_TTL_STATUTE: int = _int("RETRIEVAL_CACHE_TTL_STATUTE", 604_800)
+        self.RETRIEVAL_CACHE_TTL_CASE: int = _int("RETRIEVAL_CACHE_TTL_CASE", 86_400)
+        self.RETRIEVAL_CACHE_TTL_QUERY: int = _int("RETRIEVAL_CACHE_TTL_QUERY", 1_800)
+
+        # ── Validation pipeline feature flags ────────────────────────────────────
+        self.ENABLE_CONTAMINATION_GUARD: bool = _bool("ENABLE_CONTAMINATION_GUARD", True)
+        self.USE_AUTHORITY_HIERARCHY_RANKING: bool = _bool(
+            "USE_AUTHORITY_HIERARCHY_RANKING", True
+        )
+
+        # ── Deep research tail-completion pass ───────────────────────────────────
+        # A second, faster model pass that fills in missing sections.
+        self.DEEP_TAIL_COMPLETION_ENABLED: bool = _bool("DEEP_TAIL_COMPLETION_ENABLED", True)
+        self.DEEP_TAIL_MODEL_ROLE: str = _env("DEEP_TAIL_MODEL_ROLE", "fast")
+        self.DEEP_TAIL_MAX_TOKENS: int = _int("DEEP_TAIL_MAX_TOKENS", 4_096)
+        # Max chars of findings passed to the deep report writer (pre-compression).
+        self.DEEP_WRITER_FINDINGS_CHAR_BUDGET: int = _int(
+            "DEEP_WRITER_FINDINGS_CHAR_BUDGET", 100_000
+        )
 
         if self.FAST_RESEARCH_MODE:
             # Cap only unset knobs — explicit MIN_FETCHES in .env is always honored.

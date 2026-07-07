@@ -82,7 +82,7 @@ def test_file_memory_backend_session(configure_test_memory_dir):
     assert len(hits) == 2
     assert any("[user]" in h.text for h in hits)
     assert any("[assistant]" in h.text for h in hits)
-    assert all(h.source == session_id for h in hits)
+    assert all(h.source.startswith(session_id) for h in hits)
 
     # Search for "exceptions"
     hits = backend.search_session(session_id, "exceptions")

@@ -8,7 +8,7 @@ from deep_research_from_scratch.validation.models import (
 from deep_research_from_scratch.validation.pipeline import sanitize_report
 
 
-def test_unsupported_claim_replaced_with_uncertain():
+def test_unsupported_claim_removed_without_badge():
     report = (
         "The court held that all tokens are illegal. "
         "This is a supported statement about bail procedure."
@@ -33,7 +33,9 @@ def test_unsupported_claim_replaced_with_uncertain():
         research_gaps=["Insufficient evidence on token legality."],
     )
     result = sanitize_report(report, claims, metrics, VerificationResult(passed=False))
+    # Unsupported claim is removed outright; no badge of any kind is surfaced.
     assert "all tokens are illegal" not in result
-    assert "[UNCERTAIN: insufficient evidence]" in result
-    assert "Confidence Assessment" in result
-    assert "Research Gaps" in result
+    assert "UNCERTAIN" not in result
+    assert "[" not in result
+    # Supported content is preserved.
+    assert "supported statement about bail procedure" in result

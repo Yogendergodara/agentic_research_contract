@@ -309,10 +309,24 @@ def load_memory_prompt(config: RunnableConfig | None = None) -> str:
 
     Port of ``loadMemoryPrompt`` -- call this inside a node and prepend the
     result to the system prompt so the agent always sees its memory index.
+    Loads both user-scoped and project-scoped MEMORY.md when a project_id is set.
     """
     if config is not None:
         apply_config_namespace(config)
-    return build_memory_prompt(display_name="auto memory", memory_dir=get_auto_mem_path())
+
+    user_prompt = build_memory_prompt(display_name="auto memory", memory_dir=get_auto_mem_path())
+
+    # Project-scoped memory: load alongside user memory when project_id is present
+    from deep_research_from_scratch.memory_namespace import get_active_namespace, resolve_memory_paths
+    ns = get_active_namespace()
+    paths = resolve_memory_paths(ns, memory_root=get_memory_root())
+    if paths.project_auto_dir is not None and paths.project_auto_dir.exists():
+        project_prompt = build_memory_prompt(
+            display_name="project memory", memory_dir=paths.project_auto_dir
+        )
+        return user_prompt + "\n\n### Project Memory\n" + project_prompt
+
+    return user_prompt
 
 
 # ===== 3. MEMORY TOOLS =====
@@ -350,13 +364,28 @@ def read_legal_memories() -> str:
 
 
 @tool("update_legal_memory", args_schema=UpdateMemorySchema)
-def update_legal_memory(file_name: str, topic: str, content: str) -> str:
-    """Create or update a long-term legal memory file and register it in MEMORY.md."""
+def update_legal_memory(file_name: str, topic: str, content: str, scope: str = "user") -> str:
+    """Create or update a long-term legal memory file and register it in MEMORY.md.
+
+    Args:
+        file_name: Target file name, e.g. 'client_acme.md'.
+        topic: Short 1-line title for the index.
+        content: Complete markdown contents of the memory file.
+        scope: 'user' (default) for personal memory, 'project' to save under the active project.
+    """
     safe_name = re.sub(r"[^a-zA-Z0-9_\-\.]", "", file_name)
     if not safe_name.endswith(".md"):
         safe_name += ".md"
 
-    memory_dir = get_auto_mem_path()
+    if scope == "project":
+        from deep_research_from_scratch.memory_namespace import get_active_namespace, resolve_memory_paths
+        ns = get_active_namespace()
+        paths = resolve_memory_paths(ns, memory_root=get_memory_root())
+        memory_dir = paths.project_auto_dir or get_auto_mem_path()
+    else:
+        memory_dir = get_auto_mem_path()
+
+    memory_dir.mkdir(parents=True, exist_ok=True)
     target_file = memory_dir / safe_name
     try:
         target_file.write_text(content, encoding="utf-8")
@@ -530,6 +559,9 @@ def compact_message_list(
 
     if session_id:
         record_compact_boundary(session_id, len(to_summarize))
+        # Sync the summary into the rolling summary file so build_session_context()
+        # injects the compacted view on subsequent JSONL-based turns.
+        save_session_summary(session_id, summary_text, len(to_summarize))
 
     removals = [
         RemoveMessage(id=m.id)

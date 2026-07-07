@@ -1,16 +1,20 @@
 """Tests for structured source registry helpers."""
 
+from deep_research_from_scratch.retrieval_bridge import format_retrieval_results
 from deep_research_from_scratch.source_registry import (
     RetrievedSource,
     build_verification_corpus,
+    canonicalize_legal_url,
     classify_authority_tier,
     extract_case_names,
     extract_citations,
     filter_citable_sources,
     format_writer_source_registry,
     is_blocked_fetch_content,
+    is_direct_legal_document_url,
     is_paywall_url,
     merge_retrieved_sources,
+    normalize_search_hit,
     normalize_url,
     source_from_fetch,
     sources_from_search_hits,
@@ -21,6 +25,75 @@ def test_normalize_url_strips_trailing_slash():
     assert normalize_url("https://indiankanoon.org/doc/123/") == normalize_url(
         "https://indiankanoon.org/doc/123"
     )
+
+
+def test_canonicalize_indiankanoon_doc_url():
+    assert (
+        canonicalize_legal_url("https://indiankanoon.org/doc/123456")
+        == "https://indiankanoon.org/doc/123456/"
+    )
+    assert (
+        canonicalize_legal_url("https://indiankanoon.org/docfragment/999/?formInput=x")
+        == "https://indiankanoon.org/doc/999/"
+    )
+
+
+def test_canonicalize_rejects_indiankanoon_search_page():
+    assert canonicalize_legal_url("https://indiankanoon.org/search/?formInput=murder") == ""
+    assert is_direct_legal_document_url("https://indiankanoon.org/search/?formInput=x") is False
+
+
+def test_canonicalize_rejects_indiacode_browse_and_bare_host():
+    assert canonicalize_legal_url("https://www.indiacode.nic.in/") == ""
+    assert canonicalize_legal_url("https://www.indiacode.nic.in/browse") == ""
+
+
+def test_canonicalize_keeps_indiacode_show_data():
+    url = "https://www.indiacode.nic.in/show-data?actid=AC_CEN_5_23&sectionId=1"
+    assert canonicalize_legal_url(url) == url
+
+
+def test_canonicalize_passes_through_unknown_hosts():
+    assert (
+        canonicalize_legal_url("https://example.com/article")
+        == "https://example.com/article"
+    )
+
+
+def test_sources_from_search_hits_drops_search_pages():
+    hits = [
+        {"url": "https://indiankanoon.org/doc/1/", "title": "Doc", "text_snippet": "s"},
+        {"url": "https://indiankanoon.org/search/?formInput=x", "title": "Search", "text_snippet": "s"},
+    ]
+    sources = sources_from_search_hits(hits)
+    assert len(sources) == 1
+    assert sources[0].url == "https://indiankanoon.org/doc/1/"
+
+
+def test_filter_citable_excludes_search_pages():
+    sources = [
+        RetrievedSource(
+            url="https://indiankanoon.org/search/?formInput=x",
+            title="Search results",
+            fetched=True,
+            source_type="indiankanoon",
+        )
+    ]
+    assert filter_citable_sources(sources, require_usable=False) == []
+
+
+def test_source_from_fetch_canonicalizes_landed_url():
+    src = source_from_fetch(
+        "https://indiankanoon.org/search/?formInput=x",
+        {
+            "full_text": "Full judgment text long enough to pass the blocked check.",
+            "title": "Resolved Doc",
+            "url": "https://indiankanoon.org/doc/777/",
+        },
+        excerpt_limit=1000,
+    )
+    assert src is not None
+    assert src.url == "https://indiankanoon.org/doc/777/"
 
 
 def test_classify_authority_tier_primary_for_indian_kanoon():
@@ -52,6 +125,45 @@ def test_sources_from_search_hits():
     assert sources[0].fetched is False
 
 
+def test_sources_from_search_hits_accepts_retrieved_source_models():
+    """Regression: recovery/cache paths must not call .get() on model objects."""
+    hits = [
+        RetrievedSource(
+            url="https://indiankanoon.org/doc/99/",
+            title="Model Hit",
+            excerpt="ratio from judgment",
+            authority_tier="primary",
+            citation="2024 INSC 9",
+            source_type="indiankanoon",
+        )
+    ]
+    sources = sources_from_search_hits(hits)
+    assert len(sources) == 1
+    assert sources[0].title == "Model Hit"
+    assert "ratio" in sources[0].excerpt
+
+
+def test_format_retrieval_results_accepts_platform_retrieval_result_shape():
+    class _RetrievalResult:
+        def model_dump(self):
+            return {
+                "url": "https://indiankanoon.org/doc/2/",
+                "title": "Platform Hit",
+                "content": "snippet via content field",
+                "citation": "2024 INSC 2",
+                "metadata": {},
+            }
+
+    text = format_retrieval_results([_RetrievalResult()])
+    assert "Platform Hit" in text
+    assert "snippet via content field" in text
+
+
+def test_normalize_search_hit_dict_passthrough():
+    hit = {"url": "https://example.com", "title": "x"}
+    assert normalize_search_hit(hit) is hit
+
+
 def test_source_from_fetch():
     src = source_from_fetch(
         "https://indiankanoon.org/doc/1/",
@@ -61,6 +173,46 @@ def test_source_from_fetch():
     assert src is not None
     assert src.fetched is True
     assert "Virsa Singh" in src.excerpt
+
+
+def test_merge_keeps_specific_title_over_generic_fetched_title():
+    # Search hit carries the real document title; the later fetch of the same URL
+    # returns Indian Kanoon's generic site <title>. The merge must NOT regress.
+    search_hit = RetrievedSource(
+        url="https://indiankanoon.org/doc/1560742/",
+        title="Section 302 in The Indian Penal Code, 1860",
+        fetched=False,
+        source_type="indiankanoon",
+    )
+    fetched = RetrievedSource(
+        url="https://indiankanoon.org/doc/1560742/",
+        title="Indian Kanoon - Search engine for Indian Law",
+        fetched=True,
+        excerpt="full judgment text long enough to be usable",
+        source_type="indiankanoon",
+    )
+    merged = merge_retrieved_sources([search_hit], [fetched])
+    assert len(merged) == 1
+    assert merged[0].title == "Section 302 in The Indian Penal Code, 1860"
+    assert merged[0].fetched is True
+
+
+def test_merge_adopts_specific_title_when_existing_is_generic():
+    generic_first = RetrievedSource(
+        url="https://indiankanoon.org/doc/1560742/",
+        title="Indian Kanoon - Search engine for Indian Law",
+        fetched=True,
+        source_type="indiankanoon",
+    )
+    specific = RetrievedSource(
+        url="https://indiankanoon.org/doc/1560742/",
+        title="Kharak Singh v State of UP",
+        fetched=False,
+        source_type="indiankanoon",
+    )
+    merged = merge_retrieved_sources([generic_first], [specific])
+    assert len(merged) == 1
+    assert merged[0].title == "Kharak Singh v State of UP"
 
 
 def test_merge_retrieved_sources_prefers_fetched_excerpt():
@@ -157,10 +309,32 @@ def test_filter_citable_sources_excludes_unfetched_paywall():
             title="Paywall snippet",
             fetched=False,
         ),
+        RetrievedSource(
+            url="https://www.jstor.org/stable/123",
+            title="JSTOR snippet",
+            fetched=False,
+        ),
     ]
     citable = filter_citable_sources(sources)
-    assert len(citable) == 1
-    assert "indiankanoon" in citable[0].url
+    urls = {s.url for s in citable}
+    assert "https://indiankanoon.org/doc/1/" in urls
+    assert "https://www.manupatra.com/doc/2/" in urls
+    assert "https://www.jstor.org/stable/123" not in urls
+
+
+def test_sources_from_search_hits_drops_restricted_domains():
+    hits = [
+        {"url": "https://indiankanoon.org/doc/1/", "title": "Doc", "text_snippet": "s"},
+        {"url": "https://www.reddit.com/r/legaladvice", "title": "Forum", "text_snippet": "s"},
+        {"url": "https://lawrato.com/divorce", "title": "Lawrato", "text_snippet": "s"},
+        {"url": "https://livelaw.in/news/case", "title": "News", "text_snippet": "s"},
+    ]
+    sources = sources_from_search_hits(hits)
+    urls = {s.url for s in sources}
+    assert "https://indiankanoon.org/doc/1/" in urls
+    assert "https://livelaw.in/news/case" in urls
+    assert not any("reddit.com" in u for u in urls)
+    assert not any("lawrato.com" in u for u in urls)
 
 
 def test_source_from_fetch_marks_access_denied():

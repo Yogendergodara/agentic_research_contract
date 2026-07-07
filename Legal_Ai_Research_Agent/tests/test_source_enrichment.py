@@ -22,12 +22,12 @@ def test_linkify_citations_makes_inline_tokens_clickable():
     ]
     report = "The court held X [Indian Kanoon:1] on this point."
     out = linkify_citations(report, sources)
-    assert '<a href="https://indiankanoon.org/doc/123/"' in out
-    assert '[Indian Kanoon:1]</a>' in out
+    assert "[Indian Kanoon:1](https://indiankanoon.org/doc/123/" in out
+    assert "<a href" not in out
 
 
 def test_ensure_sources_section_uses_clickable_links():
-    report = "## Main Analysis\nDone."
+    report = "## Main Analysis\nDone [Indian Kanoon:1]."
     sources = [
         RetrievedSource(
             url="https://indiankanoon.org/doc/999/",
@@ -70,8 +70,38 @@ def test_refetch_snippet_sources_upgrades_registry():
         excerpt="Full judgment text about culpable homicide.",
         source_type="indiankanoon",
     )
-    with patch("deep_research_from_scratch.source_enrichment.run_fetch") as mock_fetch:
-        mock_fetch.return_value = ("fetch body", fetched)
+    with patch("deep_research_from_scratch.source_enrichment.run_fetches_batch") as mock_fetch:
+        mock_fetch.return_value = [("fetch body", fetched)]
         merged, note = refetch_snippet_sources(sources, max_refetches=5)
     assert any(s.fetched for s in merged)
     assert "Snippet refetch pass" in note
+
+
+def test_enrich_skips_supplement_when_fetch_minimums_met():
+    from deep_research_from_scratch.source_enrichment import enrich_retrieved_sources
+
+    sources = [
+        RetrievedSource(
+            url=f"https://indiankanoon.org/doc/{i}/",
+            title=f"Case {i}",
+            fetched=True,
+            authority_tier="primary",
+            source_type="indiankanoon",
+        )
+        for i in range(8)
+    ]
+    with patch("deep_research_from_scratch.source_enrichment.config") as mock_cfg:
+        mock_cfg.ENABLE_SNIPPET_REFETCH = True
+        mock_cfg.DEEP_BOOTSTRAP_MIN_TARGET_FETCHES = 5
+        mock_cfg.DEEP_SNIPPET_REFETCH_MAX = 3
+        mock_cfg.DEEP_MIN_FETCHES = 6
+        mock_cfg.DEEP_MIN_PRIMARY_FETCHES = 3
+        mock_cfg.ENABLE_TARGETED_SOURCE_SUPPLEMENT = True
+        with patch(
+            "deep_research_from_scratch.source_enrichment.supplement_targeted_sources"
+        ) as mock_supplement:
+            merged, note = enrich_retrieved_sources(
+                sources, research_brief="murder chargesheet FIR"
+            )
+    mock_supplement.assert_not_called()
+    assert len(merged) == 8

@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass, field
 
 from legal_ai_platform.intent_classification.reference_terms import REFERENCE_TERMS as _REFERENCE_TERMS
+from legal_ai_platform.intent_classification.smalltalk import is_smalltalk as _is_smalltalk
 
 # Legal domain keywords used for topic continuity scoring
 _LEGAL_KEYWORDS: frozenset[str] = frozenset(
@@ -58,9 +60,27 @@ _LEGAL_KEYWORDS: frozenset[str] = frozenset(
     }
 )
 
-_MAX_HISTORY_MESSAGES = 5
+_MAX_HISTORY_MESSAGES = int(os.getenv("CONTEXT_MAX_HISTORY_MESSAGES", "10"))
 _RELEVANCE_THRESHOLD = 0.15
-_SHORT_QUERY_TOKEN_LIMIT = 12
+_SHORT_QUERY_TOKEN_LIMIT = 16
+_TOKEN_BUDGET_CHARS = int(os.getenv("CONTEXT_TOKEN_BUDGET_CHARS", "32000"))  # ~8 000 tokens
+
+# Pronouns and contextual references that almost always indicate a follow-up.
+# Matched as substrings (not whole-word) against the lowercased query.
+_PRONOUN_REFS: frozenset[str] = frozenset(
+    {
+        " he ", " he's ", " him ", " his ",
+        " she ", " she's ", " her ", " hers ",
+        " they ", " they're ", " them ", " their ",
+        " the employee", " the employer", " the company",
+        " the client", " the person", " the worker",
+        " this case", " this matter", " this situation",
+        " this dispute", " this issue", " this incident",
+        " the case", " the matter",
+        " our risk", " our risks", " our liability",
+        " our position", " our options",
+    }
+)
 
 
 @dataclass
@@ -109,6 +129,21 @@ class ContextManager:
             [i for i, _ in ordered_scored[:_MAX_HISTORY_MESSAGES]]
         )
         recent_messages = [history[i] for i in top_indices]
+
+        # Secondary token-budget guard: drop lowest-scored messages if total
+        # content exceeds the character ceiling (prevents runaway context costs
+        # even when Java pre-trims to 40 messages / 24 000 chars).
+        if sum(len(m.get("content", "")) for m in recent_messages) > _TOKEN_BUDGET_CHARS:
+            scored_indices = {i: scores[i] for i in top_indices}
+            budget = 0
+            kept = []
+            for i in sorted(scored_indices, key=scored_indices.__getitem__, reverse=True):
+                content = history[i].get("content", "")
+                if budget + len(content) > _TOKEN_BUDGET_CHARS:
+                    continue
+                kept.append(i)
+                budget += len(content)
+            recent_messages = [history[i] for i in sorted(kept)]
 
         is_follow_up = self._is_follow_up(query, detected_refs, history)
         current_topic = self._extract_topic(history)
@@ -180,8 +215,20 @@ class ContextManager:
         if not history:
             return False
 
+        # Greetings and acknowledgments ("ok", "thanks", "ok thankyou") are
+        # conversational closers, NOT follow-ups. Marking them as follow-ups
+        # would send them to the query rewriter, which reconstructs the prior
+        # legal question and re-triggers research the user never asked for.
+        if _is_smalltalk(query):
+            return False
+
         # Explicit reference terms always indicate follow-up
         if detected_refs:
+            return True
+
+        # Pronoun or contextual reference present → almost always a follow-up
+        query_padded = f" {query.lower()} "
+        if any(ref in query_padded for ref in _PRONOUN_REFS):
             return True
 
         # Short queries with no standalone legal topic are likely follow-ups

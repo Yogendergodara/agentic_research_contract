@@ -48,6 +48,10 @@ class AgentRequest(BaseModel):
             "Reuse the same value on every turn; null for anonymous guests."
         ),
     )
+    project_id: str | None = Field(
+        default=None,
+        description="Optional project/matter scope for project-specific memory loading.",
+    )
     conversation_history: list[dict[str, str]] | None = Field(
         default=None,
         description=(

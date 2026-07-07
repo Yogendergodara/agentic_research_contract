@@ -2,8 +2,18 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any
+
+# Advisory/risk queries should never trigger the upload gate — they are answerable
+# from general legal knowledge without case documents.
+_ADVISORY_BYPASS_RE = re.compile(
+    r"\b(risk|worst[\s-]?case|what\s+can\s+happen|what\s+should\s+(?:we|i)\s+do"
+    r"|remedy|challenge|can\s+they\s+sue|are\s+we\s+liable|our\s+exposure"
+    r"|implications|consequences|what\s+happens\s+(?:if|when))\b",
+    re.IGNORECASE,
+)
 
 from legal_ai_platform.intent_classification.enums import RoutingDecision, UserIntent
 from legal_ai_platform.intent_classification.intent_classifier import IntentResult
@@ -75,6 +85,7 @@ class RoutingEngine:
         intent_result: IntentResult,
         query: str,
         tenant_context: dict[str, Any] | None = None,
+        conversation_history: list[dict[str, str]] | None = None,
     ) -> RoutingResult:
         """Main routing method."""
         ctx = tenant_context or {}
@@ -94,7 +105,7 @@ class RoutingEngine:
 
         direct_response = None
         if decision == RoutingDecision.DIRECT_LLM:
-            direct_response = await self._generate_direct_response(query)
+            direct_response = await self._generate_direct_response(query, conversation_history)
 
         if precondition_msg:
             reason = precondition_msg
@@ -136,9 +147,18 @@ class RoutingEngine:
             )
 
         if decision == RoutingDecision.CASE_PREPARATION_AGENT and not has_file:
+            query_text = tenant_context.get("query", "")
+            # Follow-ups and advisory/risk queries never need the upload gate —
+            # they are answerable from legal knowledge without case documents.
+            if (
+                tenant_context.get("is_follow_up")
+                or _ADVISORY_BYPASS_RE.search(query_text)
+            ):
+                return (RoutingDecision.RESEARCH_AGENT, "")
             return (
                 RoutingDecision.CLARIFY_USER,
-                "Please upload your case documents (FIR, chargesheet, etc.)",
+                "To help with your matter, please share the relevant documents "
+                "(e.g. employment agreement, legal notice, or correspondence).",
             )
 
         if decision == RoutingDecision.DOC_PARSING_AGENT and not has_file:
@@ -189,18 +209,48 @@ class RoutingEngine:
         }
         return timeouts.get(decision, 60)
 
-    async def _generate_direct_response(self, query: str) -> str:
+    async def _generate_direct_response(
+        self,
+        query: str,
+        conversation_history: list[dict[str, str]] | None = None,
+    ) -> str:
         """For DIRECT_LLM, generate a response that fits the user's message."""
+        from legal_ai_platform.intent_classification.smalltalk import is_smalltalk
+
+        # Pure greetings/acknowledgments get NO prior context — including it
+        # tempts the model back into the previous legal topic. Everything else
+        # gets a compact recent-conversation block so genuine conversational
+        # continuations ("explain that more simply") stay coherent.
+        context_block = ""
+        if conversation_history and not is_smalltalk(query):
+            lines = []
+            for msg in conversation_history[-6:]:
+                role = msg.get("role", "user").capitalize()
+                content = (msg.get("content") or "").strip()
+                if content:
+                    if len(content) > 400:
+                        content = content[:400] + "…"
+                    lines.append(f"{role}: {content}")
+            if lines:
+                context_block = (
+                    "Recent conversation (for context — the user may be referring to it):\n"
+                    + "\n".join(lines)
+                    + "\n\n"
+                )
+
         prompt = f"""You are Nyaya AI, an assistant for Indian law. Read the user's \
 message and respond in the way that actually fits it.
 
-User message: "{query}"
+{context_block}User message: "{query}"
 
 How to respond:
-- If the message is a greeting, small talk, thanks, or a question about what you \
-can do (e.g. "hi", "hello", "thanks", "who are you"), reply briefly and warmly in \
-1-2 sentences, introduce yourself as an Indian legal assistant, and invite the user \
-to ask a legal question. Do NOT bring up or answer any legal topic the user did not ask about.
+- If the message is a greeting, small talk, thanks, or an acknowledgment (e.g. "hi", \
+"hello", "thanks", "ok", "ok thankyou", "who are you"), reply briefly and warmly in \
+1-2 sentences — acknowledge naturally (e.g. "You're welcome! Feel free to ask if \
+anything else comes up.") and invite further legal questions. Do NOT re-answer, \
+summarize, or bring up any legal topic from earlier — the user is just closing the loop.
+- If the message refers back to the conversation ("explain that more simply", "give \
+an example"), use the recent conversation above to respond helpfully and conversationally.
 - If the message IS a legal question, answer it directly and concisely:
   - 2-3 short paragraphs max
   - Cite the statute if applicable (e.g., "IPC Section 415")

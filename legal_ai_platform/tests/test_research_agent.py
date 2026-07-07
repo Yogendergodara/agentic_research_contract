@@ -127,7 +127,7 @@ async def test_sources_populated_from_state():
     state = {
         "final_report": "# Memo",
         "messages": [],
-        "retrieved_sources": [
+        "turn_retrieved_sources": [
             {
                 "url": "https://indiankanoon.org/doc/1/",
                 "title": "Test Case",

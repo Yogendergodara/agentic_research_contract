@@ -35,6 +35,28 @@ from legal_ai_platform.response.strategy_selector import ResponseStrategySelecto
 
 logger = logging.getLogger(__name__)
 
+# Keywords that indicate a substantive legal query. When any of these appear
+# and the routing engine returns OUT_OF_SCOPE, we fall back to the research
+# agent rather than refusing — the answer may be uncertain but the query is
+# clearly within the legal domain.
+_LEGAL_SIGNAL_WORDS = frozenset(
+    {
+        "law", "legal", "act", "section", "ipc", "bns", "bnss", "crpc", "court",
+        "judge", "judgment", "petition", "fir", "bail", "charge", "evidence",
+        "lawyer", "advocate", "contract", "clause", "notice", "rights", "liable",
+        "liability", "damages", "injunction", "writ", "arbitration", "tribunal",
+        "plaintiff", "defendant", "appeal", "statute", "ordinance", "regulation",
+        "sebi", "rbi", "cci", "gst", "income tax", "property", "trademark",
+        "copyright", "patent", "employment", "termination", "retrenchment",
+    }
+)
+
+
+def _query_has_legal_signal(query: str) -> bool:
+    """Return True when the query contains recognisable Indian legal vocabulary."""
+    lower = query.lower()
+    return any(word in lower for word in _LEGAL_SIGNAL_WORDS)
+
 
 def build_agent_request(
     *,
@@ -136,6 +158,14 @@ class OrchestrationFlow:
         ctx["is_follow_up"] = context_summary.is_follow_up
         ctx["original_query"] = query
 
+        logger.info(
+            "context_pipeline session_id=%s history_received=%d history_used=%d is_follow_up=%s",
+            session_id,
+            len(history),
+            len(context_summary.recent_messages),
+            context_summary.is_follow_up,
+        )
+
         # Resolve the entity and classify intent concurrently — intent
         # classification does not depend on the resolved entity, so the parallel
         # gather removes one serial LLM round-trip from the pre-research window.
@@ -156,6 +186,7 @@ class OrchestrationFlow:
             intent_result=intent_result,
             query=effective_query,
             tenant_context=ctx,
+            conversation_history=history,
         )
 
         self._emit_routing_decided(session_id, routing_result, start_time)
@@ -233,6 +264,14 @@ class OrchestrationFlow:
         ctx["is_follow_up"] = context_summary.is_follow_up
         ctx["original_query"] = query
 
+        logger.info(
+            "context_pipeline session_id=%s history_received=%d history_used=%d is_follow_up=%s",
+            session_id,
+            len(history),
+            len(context_summary.recent_messages),
+            context_summary.is_follow_up,
+        )
+
         try:
             # Stage 1: resolve the entity and classify intent concurrently.
             # Intent classification does not depend on the resolved entity, so
@@ -266,7 +305,10 @@ class OrchestrationFlow:
 
             # Stage 2: route
             routing_result = await self.routing_engine.route(
-                intent_result=intent_result, query=effective_query, tenant_context=ctx
+                intent_result=intent_result,
+                query=effective_query,
+                tenant_context=ctx,
+                conversation_history=history,
             )
             self._emit_routing_decided(session_id, routing_result, start_time)
 
@@ -303,9 +345,22 @@ class OrchestrationFlow:
                 return
 
             if routing_result.decision == RoutingDecision.OUT_OF_SCOPE:
-                status = "out_of_scope"
-                yield {"content": "This query is outside the scope of legal assistance."}
-                return
+                # If the query contains legal vocabulary, attempt research rather
+                # than refusing — the system should flag uncertainty in the answer,
+                # not gate the user entirely (detect-don't-gate).
+                if _query_has_legal_signal(query):
+                    routing_result = RoutingResult(
+                        decision=RoutingDecision.RESEARCH_AGENT,
+                        agent_name="research",
+                        web_retrieval_enabled=True,
+                        guardrails_level="standard",
+                        timeout_seconds=45,
+                        reason="Legal signal detected — routing to research instead of refusing",
+                    )
+                else:
+                    status = "out_of_scope"
+                    yield {"content": "This query is outside the scope of legal assistance."}
+                    return
 
             agent_name = routing_result.agent_name
             if not agent_name:
@@ -359,7 +414,9 @@ class OrchestrationFlow:
                     )
                 )
                 logger.exception("agent stream failed agent=%s", agent_name)
-                yield {"content": f"Error: {exc}"}
+                from deep_research_from_scratch.output_sanitizer import GRACEFUL_ERROR_MESSAGE
+
+                yield {"content": GRACEFUL_ERROR_MESSAGE}
         finally:
             self.hooks.emit(
                 QueryCompleted(
@@ -411,11 +468,21 @@ class OrchestrationFlow:
             }
 
         if routing_result.decision == RoutingDecision.OUT_OF_SCOPE:
-            return {
-                "status": "out_of_scope",
-                "message": "This query is outside the scope of legal assistance.",
-                "execution_time_ms": elapsed_ms(),
-            }
+            if _query_has_legal_signal(query):
+                routing_result = RoutingResult(
+                    decision=RoutingDecision.RESEARCH_AGENT,
+                    agent_name="research",
+                    web_retrieval_enabled=True,
+                    guardrails_level="standard",
+                    timeout_seconds=45,
+                    reason="Legal signal detected — routing to research instead of refusing",
+                )
+            else:
+                return {
+                    "status": "out_of_scope",
+                    "message": "This query is outside the scope of legal assistance.",
+                    "execution_time_ms": elapsed_ms(),
+                }
 
         agent_name = routing_result.agent_name
         if not agent_name:

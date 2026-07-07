@@ -25,6 +25,11 @@ _PLATFORM_ENV_KEYS = (
     "RETRIEVAL_SERVER_URL",
     "RETRIEVAL_TIMEOUT_SECONDS",
     "RETRIEVAL_MAX_RETRIES",
+    "DEEP_FAST_RESEARCH_MODE",
+    "ENABLE_QUERY_ROUTING",
+    "ENABLE_STATUTE_FAST_PATH",
+    "MAX_GAP_RESEARCH_ROUNDS",
+    "DEEP_SNIPPET_REFETCH_MAX",
 )
 
 
@@ -43,21 +48,26 @@ def test_config_defaults(monkeypatch):
     assert config.KEEP_RECENT_MESSAGES == 6
     assert config.SESSION_SUMMARY_THRESHOLD == 12
     assert config.SESSION_KEEP_RECENT == 6
-    assert config.MAX_RESEARCHER_ITERATIONS == 15
+    assert config.MAX_RESEARCHER_ITERATIONS == 8
     assert config.MAX_CONCURRENT_RESEARCHERS == 3
-    assert config.MAX_REVIEWER_RETRIES == 3
+    assert config.MAX_REVIEWER_RETRIES == 1
     assert config.MIN_FETCHES == 10
     assert config.MIN_PRIMARY_FETCHES == 8
     assert config.MIN_SEARCHES == 6
-    assert config.MAX_FETCH_GATE_RETRIES == 8
+    assert config.MAX_FETCH_GATE_RETRIES == 3
     assert config.FETCH_MAX_CHARS == 24000
     assert config.ALLOW_CLARIFICATION is True
     assert config.RETRIEVAL_SERVER_URL == "http://localhost:8001"
     assert config.RETRIEVAL_TIMEOUT_SECONDS == 60.0
     assert config.RETRIEVAL_MAX_RETRIES == 3
+    assert config.RETRIEVAL_MAX_CONCURRENCY == 10
     assert config.MEMORY_BACKEND == "file"
     assert config.MAX_INPUT_CHARS == 100000
     assert config.FAST_MODE_MIN_FETCHES == config.BOOTSTRAP_MIN_TARGET_FETCHES
+    assert config.ENABLE_QUERY_ROUTING is True
+    assert config.ENABLE_STATUTE_FAST_PATH is False
+    assert config.ENABLE_RETRIEVAL_CACHE is True
+    assert config.DEEP_FAST_RESEARCH_MODE is True
 
 
 def test_config_env_overrides(monkeypatch):

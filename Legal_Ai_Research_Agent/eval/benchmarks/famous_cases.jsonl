@@ -1,0 +1,5 @@
+{"query": "Ram Rahim case", "expected_entity": "Gurmeet Ram Rahim Singh", "must_not_contaminate": ["Puttaswamy"], "expected_law": null, "min_entity_confidence": 80}
+{"query": "Nirbhaya case", "expected_entity": "Mukesh", "must_not_contaminate": [], "expected_law": null, "min_entity_confidence": 80}
+{"query": "Pune Porsche case May 2024", "expected_entity": "Pune Porsche", "must_not_contaminate": [], "expected_law": "IPC", "min_entity_confidence": 70}
+{"query": "Puttaswamy privacy case", "expected_entity": "Puttaswamy", "must_not_contaminate": ["Ram Rahim"], "expected_law": null, "min_entity_confidence": 80}
+{"query": "Harshad Mehta scam", "expected_entity": "Harshad Mehta", "must_not_contaminate": [], "expected_law": null, "min_entity_confidence": 80}

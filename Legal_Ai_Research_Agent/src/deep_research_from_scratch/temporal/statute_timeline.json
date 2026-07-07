@@ -1,0 +1,48 @@
+{
+  "criminal_code_reform": {
+    "effective_date": "2024-07-01",
+    "pre_reform": ["IPC", "CrPC", "Indian Evidence Act"],
+    "post_reform": ["BNS", "BNSS", "BSA"]
+  },
+  "dpdp_act": {
+    "effective_date": "2023-08-11",
+    "statute": "Digital Personal Data Protection Act 2023"
+  },
+  "commencement_status": {
+    "Digital Personal Data Protection Act 2023": {
+      "aliases": [
+        "digital personal data protection act",
+        "dpdp act",
+        "dpdp rules",
+        "dpdp",
+        "data protection board"
+      ],
+      "in_force": false,
+      "status": "phased",
+      "enacted": "2023-08-11",
+      "rules_notified": "2025-11",
+      "note": "The DPDP Act 2023 was enacted in Aug 2023 but most substantive provisions were not in force until the DPDP Rules were notified (Nov 2025), with key obligations on a phased ~18-month commencement. The Data Protection Board is not confirmed operational. Do NOT assert active enforcement or imposed penalties without a dated source."
+    },
+    "Bharatiya Nyaya Sanhita 2023": {
+      "aliases": ["bharatiya nyaya sanhita", "bns 2023", "bns,", " bns "],
+      "in_force": true,
+      "status": "in_force",
+      "effective_date": "2024-07-01",
+      "note": "In force for offences committed on or after 1 July 2024; pre-2024 offences remain under the IPC."
+    },
+    "Bharatiya Nagarik Suraksha Sanhita 2023": {
+      "aliases": ["bharatiya nagarik suraksha sanhita", "bnss 2023", "bnss,", " bnss "],
+      "in_force": true,
+      "status": "in_force",
+      "effective_date": "2024-07-01",
+      "note": "Procedural code in force from 1 July 2024 with transitional provisions for pending matters."
+    },
+    "Bharatiya Sakshya Adhiniyam 2023": {
+      "aliases": ["bharatiya sakshya adhiniyam", "bsa 2023", "bsa,", " bsa "],
+      "in_force": true,
+      "status": "in_force",
+      "effective_date": "2024-07-01",
+      "note": "Evidence law in force from 1 July 2024."
+    }
+  }
+}
