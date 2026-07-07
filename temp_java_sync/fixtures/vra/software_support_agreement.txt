@@ -1,0 +1,46 @@
+SOFTWARE SUPPORT AGREEMENT
+
+Agreement No.: SSA-2026-TEST
+Effective Date: July 1, 2026
+
+This Software Support Agreement ("Agreement") is entered into by and between:
+
+Acme Corp Private Limited, having its registered office at 12 Market Street, Pune, Maharashtra, India (hereinafter the "Company"),
+
+and
+
+BrightPath Systems Private Limited, having its registered office at 8 Tech Lane, Bengaluru, Karnataka, India (hereinafter the "Vendor").
+
+1. Scope of Services
+
+The Vendor shall provide helpdesk support, bug fixes, and minor feature updates for the Company's internal billing software. Services shall be delivered during standard business hours, Monday through Friday.
+
+2. Term and Termination
+
+This Agreement shall commence on the Effective Date and continue for one (1) year. Either Party may terminate this Agreement upon fifteen (15) days' written notice if the other Party materially breaches this Agreement and fails to cure such breach within the notice period.
+
+3. Fees and Payment
+
+The Company shall pay the Vendor a fixed monthly fee of INR 150,000, invoiced at the start of each month. Payment is due within fifteen (15) days of invoice receipt.
+
+4. Confidentiality
+
+Each Party shall keep confidential any non-public information disclosed by the other Party and shall not share such information with third parties without prior written consent, except as required by law.
+
+5. Data Protection
+
+The Vendor shall not access, copy, or process any Personal Data belonging to the Company's customers except to the extent strictly necessary to diagnose and resolve reported support issues. The Vendor shall delete any such data promptly after issue resolution.
+
+6. Information Security
+
+The Vendor shall maintain reasonable technical safeguards, including encrypted remote access and unique login credentials for support personnel, to protect the Company's systems from unauthorized access.
+
+7. Limitation of Liability
+
+Neither Party shall be liable for indirect or consequential damages. The Vendor's total liability under this Agreement shall not exceed the fees paid in the three (3) months preceding the claim.
+
+8. Governing Law
+
+This Agreement shall be governed by the laws of India. Disputes shall be resolved by arbitration seated in Pune, Maharashtra.
+
+End of Agreement

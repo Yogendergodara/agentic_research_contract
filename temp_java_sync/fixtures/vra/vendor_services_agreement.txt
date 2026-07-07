@@ -1,0 +1,198 @@
+VENDOR SERVICES AGREEMENT
+
+Agreement No.: VSA-2026-001
+Effective Date: January 1, 2026
+
+This Vendor Services Agreement ("Agreement") is entered into by and between:
+
+ABC Technologies Private Limited, a company incorporated under the laws of India, having its registered office at 101 Business Park, Pune, Maharashtra, India (hereinafter referred to as the "Company"),
+
+and
+
+NovaTech Solutions Private Limited, a company incorporated under the laws of India, having its registered office at 55 Innovation Avenue, Bengaluru, Karnataka, India (hereinafter referred to as the "Vendor").
+
+The Company and the Vendor are individually referred to as a "Party" and collectively as the "Parties."
+
+1. Purpose
+
+The Company desires to obtain certain professional information technology and technical support services from the Vendor, and the Vendor represents that it possesses the expertise, personnel, and resources necessary to provide such services.
+
+The Parties therefore agree to enter into this Agreement under the terms and conditions set forth below.
+
+2. Scope of Services
+
+The Vendor shall provide professional services including software maintenance, technical consulting, cloud infrastructure support, system monitoring, incident resolution, and other mutually agreed information technology services.
+
+The detailed description of services, project milestones, implementation schedules, and deliverables may be documented in one or more Statements of Work ("SOW"), each of which shall become part of this Agreement upon execution by both Parties.
+
+The Vendor shall perform the Services in a professional and workmanlike manner using personnel possessing appropriate qualifications and experience.
+
+3. Term
+
+This Agreement shall commence on the Effective Date and shall remain in force for an initial period of two (2) years unless terminated earlier in accordance with this Agreement.
+
+The Agreement may be renewed upon mutual written agreement of the Parties.
+
+4. Fees and Payment
+
+The Company shall pay the Vendor the fees specified in the applicable Statement of Work.
+
+Invoices shall be submitted monthly upon completion of the applicable services.
+
+Unless otherwise agreed, payments shall be made within thirty (30) days following receipt of an undisputed invoice.
+
+The Company may withhold payment for disputed amounts until the dispute has been resolved.
+
+The Vendor shall remain solely responsible for all taxes, statutory contributions, employee compensation, insurance, and expenses associated with performing the Services unless expressly stated otherwise.
+
+5. Vendor Responsibilities
+
+The Vendor shall:
+
+perform the Services in accordance with applicable professional standards;
+
+assign suitably qualified personnel;
+
+comply with all applicable laws and regulations;
+
+promptly notify the Company of any issue materially affecting service delivery;
+
+maintain sufficient staffing to perform the Services.
+
+The Vendor shall cooperate reasonably with the Company during implementation and throughout the engagement.
+
+6. Company Responsibilities
+
+The Company shall provide reasonable cooperation necessary for the Vendor to perform the Services.
+
+Where applicable, the Company shall provide access to facilities, systems, documentation, personnel, and information reasonably necessary for service delivery.
+
+The Company shall designate a project manager responsible for coordinating communications between the Parties.
+
+7. Confidentiality
+
+Each Party acknowledges that it may receive Confidential Information belonging to the other Party.
+
+Neither Party shall disclose Confidential Information to any third party except where required by law or with the prior written consent of the disclosing Party.
+
+Confidential Information shall be used solely for purposes of performing obligations under this Agreement.
+
+These confidentiality obligations shall survive termination of this Agreement for a period of five (5) years.
+
+8. Information Security
+
+The Vendor shall implement commercially reasonable administrative, physical, and technical safeguards to protect Company Information against unauthorized access, disclosure, alteration, or destruction.
+
+The Vendor shall restrict access to Company Information to personnel who require such access for performance of the Services.
+
+The Vendor shall promptly notify the Company upon becoming aware of any security incident that materially affects Company Information.
+
+Where requested by the Company, the Vendor shall reasonably cooperate during investigations relating to security incidents.
+
+9. Data Protection
+
+Where the Vendor processes Personal Data on behalf of the Company, such processing shall be limited to the purposes necessary for performance of the Services.
+
+The Vendor shall maintain appropriate safeguards designed to protect Personal Data against unauthorized disclosure, misuse, alteration, or loss.
+
+The Vendor shall not knowingly sell or intentionally disclose Company Personal Data to unauthorized third parties.
+
+10. Intellectual Property
+
+Each Party shall retain ownership of intellectual property owned prior to the Effective Date of this Agreement.
+
+Unless otherwise agreed in writing, all reports, documentation, software customizations, configurations, and other deliverables specifically created for the Company under an executed Statement of Work shall become the property of the Company upon full payment of applicable fees.
+
+The Vendor retains ownership of its pre-existing software, tools, methodologies, templates, frameworks, and know-how.
+
+11. Compliance with Laws
+
+Each Party shall comply with all applicable laws and governmental regulations relating to the performance of this Agreement.
+
+The Vendor represents that it possesses all licenses, approvals, registrations, and authorizations reasonably necessary to perform the Services.
+
+12. Audit
+
+Upon reasonable prior notice, the Company may request documentation reasonably necessary to verify the Vendor's compliance with material contractual obligations relating to confidentiality, security, or service delivery.
+
+Such requests shall be conducted during normal business hours and in a manner intended to minimize disruption to the Vendor's business operations.
+
+13. Subcontracting
+
+The Vendor shall not subcontract any material portion of the Services without obtaining the Company's prior written consent.
+
+Where subcontractors are approved, the Vendor shall remain fully responsible for the performance of all subcontracted obligations.
+
+14. Limitation of Liability
+
+Except for liability arising from fraud, willful misconduct, gross negligence, breach of confidentiality obligations, or infringement of intellectual property rights, neither Party shall be liable for indirect, incidental, consequential, punitive, or special damages arising from this Agreement.
+
+The aggregate liability of either Party under this Agreement shall not exceed the total fees paid by the Company to the Vendor during the twelve (12) months preceding the event giving rise to the claim.
+
+15. Indemnification
+
+The Vendor shall indemnify and hold harmless the Company against third-party claims arising directly from the Vendor's negligent performance of the Services, violation of applicable law, or infringement of third-party intellectual property rights.
+
+The Company shall promptly notify the Vendor of any claim for which indemnification is sought.
+
+16. Force Majeure
+
+Neither Party shall be liable for delays or failure to perform resulting from events beyond its reasonable control, including natural disasters, war, terrorism, government restrictions, labor disputes, or widespread interruption of utilities or communication services.
+
+The affected Party shall promptly notify the other Party and use reasonable efforts to resume performance as soon as practicable.
+
+17. Termination
+
+Either Party may terminate this Agreement upon thirty (30) days' prior written notice if the other Party materially breaches this Agreement and fails to cure such breach within the notice period.
+
+Either Party may terminate this Agreement immediately upon insolvency, liquidation, bankruptcy, or cessation of business operations by the other Party.
+
+Upon termination, the Vendor shall cease performing Services except as otherwise directed by the Company and shall return Company property reasonably requested by the Company.
+
+Outstanding payment obligations accrued prior to termination shall survive termination.
+
+18. Notices
+
+Any notice required under this Agreement shall be provided in writing and delivered by hand, recognized courier service, or electronic mail to the designated representatives of each Party.
+
+Notice shall become effective upon confirmed delivery.
+
+19. Governing Law and Dispute Resolution
+
+This Agreement shall be governed by and construed in accordance with the laws of India.
+
+The Parties shall first attempt in good faith to resolve any dispute through mutual discussions.
+
+If a dispute cannot be resolved within thirty (30) days, the dispute shall be referred to arbitration in Pune, Maharashtra, in accordance with the provisions of the Arbitration and Conciliation Act, 1996.
+
+The proceedings shall be conducted in the English language.
+
+20. Miscellaneous
+
+This Agreement constitutes the complete understanding between the Parties concerning the subject matter hereof and supersedes all prior discussions, negotiations, and understandings.
+
+No amendment to this Agreement shall be effective unless made in writing and signed by authorized representatives of both Parties.
+
+If any provision of this Agreement is determined to be unenforceable, the remaining provisions shall remain in full force and effect.
+
+Failure by either Party to enforce any provision of this Agreement shall not constitute a waiver of future enforcement of that provision.
+
+21. Execution
+
+IN WITNESS WHEREOF, the Parties have caused this Agreement to be executed by their duly authorized representatives.
+
+ABC Technologies Private Limited
+
+Name: ______________________
+Title: _______________________
+Signature: __________________
+Date: _______________________
+
+NovaTech Solutions Private Limited
+
+Name: ______________________
+Title: _______________________
+Signature: __________________
+Date: _______________________
+
+End of Agreement
