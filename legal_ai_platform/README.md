@@ -1,31 +1,40 @@
 # Legal AI Platform
 
-Orchestration layer for the Legal AI system.
+**Single API gateway** for all agents (research, contract review, and future specialists).
 
 ## Architecture
 
 ```
-Client
-  ↓
-API Gateway (FastAPI)
-  ↓
-Query Orchestrator
-  ↓
-Agent Registry → Research Agent (and future agents)
-  ↓
-RetrievalMCPClient (HTTP)
-  ↓
-Legal ai Retrieval Server (/tools/*)
-  ↓
-External Sources
+Client (UI / curl / CLM)
+        ↓
+POST /query  — legal_ai_platform (:8080)   ← ONLY public entry
+        ↓
+Query Orchestrator + Task Classifier
+        ↓
+   +---------+---------+
+   |                   |
+ResearchAgent     ReviewAgent
+   |                   |
+retrieval-mcp     document-mcp
+   |                   |
+document_core (library, used by document-mcp)
 ```
 
-## Quick Start
+There is **no separate** public `/review` service. Both agents use the same gateway.
 
-1. Start the retrieval server (from `Legal ai/`):
+## Quick start
+
+1. Start MCP servers (from `Legal ai/`):
+
+   ```bash
+   docker compose up -d retrieval-mcp document-mcp
+   ```
+
+   Or locally:
 
    ```bash
    uvicorn mcp.retrieval_server.main:app --port 8001
+   uvicorn mcp.document_server.main:app --port 8003
    ```
 
 2. Install and run the platform:
@@ -66,7 +75,13 @@ External Sources
    HTTP/1.1 fallback (no TLS): set `PLATFORM_HTTP2=false` or run
    `uvicorn legal_ai_platform.gateway.app:app --host 0.0.0.0 --port 8080`.
 
-3. Submit a query (``session_id`` is created by your frontend and must be sent on every request):
+3. List registered agents:
+
+   ```bash
+   curl http://localhost:8080/agents
+   ```
+
+4. Submit a query (``session_id`` is created by your frontend and must be sent on every request):
 
    ```bash
    curl -X POST http://localhost:8080/query \
@@ -92,20 +107,52 @@ curl -X POST http://localhost:8080/query \
   -d '{"query": "It is a SaaS vendor agreement governed by Indian law", "session_id": "your-frontend-session-id"}'
 ```
 
-Sessions are held in an in-memory checkpointer, so they reset on restart. Swap
-`MemorySaver` for a persistent checkpointer (e.g. Postgres) for durability.
+## Contract review (text MVP)
 
-> `AGENT_TIMEOUT_SECONDS` (default 300) bounds a single run; set `0` to disable.
+```bash
+curl -X POST http://localhost:8080/query \
+  -H "Content-Type: application/json" \
+  -d '{
+    "task_type": "review",
+    "tenant_id": "demo",
+    "contract_title": "Vendor MSA",
+    "contract_text": "12.2 Limitation of Liability. Liability shall not exceed fees paid in the prior twelve months.",
+    "policies": [
+      {
+        "title": "Vendor Policy",
+        "text": "4. Limitation of Liability. Liability cap is twelve months of fees."
+      }
+    ],
+    "contract_type": "msa"
+  }'
+```
 
-## Adding a New Agent
+Response `artifacts.report` contains structured JSON; `output` is markdown.
 
-1. Create `agents/<name>/<name>_agent.py` inheriting from `BaseAgent`.
-2. Register it in `container.py`:
+Classifier also routes to review when `contract_text` + `policies` are present, or when the query matches review intent patterns.
 
-   ```python
-   registry.register("contract", ContractAgent(...))
-   ```
+## Environment
 
-3. Add classification rules in `orchestration/classifier.py`.
+| Variable | Default | Purpose |
+|----------|---------|---------|
+| `RETRIEVAL_SERVER_URL` | `http://localhost:8001` | Research MCP |
+| `DOCUMENT_SERVER_URL` | `http://localhost:8003` | Document MCP |
+| `AGENT_TIMEOUT_SECONDS` | `300` | Max agent runtime |
+| `DATABASE_URL` | postgres on `:5435` | Postgres session/memory backends |
+| `LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL` | — | Shared LLM credentials (research + review agents read process env) |
+| `REVIEW_LLM_API_KEY` | — | Optional review-only LLM key override |
 
-No orchestrator code changes required.
+Review pipeline flags (`REVIEW_PIPELINE_MODE`, `REVIEW_POLICY_SCOPE`, …) load from
+`review/review_agent/.env`; process env vars set here override that file. See
+`review/review_agent/.env.example` for the full list.
+
+On Windows, `Legal ai/scripts/start_legal_ai_platform.ps1` installs all four editable
+packages (document_core, review_agent, research agent, platform) and starts the gateway.
+
+## Adding a new agent
+
+1. Implement `agents/<name>/<name>_agent.py` extending `BaseAgent`.
+2. Register in `container.py`: `registry.register("task_type", agent)`.
+3. Add classifier rules in `orchestration/classifier.py` if needed.
+
+No orchestrator changes required.

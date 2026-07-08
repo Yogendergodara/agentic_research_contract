@@ -2,7 +2,7 @@
 name = "legal-ai-platform"
 version = "0.1.0"
 description = "Legal AI Platform — API Gateway, Query Orchestrator, and Agent Registry"
-requires-python = ">=3.11,<3.14"
+requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.110.0",
     "hypercorn>=0.16.0",
@@ -16,7 +16,8 @@ dependencies = [
     "bcrypt>=4.0.0",
     "sqlalchemy>=2.0.0",
     "email-validator>=2.0.0",
-    # deep_research_from_scratch: install sibling package first (see requirements-editable.txt).
+    # deep_research_from_scratch, document-core, review-agent: sibling packages,
+    # installed editable by Legal ai/scripts/start_legal_ai_platform.ps1.
     # Not listed here — pip resolves file:../ paths incorrectly when installing from repo root.
 ]
 

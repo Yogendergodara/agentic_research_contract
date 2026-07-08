@@ -2,6 +2,7 @@
 
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -22,6 +23,9 @@ class PlatformSettings(BaseSettings):
     # Legal-authority fan-out can take ~15–20s; keep above LEGAL_AUTHORITY_GLOBAL_TIMEOUT.
     retrieval_timeout_seconds: float = 60.0
     retrieval_max_retries: int = 3
+    document_server_url: str = "http://localhost:8003"
+    document_timeout_seconds: float = 60.0
+    document_max_retries: int = 3
     legal_search_backend: str = "custom"
     # Upper bound on a single agent run. 45 s enforces the <30 s target with margin.
     agent_timeout_seconds: float = 45.0
@@ -38,6 +42,16 @@ class PlatformSettings(BaseSettings):
     auth_required: bool = True
     dev_anonymous_user_id: str = "dev-anonymous"
     dev_anonymous_tenant_id: str | None = "demo-tenant"
+
+    platform_session_dir: str = "memory/sessions"
+    session_store_backend: Literal["file", "postgres"] = "file"
+    session_transcript_load_limit: int = 500
+    session_transcript_max_turns: int = 20
+    memory_store_backend: Literal["mcp", "postgres"] = "mcp"
+    platform_owns_long_term_memory: bool = True
+    platform_owns_session: bool = True
+    session_memory_max_hits: int = 5
+    session_delete_legacy_research_files: bool = True
 
 
 @lru_cache

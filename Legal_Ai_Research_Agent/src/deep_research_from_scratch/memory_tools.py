@@ -151,6 +151,12 @@ def record_transcript(
     """
     if config is not None:
         apply_config_namespace(config)
+
+    from deep_research_from_scratch.platform_session_bridge import platform_owns_session
+
+    if platform_owns_session():
+        return
+
     entry = {
         "type": role if role in TRANSCRIPT_MESSAGE_TYPES else "user",
         "uuid": str(uuid.uuid4()),

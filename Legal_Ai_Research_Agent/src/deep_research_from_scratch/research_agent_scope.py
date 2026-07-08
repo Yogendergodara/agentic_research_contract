@@ -36,6 +36,11 @@ from deep_research_from_scratch.memory_tools import (
     recall_older_session_turns,
     record_transcript,
 )
+from deep_research_from_scratch.platform_session_bridge import (
+    format_platform_session_context,
+    get_platform_session,
+    platform_owns_session,
+)
 from deep_research_from_scratch.model_config import get_chat_model, invoke_with_retry
 from deep_research_from_scratch.retrieval_bridge import set_request_context
 from deep_research_from_scratch.prompts import (
@@ -278,23 +283,36 @@ def load_memory(state: AgentState, config: RunnableConfig) -> dict:
 
     backend = get_memory_backend()
 
-    # 1. Long-term memory: index + cross-session facts relevant to this request
-    memory_index = load_memory_prompt(config)
-    longterm_hits = backend.search_longterm(latest_user_text, k=5) if latest_user_text else []
-    recalled_longterm = format_hits(longterm_hits, empty="No long-term memories matched this request.")
-
-    # 2. Bounded conversation context: recent turns first + rolled-up summary
-    session_ctx = build_session_context(session_id, config=config)
-
-    # 3. Older session turns outside the recent window (recency-weighted recall)
-    if latest_user_text:
-        relevant_older = recall_older_session_turns(
-            session_id,
-            latest_user_text,
-            exclude_recent=RECALL_EXCLUDE_RECENT,
-        )
-    else:
+    if platform_owns_session():
+        # 1. Long-term memory: platform prefetches MCP snippets when gateway-owned.
+        memory_index = load_memory_prompt()
+        session_block = get_platform_session() or {}
+        session_ctx = format_platform_session_context(session_block)
+        snippets = (session_block.get("memory_snippets") or "").strip()
+        if snippets:
+            recalled_longterm = snippets
+        else:
+            longterm_hits = backend.search_longterm(latest_user_text, k=5) if latest_user_text else []
+            recalled_longterm = format_hits(longterm_hits, empty="No long-term memories matched this request.")
         relevant_older = "None."
+    else:
+        # 1. Long-term memory: index + cross-session facts relevant to this request
+        memory_index = load_memory_prompt(config)
+        longterm_hits = backend.search_longterm(latest_user_text, k=5) if latest_user_text else []
+        recalled_longterm = format_hits(longterm_hits, empty="No long-term memories matched this request.")
+
+        # 2. Bounded conversation context: recent turns first + rolled-up summary
+        session_ctx = build_session_context(session_id, config=config)
+
+        # 3. Older session turns outside the recent window (recency-weighted recall)
+        if latest_user_text:
+            relevant_older = recall_older_session_turns(
+                session_id,
+                latest_user_text,
+                exclude_recent=RECALL_EXCLUDE_RECENT,
+            )
+        else:
+            relevant_older = "None."
 
     # IMPROVED: Only inject sections that have meaningful content
     memory_sections = [memory_index]
