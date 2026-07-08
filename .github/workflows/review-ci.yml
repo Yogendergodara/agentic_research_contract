@@ -3,23 +3,21 @@ name: Review CI
 on:
   push:
     paths:
-      - "Legal/review/**"
-      - "Legal/document_core/**"
-      - "Legal/temp_java_sync/**"
-      - "Legal/legal_ai_platform/**"
+      - "review/**"
+      - "document_core/**"
+      - "legal_ai_platform/**"
   pull_request:
     paths:
-      - "Legal/review/**"
-      - "Legal/document_core/**"
-      - "Legal/temp_java_sync/**"
-      - "Legal/legal_ai_platform/**"
+      - "review/**"
+      - "document_core/**"
+      - "legal_ai_platform/**"
 
 jobs:
   unit:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: Legal/review/review_agent
+        working-directory: review/review_agent
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -37,7 +35,7 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: Legal/review/review_agent
+        working-directory: review/review_agent
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -52,6 +50,22 @@ jobs:
         run: |
           python -m pytest tests/test_routing_golden.py -q
           python -c "from tests.test_routing_golden import assert_golden_gate; assert_golden_gate()"
+
+  platform:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: legal_ai_platform
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: |
+          pip install -e ".[dev]"
+      - name: Platform tests (orchestration + review gateway)
+        run: python -m pytest -q
 
   integration:
     runs-on: ubuntu-latest
@@ -69,9 +83,6 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
-    defaults:
-      run:
-        working-directory: Legal
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -80,7 +91,7 @@ jobs:
       - name: Install dependencies
         run: |
           pip install -e document_core
-          pip install -e review/review_agent
+          cd review/review_agent && pip install -e . && cd ../..
           pip install pytest pytest-asyncio httpx sqlalchemy psycopg2-binary pgvector
       - name: document_core integration
         env:
@@ -96,21 +107,3 @@ jobs:
           RERANKER_BACKEND: lexical
           EMBEDDING_ENABLED: "false"
         run: cd review/review_agent && python -m pytest -m integration -q
-
-  benchmark-score:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: Legal/temp_java_sync
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Install dependencies
-        run: |
-          pip install -e ../document_core
-          pip install -e ../review/review_agent
-          pip install pytest pytest-asyncio httpx
-      - name: Harness unit tests
-        run: python -m pytest tests/test_benchmark_score.py tests/test_custom_review_policy_ids.py tests/test_bootstrap_env.py tests/test_review_output_envelope.py -q

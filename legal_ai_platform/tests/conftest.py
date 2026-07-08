@@ -3,10 +3,18 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 import pytest
 from sqlalchemy import create_engine, text
+
+# "Legal ai/" hosts the mcp.document_server package imported by
+# test_review_gateway.py; it is not installed, so expose it via sys.path.
+# NOTE: this shadows the PyPI `mcp` SDK inside the test process (unused here).
+_LEGAL_AI_DIR = Path(__file__).resolve().parents[2] / "Legal ai"
+if _LEGAL_AI_DIR.is_dir() and str(_LEGAL_AI_DIR) not in sys.path:
+    sys.path.insert(0, str(_LEGAL_AI_DIR))
 
 from document_core.db.migrate import run_migrations
 from document_core.store.memory_store import reset_store, set_store

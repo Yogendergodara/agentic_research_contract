@@ -6,6 +6,18 @@ Review **logic** lives here. The **public API** is only:
 legal_ai_platform  →  POST /query  (task_type: review)
 ```
 
+## Platform integration
+
+This package is a **library** consumed by the platform via a path dependency
+(`review-agent @ file:../review/review_agent` in `legal_ai_platform/pyproject.toml`):
+
+- Entry point: `review_agent/graph/review_graph.py` → `run_review()` (async, LangGraph)
+- Platform wrapper: `legal_ai_platform/src/legal_ai_platform/agents/review/review_agent.py`
+- Registered under task_type `review` in `legal_ai_platform/src/legal_ai_platform/container.py`
+  (aliases: `contract`, `compliance`)
+- Routing rules: `legal_ai_platform/src/legal_ai_platform/orchestration/classifier.py`
+- E2E test: `legal_ai_platform/tests/test_review_gateway.py`
+
 ## Layout
 
 ```text

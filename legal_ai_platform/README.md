@@ -91,6 +91,16 @@ Classifier also routes to review when `contract_text` + `policies` are present, 
 | `RETRIEVAL_SERVER_URL` | `http://localhost:8001` | Research MCP |
 | `DOCUMENT_SERVER_URL` | `http://localhost:8003` | Document MCP |
 | `AGENT_TIMEOUT_SECONDS` | `300` | Max agent runtime |
+| `DATABASE_URL` | postgres on `:5435` | Postgres session/memory backends |
+| `LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL` | — | Shared LLM credentials (research + review agents read process env) |
+| `REVIEW_LLM_API_KEY` | — | Optional review-only LLM key override |
+
+Review pipeline flags (`REVIEW_PIPELINE_MODE`, `REVIEW_POLICY_SCOPE`, …) load from
+`review/review_agent/.env`; process env vars set here override that file. See
+`review/review_agent/.env.example` for the full list.
+
+On Windows, `Legal ai/scripts/start_legal_ai_platform.ps1` installs all four editable
+packages (document_core, review_agent, research agent, platform) and starts the gateway.
 
 ## Adding a new agent
 

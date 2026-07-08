@@ -13,7 +13,12 @@ _TEMP_JAVA = _LEGAL / "temp_java_sync"
 if str(_TEMP_JAVA) not in sys.path:
     sys.path.insert(0, str(_TEMP_JAVA))
 
-from beta_test.benchmark_score import load_gold_eval, score_section_expected  # noqa: E402
+# temp_java_sync benchmark harness is not part of this repo — skip when absent.
+_benchmark_score = pytest.importorskip(
+    "beta_test.benchmark_score", reason="temp_java_sync harness not present"
+)
+load_gold_eval = _benchmark_score.load_gold_eval
+score_section_expected = _benchmark_score.score_section_expected
 
 FIXTURES = _TEMP_JAVA / "fixtures" / "scale"
 
