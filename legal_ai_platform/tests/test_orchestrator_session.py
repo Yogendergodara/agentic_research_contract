@@ -28,7 +28,7 @@ class _StubResearchAgent(BaseAgent):
             task_type="research",
             output=f"research answer (transcript_turns={transcript_len})",
             success=True,
-            thread_id=request.thread_id,
+            session_id=request.session_id,
         )
 
 
@@ -48,7 +48,7 @@ class _StubReviewAgent(BaseAgent):
                 "policy_document_ids": ctx.get("policy_document_ids") or [],
             },
             success=True,
-            thread_id=request.thread_id,
+            session_id=request.session_id,
         )
 
 
@@ -73,14 +73,14 @@ async def test_multi_turn_transcript_grows(orchestrator: QueryOrchestrator):
         AgentRequest(query="What is limitation period?", tenant_id="demo")
     )
     assert r1.success
-    thread_id = r1.thread_id
-    assert thread_id
+    session_id = r1.session_id
+    assert session_id
 
     r2 = await orchestrator.handle(
         AgentRequest(
             query="Tell me more",
             tenant_id="demo",
-            thread_id=thread_id,
+            session_id=session_id,
         )
     )
     assert r2.success
@@ -101,7 +101,7 @@ async def test_review_then_followup_uses_matter(orchestrator: QueryOrchestrator)
         )
     )
     assert r1.success
-    thread_id = r1.thread_id
+    session_id = r1.session_id
 
     # Follow-up review without resending contract/policies — matter from session
     r2 = await orchestrator.handle(
@@ -109,7 +109,7 @@ async def test_review_then_followup_uses_matter(orchestrator: QueryOrchestrator)
             query="review again for compliance",
             task_type="review",
             tenant_id="demo",
-            thread_id=thread_id,
+            session_id=session_id,
         )
     )
     assert r2.success

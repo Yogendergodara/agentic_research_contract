@@ -80,14 +80,14 @@ def test_session_hijack_blocked(auth_client):
 
     first = client.post(
         "/query",
-        json={"query": "hello", "session_id": session_id, "task_type": ["research"]},
+        json={"query": "hello", "session_id": session_id, "task_type": "research"},
         headers={"Authorization": f"Bearer {token_b}"},
     )
     assert first.status_code in {200, 404, 500}
 
     hijack = client.post(
         "/query",
-        json={"query": "follow up", "session_id": session_id, "task_type": ["research"]},
+        json={"query": "follow up", "session_id": session_id, "task_type": "research"},
         headers={"Authorization": f"Bearer {token_a}"},
     )
     assert hijack.status_code == 403

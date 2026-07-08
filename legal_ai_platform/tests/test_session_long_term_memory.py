@@ -66,7 +66,7 @@ class _StubReviewAgent(BaseAgent):
                 "platform_owns": platform_owns,
             },
             success=True,
-            thread_id=request.thread_id,
+            session_id=request.session_id,
         )
 
 
@@ -134,7 +134,7 @@ async def test_post_turn_saves_review_to_mcp(
     assert len(memory_client.saved) == 1
     _, _, hook = memory_client.saved[0]
     assert "[review][demo]" in hook
-    assert response.thread_id in hook
+    assert response.session_id in hook
 
 
 @pytest.mark.asyncio

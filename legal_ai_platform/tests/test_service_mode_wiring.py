@@ -27,6 +27,10 @@ from legal_ai_platform.orchestration.orchestrator import QueryOrchestrator
 from legal_ai_platform.orchestration.registry import AgentRegistry
 
 
+async def _fake_health():
+    return {"status": "ok"}
+
+
 class _EchoAgent(BaseAgent):
     """Returns the user_id it received so tests can assert on it."""
 
@@ -61,6 +65,9 @@ def service_client(monkeypatch, tmp_path):
         classifier=TaskClassifier(),
         hooks=container.hooks,
     )
+    # /health checks live MCP servers; this test only cares that auth doesn't block it.
+    monkeypatch.setattr(container.retrieval_client, "health", _fake_health)
+    monkeypatch.setattr(container.document_client, "health", _fake_health)
     app.state.container = container
     yield TestClient(app)
     reset_container()
@@ -78,7 +85,7 @@ def test_body_user_id_used_when_auth_disabled(service_client):
         "/query",
         json={
             "query": "What is IPC section 420?",
-            "task_type": ["research"],
+            "task_type": "research",
             "user_id": uid,
             "tenant_id": "acme-corp",
             "role": "tenant_user",
@@ -98,7 +105,7 @@ def test_anonymous_fallback_when_no_body_user_id(service_client):
         "/query",
         json={
             "query": "What is IPC section 420?",
-            "task_type": ["research"],
+            "task_type": "research",
             "session_id": str(uuid.uuid4()),
         },
     )
@@ -119,7 +126,7 @@ def test_different_users_have_independent_sessions(service_client):
         "/query",
         json={
             "query": "query from user A",
-            "task_type": ["research"],
+            "task_type": "research",
             "user_id": "user-A",
             "session_id": shared_session,
         },
@@ -130,7 +137,7 @@ def test_different_users_have_independent_sessions(service_client):
         "/query",
         json={
             "query": "query from user B",
-            "task_type": ["research"],
+            "task_type": "research",
             "user_id": "user-B",
             "session_id": shared_session,
         },
@@ -161,7 +168,7 @@ def test_role_propagated_from_body(service_client):
             "/query",
             json={
                 "query": "test",
-                "task_type": ["research"],
+                "task_type": "research",
                 "user_id": "u1",
                 "role": role,
                 "session_id": str(uuid.uuid4()),
@@ -216,7 +223,7 @@ def test_sse_stream_in_service_mode(service_sse_client):
         "/query",
         json={
             "query": "research query",
-            "task_type": ["research"],
+            "task_type": "research",
             "user_id": "java-user-99",
             "session_id": str(uuid.uuid4()),
         },

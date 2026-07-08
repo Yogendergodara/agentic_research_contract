@@ -156,6 +156,23 @@ class DocumentMCPClient(BaseMCPClient):
         data = await self._post("/tools/register_contract", payload.model_dump(mode="json"))
         return PolicyRegistryRecord.model_validate(data)
 
+    async def list_policy_registry(
+        self,
+        tenant_id: str,
+        *,
+        kind: str | None = None,
+        index_status: str | None = None,
+    ):
+        from document_core.schemas.registry import ListPolicyRegistryResponse
+
+        payload: dict[str, Any] = {"tenant_id": tenant_id}
+        if kind is not None:
+            payload["kind"] = kind
+        if index_status is not None:
+            payload["index_status"] = index_status
+        data = await self._post("/tools/list_policy_registry", payload)
+        return ListPolicyRegistryResponse.model_validate(data)
+
     async def get_policy_by_ref(self, tenant_id: str, policy_ref: str):
         from document_core.schemas.registry import GetPolicyByRefRequest, PolicyRegistryRecord
 

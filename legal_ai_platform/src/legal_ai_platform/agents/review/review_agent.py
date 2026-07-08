@@ -48,7 +48,7 @@ class ReviewAgent(BaseAgent):
                 task_type="review",
                 success=False,
                 error="contract_text or contract_document_id is required",
-                thread_id=request.thread_id,
+                session_id=request.session_id,
             )
         if policy_source == "session" and not policy_document_ids:
             return AgentResponse(
@@ -56,7 +56,7 @@ class ReviewAgent(BaseAgent):
                 task_type="review",
                 success=False,
                 error="policy_document_ids is required when policy_source=session",
-                thread_id=request.thread_id,
+                session_id=request.session_id,
             )
 
         started = time.perf_counter()
@@ -75,7 +75,7 @@ class ReviewAgent(BaseAgent):
                 policy_type=context.get("policy_type"),
                 memory_client=memory_client,
                 memory_context=str(memory_snippets),
-                thread_id=request.thread_id,
+                thread_id=request.session_id,
             )
             report = result.get("report")
             latency_ms = (time.perf_counter() - started) * 1000
@@ -101,7 +101,7 @@ class ReviewAgent(BaseAgent):
                     "policy_document_ids": result.get("policy_document_ids", []),
                 },
                 success=True,
-                thread_id=result.get("thread_id") or request.thread_id,
+                session_id=result.get("thread_id") or request.session_id,
                 events=[
                     {
                         "latency_ms": latency_ms,
@@ -116,7 +116,7 @@ class ReviewAgent(BaseAgent):
                 task_type="review",
                 success=False,
                 error=f"preflight failed: {exc}",
-                thread_id=request.thread_id,
+                session_id=request.session_id,
             )
         except Exception as exc:  # noqa: BLE001
             return AgentResponse(
@@ -124,5 +124,5 @@ class ReviewAgent(BaseAgent):
                 task_type="review",
                 success=False,
                 error=str(exc),
-                thread_id=request.thread_id,
+                session_id=request.session_id,
             )

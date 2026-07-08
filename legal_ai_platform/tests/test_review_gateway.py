@@ -167,6 +167,7 @@ async def test_query_endpoint_routes_review(monkeypatch):
                 json={
                     "task_type": "review",
                     "tenant_id": "demo",
+                    "user_id": "svc-account",
                     "contract_title": "MSA",
                     "contract_document_id": contract_id,
                     "policy_document_ids": [policy_id],

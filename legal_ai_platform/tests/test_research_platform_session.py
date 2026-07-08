@@ -31,7 +31,7 @@ class _StubResearchAgent(BaseAgent):
                 "has_summary": bool(session.get("summary")),
             },
             success=True,
-            thread_id=request.thread_id,
+            session_id=request.session_id,
         )
 
 
@@ -60,8 +60,8 @@ async def test_research_receives_platform_session_context(orchestrator: QueryOrc
     assert r1.success
     assert r1.artifacts.get("platform_owns_session") is True
 
-    thread_id = r1.thread_id
+    session_id = r1.session_id
     r2 = await orchestrator.handle(
-        AgentRequest(query="Tell me more", tenant_id="demo", thread_id=thread_id)
+        AgentRequest(query="Tell me more", tenant_id="demo", session_id=session_id)
     )
     assert r2.artifacts.get("transcript_turns", 0) >= 2

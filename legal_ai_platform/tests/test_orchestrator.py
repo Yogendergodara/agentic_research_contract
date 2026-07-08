@@ -140,5 +140,5 @@ async def test_orchestrator_raises_when_explicit_task_type_unregistered():
     orchestrator = QueryOrchestrator(registry=registry, classifier=TaskClassifier())
     with pytest.raises(AgentNotFoundError):
         await orchestrator.handle(
-            AgentRequest(query="anything", task_type="contract", session_id=_SESSION)
+            AgentRequest(query="anything", task_type="translation", session_id=_SESSION)
         )

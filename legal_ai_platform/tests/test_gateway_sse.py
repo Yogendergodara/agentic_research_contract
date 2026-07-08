@@ -15,7 +15,6 @@ from legal_ai_platform.container import PlatformContainer, reset_container
 from legal_ai_platform.db.session import init_db
 from legal_ai_platform.gateway.app import app
 from legal_ai_platform.models.agent import AgentRequest, AgentResponse
-from legal_ai_platform.models.task_types import TaskType
 from legal_ai_platform.orchestration.classifier import TaskClassifier
 from legal_ai_platform.orchestration.orchestrator import QueryOrchestrator
 from legal_ai_platform.orchestration.registry import AgentRegistry
@@ -107,7 +106,7 @@ def _parse_sse_events(body: str) -> list[Any]:
 def test_query_returns_json_without_sse_accept_header(sse_client):
     response = sse_client.post(
         "/query",
-        json={"query": "IPC 420?", "task_type": ["research"], "session_id": _SESSION},
+        json={"query": "IPC 420?", "task_type": "research", "session_id": _SESSION},
     )
     assert response.status_code == 200
     data = response.json()
@@ -119,7 +118,7 @@ def test_query_streams_sse_with_accept_header(sse_client):
     with sse_client.stream(
         "POST",
         "/query",
-        json={"query": "privacy?", "task_type": ["research"], "session_id": _SESSION},
+        json={"query": "privacy?", "task_type": "research", "session_id": _SESSION},
         headers={"Accept": "text/event-stream"},
     ) as response:
         assert response.status_code == 200
@@ -139,7 +138,7 @@ def test_query_sse_progress_events_precede_content(sse_client):
     with sse_client.stream(
         "POST",
         "/query",
-        json={"query": "test", "task_type": ["research"], "session_id": _SESSION},
+        json={"query": "test", "task_type": "research", "session_id": _SESSION},
         headers={"Accept": "text/event-stream"},
     ) as response:
         body = "".join(response.iter_text())
@@ -161,7 +160,7 @@ def test_query_sse_always_ends_with_done(sse_client):
     with sse_client.stream(
         "POST",
         "/query",
-        json={"query": "test", "task_type": ["research"], "session_id": _SESSION},
+        json={"query": "test", "task_type": "research", "session_id": _SESSION},
         headers={"Accept": "text/event-stream"},
     ) as response:
         body = "".join(response.iter_text())
@@ -182,7 +181,7 @@ def test_query_sse_agent_not_found_emits_done(sse_client):
     with sse_client.stream(
         "POST",
         "/query",
-        json={"query": "test", "task_type": [TaskType.CONTRACT], "session_id": _SESSION},
+        json={"query": "test", "task_type": "contract", "session_id": _SESSION},
         headers={"Accept": "text/event-stream"},
     ) as response:
         body = "".join(response.iter_text())
