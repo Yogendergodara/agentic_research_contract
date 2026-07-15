@@ -1,0 +1,641 @@
+{
+  "entities": [
+    {
+      "id": "gurmeet_ram_rahim",
+      "canonical_name": "Gurmeet Ram Rahim Singh",
+      "aliases": ["Ram Rahim", "Baba Ram Rahim", "Gurmeet Ram Rahim", "Dera Sacha Sauda chief", "Dera chief"],
+      "entity_type": "person",
+      "domain": "criminal",
+      "landmark_proceedings": [
+        {"title": "2017 rape conviction", "keywords": ["rape", "conviction", "2017", "CBI"], "significance": 100},
+        {"title": "Ranjit Singh murder case", "keywords": ["Ranjit Singh", "murder"], "significance": 85},
+        {"title": "Journalist Ram Chander Chhatrapati murder", "keywords": ["Chhatrapati", "journalist"], "significance": 80}
+      ],
+      "expanded_search_terms": [
+        "Gurmeet Ram Rahim Singh conviction",
+        "Dera Sacha Sauda rape case",
+        "Ram Rahim CBI case",
+        "Baba Ram Rahim sentence"
+      ]
+    },
+    {
+      "id": "asaram_bapu",
+      "canonical_name": "Asaram Bapu",
+      "aliases": ["Asaram", "Asumal Sirumalani", "Asaram case"],
+      "entity_type": "person",
+      "domain": "criminal",
+      "landmark_proceedings": [
+        {"title": "2018 rape conviction Jodhpur", "keywords": ["rape", "Jodhpur", "2018"], "significance": 100},
+        {"title": "Surat rape case", "keywords": ["Surat", "minor"], "significance": 90}
+      ],
+      "expanded_search_terms": ["Asaram Bapu conviction", "Asaram rape case Jodhpur"]
+    },
+    {
+      "id": "nirbhaya",
+      "canonical_name": "Mukesh & Anr v State (NCT of Delhi)",
+      "aliases": ["Nirbhaya", "Nirbhaya case", "Delhi gang rape 2012", "Mukesh v State"],
+      "entity_type": "case",
+      "domain": "criminal",
+      "landmark_proceedings": [
+        {"title": "2017 death penalty confirmation", "keywords": ["death penalty", "2017"], "significance": 100}
+      ],
+      "expanded_search_terms": ["Nirbhaya case Supreme Court", "Mukesh v State NCT Delhi", "2012 Delhi gang rape"]
+    },
+    {
+      "id": "natwarlal",
+      "canonical_name": "Mithilesh Kumar Srivastava (Natwarlal)",
+      "aliases": ["Natwarlal", "Natwar Lal", "Mithilesh Kumar Srivastava"],
+      "entity_type": "person",
+      "domain": "criminal",
+      "landmark_proceedings": [
+        {"title": "Notorious conman historical figure", "keywords": ["conman", "forgery"], "significance": 70}
+      ],
+      "expanded_search_terms": ["Natwarlal conman India", "Mithilesh Kumar Srivastava"]
+    },
+    {
+      "id": "harshad_mehta",
+      "canonical_name": "Harshad Mehta Securities Scam",
+      "aliases": ["Harshad Mehta", "Harshad Mehta scam", "1992 securities scam", "stock market scam 1992"],
+      "entity_type": "scam",
+      "domain": "corporate",
+      "landmark_proceedings": [
+        {"title": "1992 securities scam", "keywords": ["securities", "1992", "SEBI"], "significance": 100}
+      ],
+      "expanded_search_terms": ["Harshad Mehta securities scam", "1992 stock market scam India"]
+    },
+    {
+      "id": "pune_porsche",
+      "canonical_name": "Pune Porsche crash case (minor)",
+      "aliases": ["Pune Porsche case", "Porsche crash Pune", "Pune minor Porsche", "Kalyani Nagar Porsche"],
+      "entity_type": "case",
+      "domain": "criminal",
+      "temporal_hint": "2024-05",
+      "landmark_proceedings": [
+        {"title": "Juvenile justice proceedings May 2024", "keywords": ["juvenile", "Porsche", "2024"], "significance": 100}
+      ],
+      "expanded_search_terms": ["Pune Porsche crash juvenile", "Kalyani Nagar accident 2024"]
+    },
+    {
+      "id": "puttaswamy",
+      "canonical_name": "Justice K.S. Puttaswamy v Union of India",
+      "aliases": ["Puttaswamy", "Puttaswamy case", "right to privacy case", "privacy judgment"],
+      "entity_type": "case",
+      "domain": "constitutional",
+      "landmark_proceedings": [
+        {"title": "2017 right to privacy", "keywords": ["privacy", "Article 21", "2017"], "significance": 100}
+      ],
+      "expanded_search_terms": ["Puttaswamy privacy judgment", "KS Puttaswamy v Union of India"]
+    },
+    {
+      "id": "kesavananda",
+      "canonical_name": "Kesavananda Bharati v State of Kerala",
+      "aliases": ["Kesavananda Bharati", "basic structure doctrine", "Kesavananda case"],
+      "entity_type": "case",
+      "domain": "constitutional",
+      "landmark_proceedings": [
+        {"title": "1973 basic structure doctrine", "keywords": ["basic structure", "1973"], "significance": 100}
+      ],
+      "expanded_search_terms": ["Kesavananda Bharati basic structure"]
+    },
+    {
+      "id": "maneka_gandhi",
+      "canonical_name": "Maneka Gandhi v Union of India",
+      "aliases": ["Maneka Gandhi case", "passport case Maneka Gandhi"],
+      "entity_type": "case",
+      "domain": "constitutional",
+      "landmark_proceedings": [
+        {"title": "1978 Article 21 expansion", "keywords": ["Article 21", "1978", "due process"], "significance": 100}
+      ],
+      "expanded_search_terms": ["Maneka Gandhi v Union of India"]
+    },
+    {
+      "id": "vodafone",
+      "canonical_name": "Vodafone International Holdings v Union of India",
+      "aliases": ["Vodafone case", "Vodafone tax case", "Vodafone Hutchison"],
+      "entity_type": "case",
+      "domain": "corporate",
+      "landmark_proceedings": [
+        {"title": "2012 retrospective taxation", "keywords": ["tax", "retrospective", "2012"], "significance": 100}
+      ],
+      "expanded_search_terms": ["Vodafone tax case Supreme Court"]
+    },
+    {
+      "id": "sahara",
+      "canonical_name": "Sahara India Real Estate Corp v SEBI",
+      "aliases": ["Sahara case", "Sahara SEBI", "Subrata Roy Sahara"],
+      "entity_type": "case",
+      "domain": "corporate",
+      "landmark_proceedings": [
+        {"title": "2012 OFCD regulatory action", "keywords": ["SEBI", "OFCD", "2012"], "significance": 100}
+      ],
+      "expanded_search_terms": ["Sahara SEBI case", "Subrata Roy"]
+    },
+    {
+      "id": "ayodhya",
+      "canonical_name": "M. Siddiq v Mahant Suresh Das (Ayodhya)",
+      "aliases": ["Ayodhya case", "Ram Janmabhoomi", "Babri Masjid case", "Ayodhya verdict"],
+      "entity_type": "case",
+      "domain": "constitutional",
+      "landmark_proceedings": [
+        {"title": "2019 Ayodhya title suit", "keywords": ["Ayodhya", "2019", "title suit"], "significance": 100}
+      ],
+      "expanded_search_terms": ["Ayodhya judgment 2019", "Ram Janmabhoomi case"]
+    },
+    {
+      "id": "adani_hindenburg",
+      "canonical_name": "Adani Group Hindenburg allegations",
+      "aliases": ["Adani Hindenburg", "Hindenburg Adani", "Adani stock crash"],
+      "entity_type": "event",
+      "domain": "corporate",
+      "landmark_proceedings": [
+        {"title": "2023 Hindenburg report", "keywords": ["Hindenburg", "2023", "SEBI"], "significance": 90}
+      ],
+      "expanded_search_terms": ["Adani Hindenburg report", "Adani SEBI investigation"]
+    },
+    {
+      "id": "dpdp_act",
+      "canonical_name": "Digital Personal Data Protection Act 2023",
+      "aliases": ["DPDP Act", "DPDP", "data protection law India", "Digital Personal Data Protection"],
+      "entity_type": "statute",
+      "domain": "data_protection",
+      "landmark_proceedings": [
+        {"title": "DPDP Act 2023", "keywords": ["DPDP", "2023", "personal data"], "significance": 100}
+      ],
+      "expanded_search_terms": ["Digital Personal Data Protection Act 2023 India"]
+    },
+    {
+      "id": "2g_spectrum",
+      "canonical_name": "2G Spectrum Scam",
+      "aliases": ["2G scam", "2G spectrum case", "A Raja 2G"],
+      "entity_type": "scam",
+      "domain": "corporate",
+      "landmark_proceedings": [
+        {"title": "CBI 2G prosecution", "keywords": ["2G", "spectrum", "CBI"], "significance": 100}
+      ],
+      "expanded_search_terms": ["2G spectrum scam India", "A Raja case"]
+    },
+    {
+      "id": "coal_allocation",
+      "canonical_name": "Coal Allocation Scam (Coalgate)",
+      "aliases": ["Coalgate", "coal scam", "coal allocation scam"],
+      "entity_type": "scam",
+      "domain": "corporate",
+      "landmark_proceedings": [
+        {"title": "2014 coal block cancellation", "keywords": ["coal", "allocation", "2014"], "significance": 100}
+      ],
+      "expanded_search_terms": ["Coalgate Supreme Court", "coal allocation scam"]
+    },
+    {
+      "id": "sabarimala",
+      "canonical_name": "Indian Young Lawyers Association v State of Kerala (Sabarimala)",
+      "aliases": ["Sabarimala case", "Sabarimala verdict", "Sabarimala women entry"],
+      "entity_type": "case",
+      "domain": "constitutional",
+      "landmark_proceedings": [
+        {"title": "2018 Sabarimala entry", "keywords": ["Sabarimala", "2018", "temple"], "significance": 100}
+      ],
+      "expanded_search_terms": ["Sabarimala judgment Supreme Court"]
+    },
+    {
+      "id": "navtej_johar",
+      "canonical_name": "Navtej Singh Johar v Union of India",
+      "aliases": ["Section 377 case", "377 decriminalisation", "Navtej Johar", "LGBT decriminalisation India"],
+      "entity_type": "case",
+      "domain": "constitutional",
+      "landmark_proceedings": [
+        {"title": "2018 Section 377 struck down", "keywords": ["377", "2018", "decriminalisation"], "significance": 100}
+      ],
+      "expanded_search_terms": ["Navtej Singh Johar Section 377"]
+    },
+    {
+      "id": "shreya_singhal",
+      "canonical_name": "Shreya Singhal v Union of India",
+      "aliases": ["Shreya Singhal", "Section 66A IT Act", "66A struck down"],
+      "entity_type": "case",
+      "domain": "constitutional",
+      "landmark_proceedings": [
+        {"title": "2015 Section 66A struck down", "keywords": ["66A", "2015", "IT Act"], "significance": 100}
+      ],
+      "expanded_search_terms": ["Shreya Singhal Section 66A"]
+    },
+    {
+      "id": "lalita_kumari",
+      "canonical_name": "Lalita Kumari v Government of UP",
+      "aliases": ["Lalita Kumari", "FIR registration mandatory", "Lalita Kumari case"],
+      "entity_type": "case",
+      "domain": "criminal",
+      "landmark_proceedings": [
+        {"title": "2014 mandatory FIR registration", "keywords": ["FIR", "2014", "CrPC"], "significance": 100}
+      ],
+      "expanded_search_terms": ["Lalita Kumari FIR registration"]
+    },
+    {
+      "id": "arnesh_kumar",
+      "canonical_name": "Arnesh Kumar v State of Bihar",
+      "aliases": ["Arnesh Kumar", "arrest guidelines", "498A arrest guidelines"],
+      "entity_type": "case",
+      "domain": "criminal",
+      "landmark_proceedings": [
+        {"title": "2014 arrest safeguards", "keywords": ["arrest", "498A", "2014"], "significance": 100}
+      ],
+      "expanded_search_terms": ["Arnesh Kumar arrest guidelines"]
+    },
+    {
+      "id": "priya_ramani",
+      "canonical_name": "Priya Ramani v M.J. Akbar",
+      "aliases": ["Priya Ramani case", "MJ Akbar defamation", "MeToo Priya Ramani"],
+      "entity_type": "case",
+      "domain": "criminal",
+      "landmark_proceedings": [
+        {"title": "2021 acquittal defamation", "keywords": ["defamation", "2021", "MeToo"], "significance": 90}
+      ],
+      "expanded_search_terms": ["Priya Ramani MJ Akbar defamation"]
+    },
+    {
+      "id": "aarushi_talwar",
+      "canonical_name": "Aarushi Talwar murder case",
+      "aliases": ["Aarushi case", "Aarushi Talwar", "Noida double murder"],
+      "entity_type": "case",
+      "domain": "criminal",
+      "landmark_proceedings": [
+        {"title": "2017 Allahabad HC acquittal", "keywords": ["Aarushi", "acquittal", "2017"], "significance": 100}
+      ],
+      "expanded_search_terms": ["Aarushi Talwar murder case", "Hemraj murder"]
+    },
+    {
+      "id": "jessica_lal",
+      "canonical_name": "State v Manu Sharma (Jessica Lal)",
+      "aliases": ["Jessica Lal case", "Jessica Lal murder", "Manu Sharma case"],
+      "entity_type": "case",
+      "domain": "criminal",
+      "landmark_proceedings": [
+        {"title": "2006 conviction Manu Sharma", "keywords": ["Jessica Lal", "2006", "murder"], "significance": 100}
+      ],
+      "expanded_search_terms": ["Jessica Lal murder case", "Manu Sharma conviction"]
+    },
+    {
+      "id": "priyadarshini_mattoo",
+      "canonical_name": "Priyadarshini Mattoo murder case",
+      "aliases": ["Priyadarshini Mattoo", "Mattoo case", "Santosh Singh Mattoo"],
+      "entity_type": "case",
+      "domain": "criminal",
+      "landmark_proceedings": [
+        {"title": "2006 SC conviction Santosh Singh", "keywords": ["Mattoo", "2006", "rape murder"], "significance": 100}
+      ],
+      "expanded_search_terms": ["Priyadarshini Mattoo case"]
+    },
+    {
+      "id": "best_bakery",
+      "canonical_name": "Best Bakery case (Zahira Habibullah)",
+      "aliases": ["Best Bakery case", "Zahira Habibullah", "Gujarat riots Best Bakery"],
+      "entity_type": "case",
+      "domain": "criminal",
+      "landmark_proceedings": [
+        {"title": "2004 retrial order", "keywords": ["Best Bakery", "2004", "retrial"], "significance": 90}
+      ],
+      "expanded_search_terms": ["Best Bakery case Gujarat"]
+    },
+    {
+      "id": "bilkis_bano",
+      "canonical_name": "Bilkis Bano case",
+      "aliases": ["Bilkis Bano", "Bilkis Yakub Rasool", "Gujarat riots Bilkis"],
+      "entity_type": "case",
+      "domain": "criminal",
+      "landmark_proceedings": [
+        {"title": "2002 gangrape conviction", "keywords": ["Bilkis", "2002", "Gujarat"], "significance": 100}
+      ],
+      "expanded_search_terms": ["Bilkis Bano case Supreme Court"]
+    },
+    {
+      "id": "sushant_singh",
+      "canonical_name": "Sushant Singh Rajput death investigation",
+      "aliases": ["Sushant Singh Rajput", "SSR case", "Sushant Rajput case"],
+      "entity_type": "event",
+      "domain": "criminal",
+      "landmark_proceedings": [
+        {"title": "2020 death CBI investigation", "keywords": ["Sushant", "2020", "CBI"], "significance": 85}
+      ],
+      "expanded_search_terms": ["Sushant Singh Rajput CBI investigation"]
+    },
+    {
+      "id": "srk_son_aryan",
+      "canonical_name": "Aryan Khan cruise drug case",
+      "aliases": ["Aryan Khan case", "Aryan Khan drug case", "Cordelia cruise case"],
+      "entity_type": "case",
+      "domain": "criminal",
+      "landmark_proceedings": [
+        {"title": "2021 NCB cruise raid", "keywords": ["Aryan Khan", "2021", "NCB"], "significance": 90}
+      ],
+      "expanded_search_terms": ["Aryan Khan NCB case", "Cordelia cruise drug"]
+    },
+    {
+      "id": "sanjay_dutt",
+      "canonical_name": "Sanjay Dutt arms case",
+      "aliases": ["Sanjay Dutt case", "Sanjay Dutt TADA", "Sanjay Dutt 1993 blasts"],
+      "entity_type": "person",
+      "domain": "criminal",
+      "landmark_proceedings": [
+        {"title": "1993 Mumbai blasts arms possession", "keywords": ["TADA", "1993", "arms"], "significance": 100}
+      ],
+      "expanded_search_terms": ["Sanjay Dutt TADA case", "Sanjay Dutt conviction"]
+    },
+    {
+      "id": "salman_khan",
+      "canonical_name": "Salman Khan hit and run case",
+      "aliases": ["Salman Khan case", "Salman Khan hit and run", "Salman Khan blackbuck"],
+      "entity_type": "person",
+      "domain": "criminal",
+      "landmark_proceedings": [
+        {"title": "2002 hit and run Bandra", "keywords": ["hit and run", "2002", "Bandra"], "significance": 95},
+        {"title": "Blackbuck poaching case", "keywords": ["blackbuck", "poaching"], "significance": 85}
+      ],
+      "expanded_search_terms": ["Salman Khan hit and run case", "Salman Khan blackbuck"]
+    },
+    {
+      "id": "indira_sawhney",
+      "canonical_name": "Indra Sawhney v Union of India",
+      "aliases": ["Mandal case", "Indra Sawhney", "creamy layer case", "reservation 50 percent"],
+      "entity_type": "case",
+      "domain": "constitutional",
+      "landmark_proceedings": [
+        {"title": "1992 Mandal commission reservations", "keywords": ["Mandal", "1992", "reservation"], "significance": 100}
+      ],
+      "expanded_search_terms": ["Indra Sawhney Mandal case"]
+    },
+    {
+      "id": "golaknath",
+      "canonical_name": "I.C. Golaknath v State of Punjab",
+      "aliases": ["Golaknath case", "fundamental rights amendment"],
+      "entity_type": "case",
+      "domain": "constitutional",
+      "landmark_proceedings": [
+        {"title": "1967 fundamental rights", "keywords": ["Golaknath", "1967", "amendment"], "significance": 95}
+      ],
+      "expanded_search_terms": ["Golaknath v State of Punjab"]
+    },
+    {
+      "id": "minerva_mills",
+      "canonical_name": "Minerva Mills v Union of India",
+      "aliases": ["Minerva Mills", "basic structure Minerva Mills"],
+      "entity_type": "case",
+      "domain": "constitutional",
+      "landmark_proceedings": [
+        {"title": "1980 basic structure reaffirmation", "keywords": ["Minerva Mills", "1980"], "significance": 100}
+      ],
+      "expanded_search_terms": ["Minerva Mills basic structure"]
+    },
+    {
+      "id": "vishaka",
+      "canonical_name": "Vishaka v State of Rajasthan",
+      "aliases": ["Vishaka guidelines", "Vishaka case", "workplace sexual harassment guidelines"],
+      "entity_type": "case",
+      "domain": "constitutional",
+      "landmark_proceedings": [
+        {"title": "1997 Vishaka guidelines", "keywords": ["Vishaka", "1997", "sexual harassment"], "significance": 100}
+      ],
+      "expanded_search_terms": ["Vishaka guidelines Supreme Court"]
+    },
+    {
+      "id": "mc_mehta",
+      "canonical_name": "M.C. Mehta v Union of India",
+      "aliases": ["MC Mehta", "MC Mehta environmental cases", "Oleum gas leak case"],
+      "entity_type": "case",
+      "domain": "constitutional",
+      "landmark_proceedings": [
+        {"title": "1987 oleum gas leak", "keywords": ["oleum", "1987", "environment"], "significance": 95}
+      ],
+      "expanded_search_terms": ["MC Mehta environmental jurisprudence"]
+    },
+    {
+      "id": "common_cause",
+      "canonical_name": "Common Cause v Union of India (passive euthanasia)",
+      "aliases": ["passive euthanasia case", "living will case", "Common Cause euthanasia"],
+      "entity_type": "case",
+      "domain": "constitutional",
+      "landmark_proceedings": [
+        {"title": "2018 passive euthanasia", "keywords": ["euthanasia", "2018", "living will"], "significance": 100}
+      ],
+      "expanded_search_terms": ["Common Cause passive euthanasia"]
+    },
+    {
+      "id": "triple_talaq",
+      "canonical_name": "Shayara Bano v Union of India",
+      "aliases": ["Triple talaq case", "Shayara Bano", "instant triple talaq"],
+      "entity_type": "case",
+      "domain": "constitutional",
+      "landmark_proceedings": [
+        {"title": "2017 triple talaq struck down", "keywords": ["triple talaq", "2017"], "significance": 100}
+      ],
+      "expanded_search_terms": ["Shayara Bano triple talaq"]
+    },
+    {
+      "id": "adhar",
+      "canonical_name": "Justice K.S. Puttaswamy v Union of India (Aadhaar)",
+      "aliases": ["Aadhaar case", "Aadhaar judgment", "Aadhaar constitutional validity"],
+      "entity_type": "case",
+      "domain": "constitutional",
+      "landmark_proceedings": [
+        {"title": "2018 Aadhaar validity", "keywords": ["Aadhaar", "2018", "biometric"], "significance": 100}
+      ],
+      "expanded_search_terms": ["Aadhaar Puttaswamy judgment"]
+    },
+    {
+      "id": "bhopal_gas",
+      "canonical_name": "Union Carbide Bhopal gas tragedy",
+      "aliases": ["Bhopal gas tragedy", "Union Carbide case", "Bhopal disaster legal"],
+      "entity_type": "event",
+      "domain": "civil",
+      "landmark_proceedings": [
+        {"title": "1984 gas leak settlement", "keywords": ["Bhopal", "1984", "Union Carbide"], "significance": 100}
+      ],
+      "expanded_search_terms": ["Bhopal gas tragedy legal case"]
+    },
+    {
+      "id": "satyam",
+      "canonical_name": "Satyam Computer Services fraud",
+      "aliases": ["Satyam scam", "Ramalinga Raju", "Satyam fraud case"],
+      "entity_type": "scam",
+      "domain": "corporate",
+      "landmark_proceedings": [
+        {"title": "2009 accounting fraud", "keywords": ["Satyam", "2009", "SEBI"], "significance": 100}
+      ],
+      "expanded_search_terms": ["Satyam scam Ramalinga Raju"]
+    },
+    {
+      "id": "pnb_nirav",
+      "canonical_name": "PNB-Nirav Modi fraud",
+      "aliases": ["Nirav Modi case", "PNB fraud", "Nirav Modi scam", "Mehul Choksi PNB"],
+      "entity_type": "scam",
+      "domain": "corporate",
+      "landmark_proceedings": [
+        {"title": "2018 PNB LOU fraud", "keywords": ["PNB", "Nirav Modi", "2018"], "significance": 100}
+      ],
+      "expanded_search_terms": ["PNB Nirav Modi fraud case"]
+    },
+    {
+      "id": "icici_chanda",
+      "canonical_name": "ICICI Bank-Chanda Kochhar case",
+      "aliases": ["Chanda Kochhar case", "ICICI Kochhar", "Videocon ICICI loan"],
+      "entity_type": "case",
+      "domain": "corporate",
+      "landmark_proceedings": [
+        {"title": "2018 conflict of interest probe", "keywords": ["ICICI", "Kochhar", "Videocon"], "significance": 85}
+      ],
+      "expanded_search_terms": ["Chanda Kochhar ICICI case"]
+    },
+    {
+      "id": "yes_bank",
+      "canonical_name": "Yes Bank Rana Kapoor case",
+      "aliases": ["Yes Bank case", "Rana Kapoor", "Yes Bank fraud"],
+      "entity_type": "case",
+      "domain": "corporate",
+      "landmark_proceedings": [
+        {"title": "2020 RBI moratorium", "keywords": ["Yes Bank", "2020", "RBI"], "significance": 90}
+      ],
+      "expanded_search_terms": ["Yes Bank Rana Kapoor ED case"]
+    },
+    {
+      "id": "ilfs",
+      "canonical_name": "IL&FS default crisis",
+      "aliases": ["ILFS crisis", "IL&FS default", "ILFS case"],
+      "entity_type": "event",
+      "domain": "corporate",
+      "landmark_proceedings": [
+        {"title": "2018 NBFC default", "keywords": ["ILFS", "2018", "default"], "significance": 95}
+      ],
+      "expanded_search_terms": ["ILFS default NCLT"]
+    },
+    {
+      "id": "farm_laws",
+      "canonical_name": "Farm laws protest and repeal",
+      "aliases": ["farm laws", "farmers protest", "three farm laws"],
+      "entity_type": "event",
+      "domain": "statutory",
+      "landmark_proceedings": [
+        {"title": "2020-21 farmers protest", "keywords": ["farm laws", "2020", "repeal"], "significance": 90}
+      ],
+      "expanded_search_terms": ["farm laws repeal India 2021"]
+    },
+    {
+      "id": "citizenship_amendment",
+      "canonical_name": "Citizenship Amendment Act 2019",
+      "aliases": ["CAA", "CAA protests", "Citizenship Amendment Act", "NRC CAA"],
+      "entity_type": "statute",
+      "domain": "constitutional",
+      "landmark_proceedings": [
+        {"title": "2019 CAA enactment", "keywords": ["CAA", "2019", "citizenship"], "significance": 95}
+      ],
+      "expanded_search_terms": ["Citizenship Amendment Act 2019 legal challenge"]
+    },
+    {
+      "id": "article_370",
+      "canonical_name": "In Re Article 370 (Kashmir)",
+      "aliases": ["Article 370 abrogation", "370 case", "Kashmir special status case"],
+      "entity_type": "case",
+      "domain": "constitutional",
+      "landmark_proceedings": [
+        {"title": "2023 Article 370 validity", "keywords": ["370", "2023", "Jammu Kashmir"], "significance": 100}
+      ],
+      "expanded_search_terms": ["Article 370 abrogation Supreme Court 2023"]
+    },
+    {
+      "id": "same_sex_marriage",
+      "canonical_name": "Supriyo v Union of India (same-sex marriage)",
+      "aliases": ["same sex marriage case", "Supriyo case", "marriage equality India"],
+      "entity_type": "case",
+      "domain": "constitutional",
+      "landmark_proceedings": [
+        {"title": "2023 marriage equality petition", "keywords": ["same sex", "2023", "marriage"], "significance": 95}
+      ],
+      "expanded_search_terms": ["Supriyo same sex marriage Supreme Court"]
+    },
+    {
+      "id": "electoral_bonds",
+      "canonical_name": "Association for Democratic Reforms v Union of India (Electoral Bonds)",
+      "aliases": ["electoral bonds case", "electoral bonds struck down", "ADR electoral bonds"],
+      "entity_type": "case",
+      "domain": "constitutional",
+      "landmark_proceedings": [
+        {"title": "2024 electoral bonds struck down", "keywords": ["electoral bonds", "2024"], "significance": 100}
+      ],
+      "expanded_search_terms": ["electoral bonds Supreme Court 2024"]
+    },
+    {
+      "id": "neet_pg",
+      "canonical_name": "NEET-PG exam controversy",
+      "aliases": ["NEET PG leak", "NEET paper leak", "NEET exam fraud"],
+      "entity_type": "event",
+      "domain": "criminal",
+      "landmark_proceedings": [
+        {"title": "NEET examination malpractice", "keywords": ["NEET", "paper leak", "exam"], "significance": 85}
+      ],
+      "expanded_search_terms": ["NEET paper leak case India"]
+    },
+    {
+      "id": "uapa",
+      "canonical_name": "Unlawful Activities Prevention Act",
+      "aliases": ["UAPA", "UAPA bail", "terror law India"],
+      "entity_type": "statute",
+      "domain": "criminal",
+      "landmark_proceedings": [
+        {"title": "UAPA bail jurisprudence", "keywords": ["UAPA", "bail", "terror"], "significance": 90}
+      ],
+      "expanded_search_terms": ["UAPA bail Supreme Court"]
+    },
+    {
+      "id": "bns_ipc",
+      "canonical_name": "Bharatiya Nyaya Sanhita (BNS) replacing IPC",
+      "aliases": ["BNS", "Bharatiya Nyaya Sanhita", "IPC replaced BNS", "new criminal laws India"],
+      "entity_type": "statute",
+      "domain": "statutory",
+      "landmark_proceedings": [
+        {"title": "BNS effective 1 July 2024", "keywords": ["BNS", "2024", "IPC"], "significance": 100}
+      ],
+      "expanded_search_terms": ["BNS IPC replacement 2024"]
+    },
+    {
+      "id": "praful_b_desai",
+      "canonical_name": "Praful B. Desai v. State of Maharashtra",
+      "aliases": ["Praful B Desai", "Praful Desai video conferencing", "video conferencing witness case"],
+      "entity_type": "case",
+      "domain": "criminal_procedure",
+      "landmark_proceedings": [
+        {"title": "Video conferencing for witness examination", "keywords": ["video conferencing", "witness", "evidence"], "significance": 100}
+      ],
+      "expanded_search_terms": ["Praful B Desai video conferencing Supreme Court"]
+    },
+    {
+      "id": "kailash_nath_associates",
+      "canonical_name": "Kailash Nath Associates v. Delhi Development Authority",
+      "aliases": ["Kailash Nath Associates", "Kailash Nath DDA", "section 74 liquidated damages"],
+      "entity_type": "case",
+      "domain": "contract",
+      "landmark_proceedings": [
+        {"title": "Liquidated damages under Contract Act s.74", "keywords": ["liquidated damages", "section 74", "genuine pre-estimate"], "significance": 100}
+      ],
+      "expanded_search_terms": ["Kailash Nath Associates v DDA section 74"]
+    },
+    {
+      "id": "sbi_ramakrishnan",
+      "canonical_name": "State Bank of India v. V. Ramakrishnan",
+      "aliases": ["SBI v Ramakrishnan", "SBI Ramakrishnan", "guarantor moratorium"],
+      "entity_type": "case",
+      "domain": "insolvency",
+      "landmark_proceedings": [
+        {"title": "Personal guarantor and IBC moratorium", "keywords": ["guarantor", "moratorium", "IBC"], "significance": 100}
+      ],
+      "expanded_search_terms": ["SBI v Ramakrishnan personal guarantor moratorium"]
+    },
+    {
+      "id": "lalit_kumar_jain",
+      "canonical_name": "Lalit Kumar Jain v. Union of India",
+      "aliases": ["Lalit Kumar Jain", "personal guarantor IBC constitutionality"],
+      "entity_type": "case",
+      "domain": "insolvency",
+      "landmark_proceedings": [
+        {"title": "Personal guarantor IBC provisions upheld", "keywords": ["personal guarantor", "IBC", "Lalit Kumar Jain"], "significance": 100}
+      ],
+      "expanded_search_terms": ["Lalit Kumar Jain v Union of India personal guarantor"]
+    }
+  ]
+}

@@ -1,0 +1,976 @@
+
+"""File-based Memory and Session Tools.
+
+Python port of the TypeScript memory architecture (`sessionStorage.ts` +
+`memdir.ts`). Provides two of the three memory layers in plain files:
+
+- Layer 2 (Session memory): append-only JSONL transcript per session, one file
+  per ``session_id`` -- the equivalent of ``sessionStorage.ts``.
+- Layer 3 (Long-term memory): a ``MEMORY.md`` index plus linked detail files,
+  with context-window-protecting truncation -- the equivalent of ``memdir.ts``.
+
+The tools (`save_memory`, `search_memory`, `get_conversation_memory`,
+`record_message`) are LangChain tools that can be bound to any agent. The
+session id is read from the LangGraph ``RunnableConfig`` (``thread_id``), so it
+plays nicely with checkpointed graphs while remaining pure-file underneath.
+"""
+
+import json
+import logging
+import os
+import re
+import threading
+import uuid
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+
+from typing_extensions import List
+
+logger = logging.getLogger(__name__)
+
+# Per-path locks for file writes. Using one lock per file path prevents
+# parallel sub-agents writing the same file from interleaving, while allowing
+# unrelated sessions to write concurrently without blocking each other.
+_file_locks: dict[str, threading.Lock] = {}
+_file_locks_lock = threading.Lock()
+
+
+def _get_file_lock(path: str) -> threading.Lock:
+    """Return a per-path threading.Lock, creating it on first use."""
+    with _file_locks_lock:
+        if path not in _file_locks:
+            _file_locks[path] = threading.Lock()
+        return _file_locks[path]
+
+from langchain_core.messages import (
+    HumanMessage,
+    RemoveMessage,
+    SystemMessage,
+    ToolMessage,
+    get_buffer_string,
+)
+from langchain_core.runnables import RunnableConfig
+from langchain_core.tools import tool
+from pydantic import BaseModel, Field
+
+from deep_research_from_scratch.memory_store import (
+    ENTRYPOINT_NAME,
+    append_index_pointer,
+    split_query_terms,
+)
+
+from deep_research_from_scratch.config import config
+from deep_research_from_scratch.memory_namespace import (
+    MemoryNamespace,
+    apply_config_namespace,
+    get_active_namespace,
+    resolve_memory_paths,
+)
+
+MAX_ENTRYPOINT_LINES = config.MAX_ENTRYPOINT_LINES
+MAX_ENTRYPOINT_BYTES = config.MAX_ENTRYPOINT_BYTES
+
+# Message types that participate in the persistent transcript (isTranscriptMessage)
+TRANSCRIPT_MESSAGE_TYPES = {"user", "assistant", "attachment", "system"}
+
+
+def get_memory_root() -> Path:
+    """Resolve the root directory that holds all memory + session files.
+
+    Configurable via the ``DEEP_RESEARCH_MEMORY_DIR`` environment variable;
+    defaults to a ``./memory`` folder in the current working directory.
+
+    Returns:
+        Path to the memory root (created if missing).
+    """
+    root = Path(os.environ.get("DEEP_RESEARCH_MEMORY_DIR", "memory")).resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    return root
+
+
+def get_auto_mem_path(namespace: MemoryNamespace | None = None) -> Path:
+    """Directory holding MEMORY.md and linked long-term memory files."""
+    ns = namespace or get_active_namespace()
+    paths = resolve_memory_paths(ns, memory_root=get_memory_root())
+    paths.auto_dir.mkdir(parents=True, exist_ok=True)
+    return paths.auto_dir
+
+
+def get_sessions_dir(namespace: MemoryNamespace | None = None) -> Path:
+    """Directory holding per-session JSONL transcripts."""
+    ns = namespace or get_active_namespace()
+    paths = resolve_memory_paths(ns, memory_root=get_memory_root())
+    paths.sessions_dir.mkdir(parents=True, exist_ok=True)
+    return paths.sessions_dir
+
+
+# ===== SESSION ID RESOLUTION =====
+
+def get_session_id(config: RunnableConfig | None) -> str:
+    """Extract the session id from a LangGraph config (``thread_id``).
+
+    Args:
+        config: The RunnableConfig passed to the tool/node. ``thread_id`` under
+            ``configurable`` is used as the session id (the equivalent of
+            ``getSessionId()`` in the TS code).
+
+    Returns:
+        The session id string, or ``"default"`` when none is supplied.
+    """
+    if config and "configurable" in config:
+        return config["configurable"].get("thread_id", "default")
+    return "default"
+
+
+# ===== 1. SESSION STORAGE (ported from sessionStorage.ts) =====
+
+def get_transcript_path(session_id: str) -> Path:
+    """Path to the JSONL transcript file for a session."""
+    return get_sessions_dir() / f"{session_id}.jsonl"
+
+
+def is_transcript_message(entry: dict) -> bool:
+    """Whether an entry should be persisted in the transcript history."""
+    return entry.get("type") in TRANSCRIPT_MESSAGE_TYPES
+
+
+def record_transcript(
+    session_id: str, role: str, content: str, config: RunnableConfig | None = None
+) -> None:
+    """Append a single message to the session's JSONL transcript.
+
+    This is the file-based equivalent of ``recordTranscript`` -- an append-only
+    log so the full history is never lost, even when the in-context window is
+    later compacted.
+
+    Args:
+        session_id: The session/thread id.
+        role: Message role, e.g. ``"user"`` or ``"assistant"``.
+        content: Message text content.
+    """
+    if config is not None:
+        apply_config_namespace(config)
+
+    from deep_research_from_scratch.platform_session_bridge import platform_owns_session
+
+    if platform_owns_session():
+        return
+
+    entry = {
+        "type": role if role in TRANSCRIPT_MESSAGE_TYPES else "user",
+        "uuid": str(uuid.uuid4()),
+        "timestamp": datetime.now().isoformat(),
+        "sessionId": session_id,
+        "message": {"role": role, "content": content},
+    }
+    if not is_transcript_message(entry):
+        return
+    path = get_transcript_path(session_id)
+    with _get_file_lock(str(path)):
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry) + "\n")
+
+
+def load_transcript(session_id: str) -> List[dict]:
+    """Read back a session's full transcript from its JSONL file.
+
+    Args:
+        session_id: The session/thread id.
+
+    Returns:
+        List of message entries (empty list if the session has no history).
+    """
+    path = get_transcript_path(session_id)
+    if not path.exists():
+        return []
+    messages: List[dict] = []
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                entry = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if is_transcript_message(entry):
+                messages.append(entry)
+    return messages
+
+
+# ===== 2. LONG-TERM MEMORY INDEX (ported from memdir.ts) =====
+
+@dataclass
+class EntrypointTruncation:
+    content: str
+    line_count: int
+    byte_count: int
+    was_line_truncated: bool
+    was_byte_truncated: bool
+
+
+def truncate_entrypoint_content(raw: str) -> EntrypointTruncation:
+    """Truncate MEMORY.md content to line/byte limits to protect the context window.
+
+    Direct port of ``truncateEntrypointContent``: the index is injected into the
+    system prompt every turn, so it must stay small. Details live in linked
+    files the agent reads on demand.
+
+    Args:
+        raw: Raw MEMORY.md content.
+
+    Returns:
+        EntrypointTruncation with the (possibly truncated) content and flags.
+    """
+    trimmed = raw.strip()
+    content_lines = trimmed.split("\n")
+    line_count = len(content_lines)
+    byte_count = len(trimmed)
+
+    was_line_truncated = line_count > MAX_ENTRYPOINT_LINES
+    was_byte_truncated = byte_count > MAX_ENTRYPOINT_BYTES
+
+    if not was_line_truncated and not was_byte_truncated:
+        return EntrypointTruncation(
+            content=trimmed,
+            line_count=line_count,
+            byte_count=byte_count,
+            was_line_truncated=False,
+            was_byte_truncated=False,
+        )
+
+    truncated = (
+        "\n".join(content_lines[:MAX_ENTRYPOINT_LINES])
+        if was_line_truncated
+        else trimmed
+    )
+
+    if len(truncated) > MAX_ENTRYPOINT_BYTES:
+        cut_at = truncated.rfind("\n", 0, MAX_ENTRYPOINT_BYTES)
+        truncated = truncated[: cut_at if cut_at > 0 else MAX_ENTRYPOINT_BYTES]
+
+    return EntrypointTruncation(
+        content=truncated + f"\n\n> WARNING: {ENTRYPOINT_NAME} truncated. Keep index concise.",
+        line_count=line_count,
+        byte_count=byte_count,
+        was_line_truncated=was_line_truncated,
+        was_byte_truncated=was_byte_truncated,
+    )
+
+
+def build_memory_lines(display_name: str, memory_dir: Path) -> List[str]:
+    """Build the instructions block telling the LLM how to use file memory.
+
+    Port of ``buildMemoryLines``.
+    """
+    return [
+        f"# {display_name}",
+        "",
+        f"You have a persistent, file-based memory system at `{memory_dir}`.",
+        "",
+        "Use this memory system to save information about the user, preferences, "
+        "and long-term project contexts.",
+        "",
+        "## How to save memories",
+        "Step 1: Write details to its own file (e.g. `user_preferences.md`) via `save_memory`.",
+        f"Step 2: A pointer is added in `{ENTRYPOINT_NAME}` in the format: "
+        "`- [Title](file.md) - one-line hook`.",
+        "- Keep memory organized semantically.",
+        "- Update or delete memories if they become wrong or outdated.",
+        "- Do not write duplicate memories.",
+        "- Use `search_memory` to recall details before answering.",
+    ]
+
+
+def build_memory_prompt(display_name: str = "auto memory", memory_dir: Path | None = None) -> str:
+    """Build the full memory prompt including current MEMORY.md content.
+
+    Port of ``buildMemoryPrompt``.
+    """
+    memory_dir = memory_dir or get_auto_mem_path()
+    entrypoint = memory_dir / ENTRYPOINT_NAME
+
+    entrypoint_content = ""
+    if entrypoint.exists():
+        entrypoint_content = entrypoint.read_text(encoding="utf-8")
+
+    lines = build_memory_lines(display_name, memory_dir)
+
+    if entrypoint_content.strip():
+        t = truncate_entrypoint_content(entrypoint_content)
+        lines += [f"## {ENTRYPOINT_NAME}", "", t.content]
+    else:
+        lines += [
+            f"## {ENTRYPOINT_NAME}",
+            "",
+            f"Your {ENTRYPOINT_NAME} is empty. Save new memories here.",
+        ]
+
+    return "\n".join(lines)
+
+
+def load_memory_prompt(config: RunnableConfig | None = None) -> str:
+    """Load the unified memory prompt for insertion into the system prompt.
+
+    Port of ``loadMemoryPrompt`` -- call this inside a node and prepend the
+    result to the system prompt so the agent always sees its memory index.
+    Loads both user-scoped and project-scoped MEMORY.md when a project_id is set.
+    """
+    if config is not None:
+        apply_config_namespace(config)
+
+    user_prompt = build_memory_prompt(display_name="auto memory", memory_dir=get_auto_mem_path())
+
+    # Project-scoped memory: load alongside user memory when project_id is present
+    from deep_research_from_scratch.memory_namespace import get_active_namespace, resolve_memory_paths
+    ns = get_active_namespace()
+    paths = resolve_memory_paths(ns, memory_root=get_memory_root())
+    if paths.project_auto_dir is not None and paths.project_auto_dir.exists():
+        project_prompt = build_memory_prompt(
+            display_name="project memory", memory_dir=paths.project_auto_dir
+        )
+        return user_prompt + "\n\n### Project Memory\n" + project_prompt
+
+    return user_prompt
+
+
+# ===== 3. MEMORY TOOLS =====
+# NOTE: The agent-facing long-term memory tools ``save_memory`` / ``search_memory``
+# now live in ``memory_mcp_tools`` and route through the infra retrieval MCP
+# server (``/tools/memory/*``). The file helpers below remain the on-disk
+# implementation: they back the MCP server's memory store and the graph's
+# ``load_memory`` node, all sharing one ``DEEP_RESEARCH_MEMORY_DIR``.
+
+# ===== 3b. LEGAL LONG-TERM MEMORY TOOLS =====
+# These keep the original tool names so existing legal agents/prompts that call
+# ``read_legal_memories`` / ``update_legal_memory`` keep working. They share the
+# same MEMORY.md index + memory directory.
+
+class UpdateMemorySchema(BaseModel):
+    file_name: str = Field(
+        description="The target file name, e.g., 'client_acme.md' or 'tax_limits_2024.md'"
+    )
+    topic: str = Field(
+        description="A short 1-line title for the index, e.g., 'Acme Corp Corporate Info'"
+    )
+    content: str = Field(
+        description="The complete markdown contents of the memory file containing facts and notes."
+    )
+
+
+@tool("read_legal_memories")
+def read_legal_memories() -> str:
+    """Read the central MEMORY.md index of long-term legal facts and client profiles."""
+    entrypoint = get_auto_mem_path() / ENTRYPOINT_NAME
+    if not entrypoint.exists():
+        return f"Your {ENTRYPOINT_NAME} is empty. Save new memories with update_legal_memory."
+    content = entrypoint.read_text(encoding="utf-8")
+    return truncate_entrypoint_content(content).content
+
+
+@tool("update_legal_memory", args_schema=UpdateMemorySchema)
+def update_legal_memory(file_name: str, topic: str, content: str, scope: str = "user") -> str:
+    """Create or update a long-term legal memory file and register it in MEMORY.md.
+
+    Args:
+        file_name: Target file name, e.g. 'client_acme.md'.
+        topic: Short 1-line title for the index.
+        content: Complete markdown contents of the memory file.
+        scope: 'user' (default) for personal memory, 'project' to save under the active project.
+    """
+    safe_name = re.sub(r"[^a-zA-Z0-9_\-\.]", "", file_name)
+    if not safe_name.endswith(".md"):
+        safe_name += ".md"
+
+    if scope == "project":
+        from deep_research_from_scratch.memory_namespace import get_active_namespace, resolve_memory_paths
+        ns = get_active_namespace()
+        paths = resolve_memory_paths(ns, memory_root=get_memory_root())
+        memory_dir = paths.project_auto_dir or get_auto_mem_path()
+    else:
+        memory_dir = get_auto_mem_path()
+
+    memory_dir.mkdir(parents=True, exist_ok=True)
+    target_file = memory_dir / safe_name
+    try:
+        target_file.write_text(content, encoding="utf-8")
+        append_index_pointer(memory_dir, topic, safe_name, "Persistent legal facts.")
+        return f"Success: Memory written to {safe_name} and pointer ensured in {ENTRYPOINT_NAME}."
+    except Exception as e:
+        return f"Error updating memory: {str(e)}"
+
+
+@tool(parse_docstring=True)
+def get_conversation_memory(session_id: str, limit: int = 20, config: RunnableConfig = None) -> str:
+    """Retrieve past messages from the current (or a given) conversation session.
+
+    Reads the append-only JSONL transcript for the session. Pass an empty
+    ``session_id`` to use the active session from the runtime config.
+
+    Args:
+        session_id: The session id to load. Empty string uses the active session.
+        limit: Maximum number of most-recent messages to return.
+
+    Returns:
+        Formatted recent conversation history, or a note that none exists.
+    """
+    sid = session_id or get_session_id(config)
+    if config is not None:
+        apply_config_namespace(config)
+    messages = load_transcript(sid)
+    if not messages:
+        return f"No conversation history for session '{sid}'."
+
+    recent = messages[-limit:]
+    lines = [f"Conversation history for session '{sid}' (last {len(recent)} messages):", ""]
+    for m in recent:
+        msg = m.get("message", {})
+        role = msg.get("role", m.get("type", "unknown"))
+        text = msg.get("content", "")
+        if isinstance(text, str):
+            lines.append(f"[{role}] {text}")
+    return "\n".join(lines)
+
+
+@tool(parse_docstring=True)
+def record_message(role: str, content: str, config: RunnableConfig = None) -> str:
+    """Persist a single message to the current session's transcript log.
+
+    Append-only write to the session JSONL file (file-based equivalent of
+    ``recordTranscript``). The session id comes from the runtime config.
+
+    Args:
+        role: The message role, e.g. ``"user"`` or ``"assistant"``.
+        content: The message text to persist.
+
+    Returns:
+        Confirmation that the message was recorded.
+    """
+    sid = get_session_id(config)
+    if config is not None:
+        apply_config_namespace(config)
+    record_transcript(sid, role, content)
+    return f"Message recorded to session '{sid}'."
+
+
+# ===== 4. CONTEXT COMPACTION (long-chat memory conservation) =====
+# Python equivalent of the `snipReplay` + `recordContextCollapseCommit` logic in
+# QueryEngine.ts / sessionStorage.ts. When a conversation grows too long, we
+# summarize the oldest messages into a single running summary and drop them from
+# the active context window -- while the FULL history stays safe in the JSONL
+# transcript on disk. This is how a long chat "keeps its memory" without ever
+# blowing the model's token limit.
+
+# How many messages must accumulate before we compact.
+COMPACT_THRESHOLD = config.COMPACT_THRESHOLD
+# How many of the most-recent messages to keep verbatim after compaction.
+KEEP_RECENT_MESSAGES = config.KEEP_RECENT_MESSAGES
+
+COMPACT_PROMPT = (
+    "You are compacting a long conversation to conserve the context window. "
+    "Summarize the following messages into a concise but complete set of durable "
+    "notes that preserve: the user's CURRENT goals (from the most recent messages), "
+    "key facts and entities for the active topic, decisions made, and any open/"
+    "unfinished tasks. If the user switched to a new legal topic, drop details about "
+    "the old topic. Write in third person."
+)
+
+
+def should_compact(messages: list) -> bool:
+    """Whether the conversation is long enough to warrant compaction."""
+    return len(messages) > COMPACT_THRESHOLD
+
+
+def record_compact_boundary(session_id: str, compacted_message_count: int) -> None:
+    """Write a compaction checkpoint marker to the session transcript.
+
+    File-based equivalent of ``recordContextCollapseCommit`` -- records that a
+    compaction happened so the on-disk history reflects the boundary, even
+    though the in-context messages were collapsed.
+    """
+    entry = {
+        "type": "system",
+        "subtype": "compact_boundary",
+        "uuid": str(uuid.uuid4()),
+        "timestamp": datetime.now().isoformat(),
+        "sessionId": session_id,
+        "compactMetadata": {"compactedMessageCount": compacted_message_count},
+    }
+    path = get_transcript_path(session_id)
+    with _get_file_lock(str(path)):
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry) + "\n")
+
+
+def _safe_compaction_cut(messages: list, keep_recent: int) -> int:
+    """Find a cut index that keeps ~``keep_recent`` messages WITHOUT splitting a
+    tool-call/tool-result pair.
+
+    Removing an ``AIMessage`` that carries ``tool_calls`` while keeping its
+    matching ``ToolMessage`` (or vice-versa) produces an invalid request that
+    most LLM providers reject ("tool_call_ids did not have response messages").
+    We therefore push the boundary forward past any leading ``ToolMessage`` in
+    the kept window, so each tool group stays wholly on one side of the cut.
+
+    Returns:
+        The index ``cut`` such that ``messages[:cut]`` is summarized/dropped and
+        ``messages[cut:]`` is kept verbatim.
+    """
+    cut = max(0, len(messages) - keep_recent)
+    # The kept window must not begin with an orphaned tool result.
+    while cut < len(messages) and isinstance(messages[cut], ToolMessage):
+        cut += 1
+    return cut
+
+
+def compact_message_list(
+    messages: list,
+    *,
+    keep_recent: int = KEEP_RECENT_MESSAGES,
+    threshold: int = COMPACT_THRESHOLD,
+    session_id: str | None = None,
+    summary_label: str = "Conversation summary so far",
+) -> list:
+    """Tool-call-aware compaction for any agent message list.
+
+    Summarizes the oldest messages into one rolling ``SystemMessage`` and returns
+    ``[RemoveMessage(...), ..., SystemMessage(summary)]`` to splice into state via
+    an ``add_messages`` reducer. Returns ``[]`` when compaction is not needed.
+
+    Unlike a naive tail-trim, this respects tool-call/result pairing (see
+    :func:`_safe_compaction_cut`) so it is safe to run inside agent loops whose
+    histories contain ``AIMessage`` tool calls and ``ToolMessage`` results. The
+    text to summarize is flattened with ``get_buffer_string`` so the summarizer
+    request itself never carries dangling tool calls.
+    """
+    if len(messages) <= threshold:
+        return []
+
+    cut = _safe_compaction_cut(messages, keep_recent)
+    to_summarize = messages[:cut]
+    if not to_summarize:
+        return []
+
+    # Lazy import so the module loads without API keys configured.
+    from deep_research_from_scratch.model_config import get_chat_model
+
+    model = get_chat_model("summarizer")
+    convo_text = get_buffer_string(to_summarize)
+    summary_resp = model.invoke([
+        SystemMessage(content=COMPACT_PROMPT),
+        HumanMessage(content=convo_text),
+    ])
+    summary_text = getattr(summary_resp, "content", str(summary_resp))
+
+    if session_id:
+        record_compact_boundary(session_id, len(to_summarize))
+        # Sync the summary into the rolling summary file so build_session_context()
+        # injects the compacted view on subsequent JSONL-based turns.
+        save_session_summary(session_id, summary_text, len(to_summarize))
+
+    removals = [
+        RemoveMessage(id=m.id)
+        for m in to_summarize
+        if getattr(m, "id", None) is not None
+    ]
+    summary_msg = SystemMessage(content=f"[{summary_label}]\n{summary_text}")
+    return [*removals, summary_msg]
+
+
+def compact_conversation(state: dict, config: RunnableConfig = None) -> dict:
+    """LangGraph node: summarize + drop old messages when the chat gets long.
+
+    Use as a node before your LLM-call node. Returns a state update that removes
+    the oldest messages via ``RemoveMessage`` and inserts a single rolling-summary
+    ``SystemMessage`` in their place, or ``{}`` when no compaction is needed.
+
+    Args:
+        state: Graph state containing a ``messages`` list (LangGraph messages).
+        config: RunnableConfig; ``thread_id`` is used as the session id.
+
+    Returns:
+        A ``{"messages": [...]}`` state update, or ``{}`` if no compaction needed.
+    """
+    update = compact_message_list(
+        state.get("messages", []),
+        session_id=get_session_id(config),
+    )
+    return {"messages": update} if update else {}
+
+
+# ===== 4b. RECENCY-WEIGHTED SESSION RECALL =====
+# Semantic/keyword recall alone can surface an older turn (e.g. "murder") when the
+# user has moved on (e.g. "theft"). Weight recent turns higher and never recall
+# from the verbatim recent window (already injected via build_session_context).
+
+RECALL_EXCLUDE_RECENT = 7
+RECALL_TOP_K = 5
+RECENCY_HALF_LIFE_HOURS = 48.0
+SIMILARITY_WEIGHT = 0.7
+RECENCY_WEIGHT = 0.3
+
+
+def retrieve_recent_turns_only(entries: List[dict], k_recent: int = RECALL_EXCLUDE_RECENT) -> List[dict]:
+    """Return the last *k_recent* transcript entries (most recent last)."""
+    if not entries:
+        return []
+    return entries[-k_recent:] if len(entries) > k_recent else list(entries)
+
+
+def _parse_entry_timestamp(entry: dict) -> datetime:
+    ts = entry.get("timestamp")
+    if isinstance(ts, str):
+        try:
+            return datetime.fromisoformat(ts)
+        except ValueError:
+            pass
+    return datetime.now()
+
+
+def _entry_text(entry: dict) -> str:
+    msg = entry.get("message", {})
+    text = msg.get("content", "")
+    return text.strip() if isinstance(text, str) else ""
+
+
+def _keyword_similarity(text: str, terms: List[str]) -> float:
+    if not terms:
+        return 0.0
+    low = text.lower()
+    return sum(1 for t in terms if t in low) / len(terms)
+
+
+def _recency_score(timestamp: datetime, current: datetime, half_life_hours: float) -> float:
+    delta_hours = max(0.0, (current - timestamp).total_seconds() / 3600.0)
+    return 2.0 ** (-delta_hours / half_life_hours)
+
+
+@dataclass
+class RecencyRecallResult:
+    turn_number: int
+    timestamp: datetime
+    role: str
+    text: str
+    similarity_score: float
+    recency_score: float
+    combined_score: float
+
+
+class RecencyWeightedMemoryIndex:
+    """Index transcript turns with combined semantic (keyword) + recency scoring."""
+
+    def __init__(self, recency_half_life_hours: float = RECENCY_HALF_LIFE_HOURS):
+        self.recency_half_life_hours = recency_half_life_hours
+        self._entries: List[dict] = []
+
+    def add_entry(self, turn_number: int, entry: dict) -> None:
+        self._entries.append({"turn_number": turn_number, "entry": entry})
+
+    def retrieve_with_recency(
+        self,
+        query: str,
+        *,
+        current_timestamp: datetime | None = None,
+        k: int = RECALL_TOP_K,
+    ) -> List[RecencyRecallResult]:
+        if not self._entries:
+            return []
+
+        now = current_timestamp or datetime.now()
+        terms = split_query_terms(query)
+        results: List[RecencyRecallResult] = []
+
+        for item in self._entries:
+            entry = item["entry"]
+            text = _entry_text(entry)
+            if not text:
+                continue
+            msg = entry.get("message", {})
+            role = msg.get("role", entry.get("type", "unknown"))
+            ts = _parse_entry_timestamp(entry)
+
+            similarity = _keyword_similarity(text, terms)
+            recency = _recency_score(ts, now, self.recency_half_life_hours)
+            combined = (SIMILARITY_WEIGHT * similarity) + (RECENCY_WEIGHT * recency)
+
+            results.append(
+                RecencyRecallResult(
+                    turn_number=item["turn_number"],
+                    timestamp=ts,
+                    role=role,
+                    text=text,
+                    similarity_score=similarity,
+                    recency_score=recency,
+                    combined_score=combined,
+                )
+            )
+
+        results.sort(key=lambda r: r.combined_score, reverse=True)
+        return results[:k]
+
+
+def recall_older_session_turns(
+    session_id: str,
+    query: str,
+    *,
+    k: int = RECALL_TOP_K,
+    exclude_recent: int = RECALL_EXCLUDE_RECENT,
+) -> str:
+    """Recall older session turns (outside the recent window) with recency weighting."""
+    transcript = load_transcript(session_id)
+    if not transcript or not query.strip():
+        return "None."
+
+    searchable = transcript[:-exclude_recent] if len(transcript) > exclude_recent else []
+    if not searchable:
+        return "None."
+
+    index = RecencyWeightedMemoryIndex()
+    for i, entry in enumerate(searchable):
+        index.add_entry(i, entry)
+
+    hits = index.retrieve_with_recency(query, k=k)
+    if not hits:
+        return "None."
+
+    lines = []
+    for hit in hits:
+        lines.append(
+            f"Turn {hit.turn_number} [{hit.role}]: {hit.text}\n"
+            f"  (relevance {hit.combined_score:.2f} = "
+            f"similarity {hit.similarity_score:.2f} + recency {hit.recency_score:.2f})"
+        )
+    return "\n\n".join(lines)
+
+
+def format_transcript_entries(
+    entries: List[dict],
+    *,
+    truncate_chars: int | None = None,
+) -> str:
+    """Render transcript entries with optional truncation."""
+    lines = []
+    for entry in entries:
+        msg = entry.get("message", {})
+        role = msg.get("role", entry.get("type", "unknown"))
+        text = _entry_text(entry)
+        if not text:
+            continue
+        ts = entry.get("timestamp", "")
+        prefix = f"[{ts}] {role.upper()}" if ts else role.upper()
+        if truncate_chars is not None and len(text) > truncate_chars:
+            text = text[:truncate_chars] + "..."
+        lines.append(f"{prefix}:\n{text}")
+    return "\n\n".join(lines) if lines else "(none)"
+
+
+# ===== 5. ROLLING SESSION SUMMARY (continuous conversation, no context loss) =====
+# A long, multi-turn conversation cannot fit verbatim in the context window. To
+# keep continuity WITHOUT losing context we maintain, per session:
+#   - a persisted rolling summary of everything older than the recent window, and
+#   - the last few turns verbatim.
+# The full transcript always remains on disk (source of truth), and only the
+# *new* backlog is summarized occasionally, so this stays fast (few LLM calls)
+# and memory-bounded (injection size is capped regardless of session length).
+
+# Once the un-summarized backlog exceeds this many messages, fold the older part
+# into the rolling summary.
+SESSION_SUMMARY_THRESHOLD = config.SESSION_SUMMARY_THRESHOLD
+# How many of the most recent messages to always keep verbatim.
+SESSION_KEEP_RECENT = config.SESSION_KEEP_RECENT
+
+SESSION_SUMMARY_PROMPT = (
+    "You maintain a running summary of a legal research conversation that spans many turns. "
+    "Your job is to UPDATE the EXISTING summary by folding in the NEW messages from the "
+    "user and assistant.\n\n"
+    "CRITICAL INSTRUCTION:\n"
+    "When folding in NEW messages, prioritize them heavily. If the new messages introduce:\n"
+    "- A DIFFERENT legal topic (new statute, person, offence, etc.) → START FRESH summary\n"
+    "- A CONTINUATION of prior topic → Integrate with existing summary\n"
+    "- A CLARIFICATION or FOLLOW-UP → Update the relevant section only\n\n"
+    "RECENCY RULE:\n"
+    "The most recent user message is the CURRENT research direction.\n"
+    "Do NOT let old summaries override what the user just asked.\n"
+    "Example: If user previously asked about murder, but just asked 'what about theft?', "
+    "the summary should focus on THEFT, not murder.\n\n"
+    "Preserve precisely in the summary:\n"
+    "- The user's CURRENT goals/questions (from latest message)\n"
+    "- Jurisdiction (if stated in latest message or relevant to current topic)\n"
+    "- Key facts mentioned FOR THIS TOPIC\n"
+    "- Statutes/cases/citations mentioned FOR THIS TOPIC\n"
+    "- Decisions made about THIS TOPIC\n"
+    "- Open/unfinished tasks FOR THIS TOPIC\n\n"
+    "WHAT TO REMOVE:\n"
+    "- Details about OLD topics if user moved to new topic\n"
+    "- Prior research directions that are no longer relevant\n"
+    "- Outdated decisions if user changed their mind\n\n"
+    "Keep it concise and factual (third person).\n"
+    "Do NOT invent anything.\n"
+    "Do NOT assume continuation unless user explicitly references prior topic.\n\n"
+    "PRIOR SESSIONS ON THIS MATTER (when present in context) are historical — use "
+    "them for continuity (e.g. 'as previously discussed...') but the CURRENT "
+    "CONVERSATION's most recent message always takes priority for determining what "
+    "the user is asking right now."
+)
+
+
+def record_research_metrics(session_id: str, metrics: dict) -> None:
+    """Append aggregate quality metrics to the session audit log."""
+    entry = {
+        "uuid": str(uuid.uuid4()),
+        "timestamp": datetime.now().isoformat(),
+        "sessionId": session_id,
+        "metrics": metrics,
+    }
+    path = get_sessions_dir() / f"{session_id}.metrics.jsonl"
+    with _get_file_lock(str(path)):
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+
+def record_verification(session_id: str, result: dict) -> None:
+    """Append a report-verification result to the session's audit log.
+
+    Creates an append-only ``{session_id}.verification.jsonl`` so there is a
+    durable record of what the verification gate checked and flagged for each
+    delivered memo (important for a legal audit trail).
+    """
+    entry = {
+        "uuid": str(uuid.uuid4()),
+        "timestamp": datetime.now().isoformat(),
+        "sessionId": session_id,
+        "verification": result,
+    }
+    path = get_sessions_dir() / f"{session_id}.verification.jsonl"
+    with _get_file_lock(str(path)):
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+
+def get_session_summary_path(session_id: str) -> Path:
+    """Path to the persisted rolling-summary file for a session."""
+    return get_sessions_dir() / f"{session_id}.summary.json"
+
+
+def load_session_summary(session_id: str) -> tuple:
+    """Load ``(summary_text, summarized_count)`` for a session.
+
+    ``summarized_count`` is how many transcript entries are already folded into
+    the summary, so only newer messages need summarizing next time.
+    """
+    path = get_session_summary_path(session_id)
+    if not path.exists():
+        return "", 0
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data.get("summary", ""), int(data.get("summarized_count", 0))
+    except (json.JSONDecodeError, ValueError, OSError):
+        return "", 0
+
+
+def save_session_summary(session_id: str, summary: str, summarized_count: int) -> None:
+    """Persist the rolling summary + how many messages it covers."""
+    path = get_session_summary_path(session_id)
+    payload = {
+        "summary": summary,
+        "summarized_count": summarized_count,
+        "updated_at": datetime.now().isoformat(),
+    }
+    with _get_file_lock(str(path)):
+        path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+
+def _entries_to_text(entries: List[dict]) -> str:
+    """Render transcript entries as ``[role] content`` lines."""
+    lines = []
+    for e in entries:
+        msg = e.get("message", {})
+        role = msg.get("role", e.get("type", "unknown"))
+        text = msg.get("content", "")
+        if isinstance(text, str) and text.strip():
+            lines.append(f"[{role}] {text}")
+    return "\n".join(lines)
+
+
+def _format_session_context_display(
+    transcript: List[dict],
+    summary: str,
+    *,
+    focus_on_last_n: int = 3,
+) -> str:
+    """Format session context with the most recent messages shown first and emphasized."""
+    if not transcript:
+        return "No prior conversation on record for this session."
+
+    parts: List[str] = []
+
+    parts.append("### CURRENT TOPIC (most recent messages — HIGHEST PRIORITY)")
+    parts.append("─" * 60)
+    parts.append(format_transcript_entries(transcript[-focus_on_last_n:]))
+
+    if summary.strip():
+        parts.append("\n### Earlier conversation (rolled-up summary)")
+        parts.append("─" * 60)
+        parts.append(summary.strip())
+
+    if len(transcript) > focus_on_last_n:
+        earlier = transcript[:-focus_on_last_n]
+        parts.append("\n### Earlier in this session (context)")
+        parts.append("─" * 60)
+        parts.append(format_transcript_entries(earlier[-3:], truncate_chars=100))
+
+    return "\n".join(parts)
+
+
+def build_session_context(
+    session_id: str,
+    keep_recent: int = SESSION_KEEP_RECENT,
+    threshold: int = SESSION_SUMMARY_THRESHOLD,
+    config: RunnableConfig | None = None,
+    focus_on_last_n: int = 3,
+) -> str:
+    """Build bounded conversation context for a (possibly very long) session.
+
+    Returns a string with a rolling summary of older turns plus the most recent
+    turns verbatim. Updates + persists the summary only when the un-summarized
+    backlog grows past ``threshold`` (so it is cheap on most turns). The full
+    transcript stays on disk untouched, so nothing is ever lost.
+    """
+    if config is not None:
+        apply_config_namespace(config)
+    transcript = load_transcript(session_id)
+    if not transcript:
+        return "No prior conversation on record for this session."
+
+    summary, summarized_count = load_session_summary(session_id)
+    # Guard against a summary that points past a transcript (e.g. reset).
+    if summarized_count > len(transcript):
+        summarized_count = 0
+        summary = ""
+
+    backlog = transcript[summarized_count:]
+
+    # Fold the older part of the backlog into the rolling summary when it is big
+    # enough that we should not inject it all verbatim.
+    if len(backlog) > threshold + keep_recent:
+        to_fold = transcript[summarized_count: len(transcript) - keep_recent]
+        if to_fold:
+            from deep_research_from_scratch.model_config import get_chat_model
+
+            model = get_chat_model("summarizer")
+            prompt = (
+                f"{SESSION_SUMMARY_PROMPT}\n\n"
+                f"### Existing summary\n{summary or '(none yet)'}\n\n"
+                f"### New messages to fold in\n{_entries_to_text(to_fold)}"
+            )
+            resp = model.invoke([SystemMessage(content=SESSION_SUMMARY_PROMPT), HumanMessage(content=prompt)])
+            summary = getattr(resp, "content", str(resp))
+            summarized_count = len(transcript) - keep_recent
+            save_session_summary(session_id, summary, summarized_count)
+
+    return _format_session_context_display(
+        transcript,
+        summary,
+        focus_on_last_n=focus_on_last_n,
+    )
