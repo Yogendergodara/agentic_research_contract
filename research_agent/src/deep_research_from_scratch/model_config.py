@@ -499,6 +499,26 @@ def get_chat_model(role: str = "reasoning", **overrides):
     if max_tokens_cap and "max_tokens" in kwargs:
         kwargs["max_tokens"] = min(int(kwargs["max_tokens"]), int(max_tokens_cap))
 
+    # Bounded per-call request timeout for self-hosted / OpenAI-compatible
+    # endpoints. Without it the openai client default (600 s) lets a single
+    # stalled connection to a slow or flaky endpoint block for up to 10 minutes.
+    # The research pipeline makes ~6-10 sequential LLM calls under a 300 s
+    # wall-clock cap (see research_agent NORMAL_SSE_TIMEOUT_SECONDS), so one
+    # hung call silently consumed the entire budget and the whole run timed out
+    # with no answer. Bounding each call makes a hang fail fast so the SDK retry
+    # (ainvoke_with_retry) / caller degradation engages well before the cap.
+    # Only applied when a base_url is configured (i.e. the self-hosted path this
+    # protects) so cloud OpenAI/Anthropic defaults are untouched. An explicit
+    # timeout=/request_timeout= override still wins; set
+    # LLM_REQUEST_TIMEOUT_SECONDS=0 to restore the client default.
+    if base_url and "timeout" not in kwargs and "request_timeout" not in kwargs:
+        try:
+            request_timeout = float(_env("LLM_REQUEST_TIMEOUT_SECONDS", "120"))
+        except (TypeError, ValueError):
+            request_timeout = 0.0
+        if request_timeout > 0:
+            kwargs["timeout"] = request_timeout
+
     return init_chat_model(model=model, **kwargs)
 
 

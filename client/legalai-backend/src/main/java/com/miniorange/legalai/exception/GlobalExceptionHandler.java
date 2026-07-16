@@ -9,12 +9,31 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.core.userdetails.UsernameNotFoundException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.context.request.async.AsyncRequestNotUsableException;
 
 @RestControllerAdvice
 public class GlobalExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
+
+    /**
+     * Client disconnected while we were writing an async/streaming (SSE) response
+     * — e.g. the user navigated away or cancelled a long research run mid-stream.
+     * The servlet response is already committed with Content-Type
+     * text/event-stream, so there is nothing left to send: attempting to build a
+     * JSON ErrorResponse here only produced a second failure ("No converter for
+     * ErrorResponse with preset Content-Type 'text/event-stream'"). Swallow it
+     * with a debug line and no body — this is normal client behaviour, not a
+     * server error. Returning void (no ResponseEntity) stops Spring from trying
+     * to serialize anything onto the dead connection.
+     */
+    @ExceptionHandler(AsyncRequestNotUsableException.class)
+    @ResponseStatus(HttpStatus.OK)
+    public void handleAsyncRequestNotUsable(AsyncRequestNotUsableException ex) {
+        log.debug("SSE client disconnected mid-stream: {}", ex.getMessage());
+    }
 
     @ExceptionHandler(UserNotFoundException.class)
     public ResponseEntity<ErrorResponse> handleUserNotFound(UserNotFoundException ex) {
