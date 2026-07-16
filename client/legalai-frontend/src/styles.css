@@ -1,0 +1,193 @@
+@import "tailwindcss" source(none);
+@source "../src";
+@import "tw-animate-css";
+
+@custom-variant dark (&:is(.dark *));
+
+/* Hide browser-native password reveal button so only our custom toggle shows */
+input[type="password"]::-ms-reveal,
+input[type="password"]::-ms-clear,
+input[type="password"]::-webkit-contacts-auto-fill-button,
+input[type="password"]::-webkit-credentials-auto-fill-button {
+  display: none;
+}
+
+@theme inline {
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --radius-2xl: calc(var(--radius) + 8px);
+
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-ink: var(--ink);
+  --color-ivory: var(--ivory);
+  --color-gold: var(--gold);
+  --color-gold-soft: var(--gold-soft);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-accent: var(--sidebar-accent);
+
+  --font-display: "Libre Baskerville", ui-serif, Georgia, serif;
+  --font-sans: "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+
+  --shadow-elegant: 0 1px 2px oklch(0.2 0.02 265 / 0.04), 0 4px 16px -8px oklch(0.2 0.02 265 / 0.10);
+  --shadow-ring-gold: var(--shadow-ring-gold-val);
+}
+
+:root {
+  --radius: 0.625rem;
+
+  /* Navy + miniOrange — trust foundation with refined orange brand accent. */
+  --ivory: oklch(0.99 0.006 60);
+  --ink: oklch(0.20 0.03 255);
+  --gold: oklch(0.58 0.17 45);          /* refined burnt orange — brand accent (WCAG AA on white) */
+  --gold-soft: oklch(0.96 0.04 60);     /* warm orange tint for highlights */
+
+  --background: oklch(0.995 0.004 60);
+  --foreground: oklch(0.20 0.03 255);
+
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.20 0.03 255);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.20 0.03 255);
+
+  --primary: oklch(0.32 0.09 255);      /* deep navy primary — buttons, headings */
+  --primary-foreground: oklch(0.99 0.004 60);
+
+  --secondary: oklch(0.965 0.006 60);
+  --secondary-foreground: oklch(0.24 0.03 255);
+
+  --muted: oklch(0.965 0.005 250);
+  --muted-foreground: oklch(0.45 0.02 255);
+
+  --accent: oklch(0.96 0.04 60);        /* warm orange wash for highlights */
+  --accent-foreground: oklch(0.42 0.17 45);
+
+  --destructive: oklch(0.55 0.21 27);
+  --destructive-foreground: oklch(0.99 0.004 60);
+
+  --border: oklch(0.92 0.008 60);
+  --input: oklch(0.92 0.008 60);
+  --ring: oklch(0.58 0.17 45);          /* orange focus ring — visible against navy */
+  --shadow-ring-gold-val: 0 0 0 2px oklch(0.58 0.17 45 / 0.50), 0 0 0 4px oklch(0.58 0.17 45 / 0.12);
+
+  --sidebar: oklch(0.97 0.006 60);
+  --sidebar-foreground: oklch(0.26 0.025 255);
+  --sidebar-border: oklch(0.91 0.008 60);
+  --sidebar-accent: oklch(0.95 0.03 55);
+}
+
+.dark {
+  --background: oklch(0.15 0.018 255);
+  --foreground: oklch(0.96 0.006 250);
+  --card: oklch(0.18 0.02 255);
+  --card-foreground: oklch(0.96 0.006 250);
+  --popover: oklch(0.18 0.02 255);
+  --popover-foreground: oklch(0.96 0.006 250);
+  --primary: oklch(0.72 0.13 255);
+  --primary-foreground: oklch(0.15 0.018 255);
+  --secondary: oklch(0.23 0.022 255);
+  --secondary-foreground: oklch(0.96 0.006 250);
+  --muted: oklch(0.21 0.02 255);
+  --muted-foreground: oklch(0.70 0.018 250);
+  --accent: oklch(0.30 0.08 50);
+  --accent-foreground: oklch(0.82 0.14 55);
+  --destructive: oklch(0.62 0.22 27);
+  --destructive-foreground: oklch(0.98 0.006 250);
+  --border: oklch(0.26 0.022 255);
+  --input: oklch(0.26 0.022 255);
+  --ring: oklch(0.74 0.16 55);
+  --shadow-ring-gold-val: 0 0 0 2px oklch(0.74 0.16 55 / 0.55), 0 0 0 4px oklch(0.74 0.16 55 / 0.14);
+  --sidebar: oklch(0.13 0.018 255);
+  --sidebar-foreground: oklch(0.85 0.012 250);
+  --sidebar-border: oklch(0.23 0.02 255);
+  --sidebar-accent: oklch(0.22 0.03 255);
+  --gold: oklch(0.74 0.16 55);
+  --gold-soft: oklch(0.30 0.08 50);
+}
+
+@layer base {
+  * { border-color: var(--color-border); }
+  html, body {
+    background-color: var(--color-background);
+    color: var(--color-foreground);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+    letter-spacing: -0.02em;
+    font-weight: 600;
+  }
+
+  /* Strong focus-visible rings for keyboard users */
+  a:focus-visible,
+  button:focus-visible,
+  [role="button"]:focus-visible,
+  [role="link"]:focus-visible,
+  input:focus-visible,
+  textarea:focus-visible,
+  select:focus-visible,
+  [tabindex]:not([tabindex="-1"]):focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+    border-radius: var(--radius-sm);
+  }
+
+  /* Link hover / visited colors — WCAG AA+ */
+  a:hover,
+  [role="link"]:hover {
+    color: oklch(0.30 0.10 255);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+  a:visited,
+  [role="link"]:visited {
+    color: oklch(0.40 0.12 310);
+  }
+  a:visited:hover,
+  [role="link"]:visited:hover {
+    color: oklch(0.32 0.12 310);
+  }
+
+  .dark a:hover,
+  .dark [role="link"]:hover {
+    color: oklch(0.82 0.14 270);
+  }
+  .dark a:visited,
+  .dark [role="link"]:visited {
+    color: oklch(0.72 0.10 310);
+  }
+  .dark a:visited:hover,
+  .dark [role="link"]:visited:hover {
+    color: oklch(0.82 0.10 310);
+  }
+}
+
+@utility gold-rule {
+  background: linear-gradient(90deg, transparent, var(--color-border) 50%, transparent);
+  height: 1px;
+}

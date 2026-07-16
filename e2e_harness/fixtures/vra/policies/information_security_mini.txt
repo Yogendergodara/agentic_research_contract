@@ -1,0 +1,8 @@
+Information Security Policy (Mini)
+Document ID: ISP-MINI-001
+
+3. Third-Party Access
+Vendors granted remote or system access shall use unique credentials per individual and shall connect only through encrypted channels. Shared credentials are not permitted without documented exception approval.
+
+4. Incident Notification
+Vendors shall notify the Company within twenty-four (24) hours of discovering any security incident affecting Company systems or data.

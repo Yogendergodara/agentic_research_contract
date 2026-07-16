@@ -1,0 +1,11 @@
+Vendor Management Policy (Mini)
+Document ID: VMP-MINI-001
+
+4. Contractual Requirements
+Every vendor engagement shall be governed by a written agreement that specifies fees, payment terms, and termination rights. Termination for material breach shall require a cure period of no less than thirty (30) days' written notice.
+
+5. Confidentiality
+Vendor agreements shall include mutual confidentiality obligations covering non-public information shared between the parties, with disclosure permitted only where required by law or with prior written consent.
+
+6. Liability
+Vendor agreements should include a liability cap and an exclusion of indirect or consequential damages, proportionate to the value and risk of the engagement.

@@ -13,5 +13,5 @@
 **/.env
 **/data/chat_history
 **/data/internal_docs
-frontend_and_Java_backend
+client
 pytest-cache-files-*

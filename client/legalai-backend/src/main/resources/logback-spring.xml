@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<configuration>
+
+    <!-- ── Properties ─────────────────────────────────────────────────── -->
+    <springProperty scope="context" name="APP_NAME" source="spring.application.name" defaultValue="legalai"/>
+    <property name="LOG_DIR"     value="logs"/>
+    <property name="LOG_FILE"    value="${LOG_DIR}/${APP_NAME}"/>
+    <property name="MAX_HISTORY" value="30"/>
+    <property name="MAX_SIZE"    value="20MB"/>
+
+    <!-- Console pattern: timestamp  level  thread  logger  message -->
+    <property name="CONSOLE_PATTERN"
+              value="%d{HH:mm:ss.SSS} %highlight(%-5level) %cyan([%15.15t]) %yellow(%-40.40logger{39}) : %msg%n"/>
+
+    <!-- File pattern: same but no ANSI codes -->
+    <property name="FILE_PATTERN"
+              value="%d{yyyy-MM-dd HH:mm:ss.SSS} %-5level [%15.15t] %-40.40logger{39} : %msg%n"/>
+
+    <!-- ── Console appender ────────────────────────────────────────────── -->
+    <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+        <encoder>
+            <pattern>${CONSOLE_PATTERN}</pattern>
+            <charset>UTF-8</charset>
+        </encoder>
+    </appender>
+
+    <!-- ── Rolling file appender ──────────────────────────────────────── -->
+    <appender name="FILE" class="ch.qos.logback.core.rolling.RollingFileAppender">
+        <file>${LOG_FILE}.log</file>
+        <rollingPolicy class="ch.qos.logback.core.rolling.SizeAndTimeBasedRollingPolicy">
+            <fileNamePattern>${LOG_FILE}-%d{yyyy-MM-dd}.%i.log.gz</fileNamePattern>
+            <maxFileSize>${MAX_SIZE}</maxFileSize>
+            <maxHistory>${MAX_HISTORY}</maxHistory>
+            <totalSizeCap>500MB</totalSizeCap>
+        </rollingPolicy>
+        <encoder>
+            <pattern>${FILE_PATTERN}</pattern>
+            <charset>UTF-8</charset>
+        </encoder>
+    </appender>
+
+    <!-- ── Log levels ──────────────────────────────────────────────────── -->
+
+    <!-- Application code: full INFO -->
+    <logger name="com.miniorange.legalai" level="INFO" additivity="false">
+        <appender-ref ref="CONSOLE"/>
+        <appender-ref ref="FILE"/>
+    </logger>
+
+    <!-- Hibernate: schema changes only, no SQL spam -->
+    <logger name="org.hibernate"                  level="WARN"/>
+    <logger name="org.hibernate.SQL"              level="OFF"/>
+    <logger name="org.hibernate.orm.jdbc.bind"    level="OFF"/>
+    <logger name="org.hibernate.engine.jdbc"      level="OFF"/>
+
+    <!-- Spring: warn only -->
+    <logger name="org.springframework"            level="WARN"/>
+    <logger name="org.springframework.web"        level="WARN"/>
+    <logger name="org.springframework.security"   level="WARN"/>
+
+    <!-- Connection pool -->
+    <logger name="com.zaxxer.hikari"              level="WARN"/>
+
+    <!-- ── Root (everything else) ─────────────────────────────────────── -->
+    <root level="WARN">
+        <appender-ref ref="CONSOLE"/>
+        <appender-ref ref="FILE"/>
+    </root>
+
+</configuration>

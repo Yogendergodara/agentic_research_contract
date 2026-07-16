@@ -3,21 +3,29 @@ name: Review CI
 on:
   push:
     paths:
-      - "review/**"
+      - "review_agent/**"
       - "document_core/**"
       - "legal_ai_platform/**"
+      - "infra/**"
+      - "research_agent/**"
+      - "client/**"
+      - "e2e_harness/**"
   pull_request:
     paths:
-      - "review/**"
+      - "review_agent/**"
       - "document_core/**"
       - "legal_ai_platform/**"
+      - "infra/**"
+      - "research_agent/**"
+      - "client/**"
+      - "e2e_harness/**"
 
 jobs:
   unit:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: review/review_agent
+        working-directory: review_agent
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -25,7 +33,7 @@ jobs:
           python-version: "3.12"
       - name: Install dependencies
         run: |
-          pip install -e ../../document_core
+          pip install -e ../document_core
           pip install -e .
           pip install pytest pytest-asyncio httpx
       - name: Unit tests (no Postgres)
@@ -35,7 +43,7 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: review/review_agent
+        working-directory: review_agent
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -43,7 +51,7 @@ jobs:
           python-version: "3.12"
       - name: Install dependencies
         run: |
-          pip install -e ../../document_core
+          pip install -e ../document_core
           pip install -e .
           pip install pytest pytest-asyncio httpx
       - name: Routing golden gate
@@ -66,6 +74,82 @@ jobs:
           pip install -e ".[dev]"
       - name: Platform tests (orchestration + review gateway)
         run: python -m pytest -q
+
+  # research_agent/** has always been a trigger path above but never had its own
+  # job — the 400+ prompt/sanitizer/classifier tests only ever ran manually.
+  research-agent:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: research_agent
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: |
+          pip install -e ../document_core
+          pip install -e .
+          pip install pytest pytest-asyncio httpx
+      - name: Unit tests (mocked LLM/memory — no live services required)
+        run: python -m pytest -m "not integration" -q
+
+  frontend-typecheck:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: client/legalai-frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install dependencies
+        run: npm ci
+      - name: Typecheck
+        # vite build does NOT typecheck — this is what would have caught the
+        # FILTERS-undefined crash that shipped to the contracts list page.
+        run: npx tsc --noEmit
+
+  java-backend:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: legalai
+          POSTGRES_PASSWORD: legalai
+          POSTGRES_DB: legalai_java_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U legalai -d legalai_java_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    defaults:
+      run:
+        working-directory: client/legalai-backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      # This is a genuinely fresh database (not baseline-on-migrate skipped),
+      # so Flyway actually executes V1__baseline.sql here — the real check that
+      # the hand-authored baseline migration is syntactically correct end to end.
+      - name: Build and test
+        env:
+          DB_URL: jdbc:postgresql://localhost:5432/legalai_java_test
+          DB_USERNAME: legalai
+          DB_PASSWORD: legalai
+        run: |
+          sed -i 's/\r$//' mvnw
+          chmod +x mvnw
+          ./mvnw test -B
 
   integration:
     runs-on: ubuntu-latest
@@ -91,7 +175,7 @@ jobs:
       - name: Install dependencies
         run: |
           pip install -e document_core
-          cd review/review_agent && pip install -e . && cd ../..
+          cd review_agent && pip install -e . && cd ../..
           pip install pytest pytest-asyncio httpx sqlalchemy psycopg2-binary pgvector
       - name: document_core integration
         env:
@@ -106,4 +190,28 @@ jobs:
           DATABASE_URL: postgresql://legalai:legalai@localhost:5435/legalai_test
           RERANKER_BACKEND: lexical
           EMBEDDING_ENABLED: "false"
-        run: cd review/review_agent && python -m pytest -m integration -q
+        run: cd review_agent && python -m pytest -m integration -q
+
+  # NOTE on scope: this is a smoke check on the golden-gate SCORING LOGIC
+  # (pure functions over hand-built diagnosis dicts), not a live upload -> index
+  # -> review run through the real Docker stack — that needs real LLM API keys
+  # and a running document-mcp/Postgres, which isn't available on hosted
+  # runners without secrets provisioning. Deliberately deferred, not silently
+  # skipped: a true end-to-end run must stay a manual/scheduled job against a
+  # real environment until that's set up.
+  e2e-smoke:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: e2e_harness
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: |
+          pip install -e ../document_core
+          pip install pytest pytest-asyncio httpx
+      - name: Golden-gate scoring smoke tests
+        run: python -m pytest tests/test_golden_recovery_thresholds.py tests/test_golden_section_floors.py -q

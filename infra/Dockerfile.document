@@ -1,0 +1,39 @@
+FROM python:3.11-slim
+
+# Guard against IncompleteRead / broken-pipe failures during PyPI wheel downloads
+ENV PIP_DEFAULT_TIMEOUT=600 \
+    PIP_RETRIES=10
+
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+RUN pip install --no-cache-dir --upgrade pip setuptools wheel
+
+COPY infra/requirements.document.txt ./requirements.txt
+COPY infra/scripts/docker_install_cpu_torch.sh /tmp/docker_install_cpu_torch.sh
+COPY document_core ./document_core
+COPY review_agent ./review_agent
+
+# CPU-only torch first (avoids CUDA wheel; script resumes the ~192MB download
+# on flaky Docker networks) — needed for real sentence-transformers embeddings,
+# same setup as infra/Dockerfile (retrieval-mcp).
+RUN chmod +x /tmp/docker_install_cpu_torch.sh \
+    && sh /tmp/docker_install_cpu_torch.sh \
+    && rm -f /tmp/docker_install_cpu_torch.sh
+
+# Pre-install so sentence-transformers resolves without hours of pip backtracking
+RUN pip install --no-cache-dir --retries 10 --timeout 600 \
+    "numpy>=1.24.0" "scipy>=1.10.0" "scikit-learn>=1.3.0"
+
+RUN pip install --no-cache-dir -e ./document_core -e ./review_agent \
+    && pip install --no-cache-dir -r requirements.txt
+
+COPY infra/mcp ./mcp
+
+ENV PYTHONPATH=/app
+
+EXPOSE 8002
+
+CMD ["uvicorn", "mcp.document_server.main:app", "--host", "0.0.0.0", "--port", "8002"]
