@@ -174,34 +174,51 @@ services:
     environment:
       PLATFORM_PORT: "8000"
       PLATFORM_HOST: "0.0.0.0"
-      # Primary: Nemotron gateway via Tailscale (the nemotron.ai.miniorange.in
-      # domain went 404 on 2026-07-11). Overrides the value in legal_ai_platform/.env.
-      # The model overrides pair with it: this server ONLY serves
-      # nvidia/nemotron-3-nano, so every role on the base URL must request it
-      # (llama-3.3-70b-versatile in .env is a Groq model and 404s here).
-      # LLM_BASE_URL is a raw Tailscale peer IP — a single point of failure with
-      # no DNS behind it. Set LLM_BASE_URL_FALLBACK (+ matching model/key) to a
-      # second provider so model_config.get_chat_model() fails over automatically
-      # when the primary host is unreachable (see research_agent/model_config.py).
-      LLM_BASE_URL: http://100.71.181.78:8000/v1
-      LLM_MODEL: nvidia/nemotron-3-nano
-      LLM_MODEL_WRITER: nvidia/nemotron-3-nano
-      LLM_MODEL_REASONING: nvidia/nemotron-3-nano
-      # Only WRITER/REASONING were overridden here before — every other role
-      # get_chat_model() resolves (model_config.py _ROLE_DEFAULTS) fell through
-      # to whatever legal_ai_platform/.env sets per-role (Groq model names),
-      # which 404 against this Nemotron-only gateway. "summarizer" is the one
-      # that surfaced live (routing_engine._generate_direct_response); the rest
-      # are the same latent bug and get the same fix pre-emptively.
-      LLM_MODEL_SUMMARIZER: nvidia/nemotron-3-nano
-      LLM_MODEL_FAST: nvidia/nemotron-3-nano
-      LLM_MODEL_COMPRESS: nvidia/nemotron-3-nano
-      LLM_MODEL_SUPERVISOR: nvidia/nemotron-3-nano
-      LLM_MODEL_RESEARCHER: nvidia/nemotron-3-nano
-      LLM_MODEL_VERIFIER: nvidia/nemotron-3-nano
-      LLM_BASE_URL_FALLBACK: ${LLM_BASE_URL_FALLBACK:-}
-      LLM_MODEL_FALLBACK: ${LLM_MODEL_FALLBACK:-}
-      LLM_API_KEY_FALLBACK: ${LLM_API_KEY_FALLBACK:-}
+      # LLM: Groq (OpenAI-compatible, hosted) — llama models are ~3.5x faster
+      # per token than the self-hosted Nemotron and far more reliable (no raw
+      # Tailscale-peer single point of failure). The self-hosted Nemotron path
+      # hung on transient blips and blew past the 300s research cap; Groq does a
+      # full research run in seconds.
+      #
+      # HYBRID model routing keeps every call under Groq's PER-MODEL tokens/min
+      # (TPM) limits by spreading load across two independent buckets:
+      #   - light roles (intent/entity/summaries — tiny prompts) -> llama-3.1-8b-instant
+      #     (fastest model; its own 6k-TPM bucket, ample for small calls)
+      #   - heavy roles (writer/reasoning/research — big prompts) -> llama-4-scout-17b
+      #     (30k-TPM bucket, capable MoE, ~2.5s/call)
+      # Validated: an 8-call research run stays under BOTH TPM limits with zero
+      # 429s. llama-3.1-8b-instant ALONE 429s after ~3 heavy calls (6k TPM), which
+      # is why the writer/reasoning roles use scout, not 8b.
+      #
+      # SCALE CAVEAT: TPM is org-wide, so heavy CONCURRENCY can still throttle.
+      # For production concurrency either upgrade the Groq tier (raises TPM) or
+      # self-host these llama models on your own vLLM (unlimited, like Nemotron).
+      # To revert to Nemotron-primary, swap LLM_BASE_URL/LLM_MODEL_* back to the
+      # NEMOTRON_BASE_URL + nvidia/nemotron-3-nano values (now the fallback below).
+      #
+      # LLM_API_KEY is set empty on purpose: model_config._env() treats "" as
+      # unset, so get_chat_model falls through to GROQ_API_KEY (from the env_file,
+      # NOT visible to compose ${...} substitution). Do not put ${GROQ_API_KEY}
+      # here — it resolves against infra/.env / the shell, not the container.
+      LLM_BASE_URL: ${LLM_BASE_URL:-https://api.groq.com/openai/v1}
+      LLM_API_KEY: ""
+      LLM_PROVIDER: openai
+      LLM_MODEL: llama-3.1-8b-instant
+      LLM_MODEL_FAST: llama-3.1-8b-instant
+      LLM_MODEL_SUMMARIZER: llama-3.1-8b-instant
+      LLM_MODEL_WRITER: meta-llama/llama-4-scout-17b-16e-instruct
+      LLM_MODEL_REASONING: meta-llama/llama-4-scout-17b-16e-instruct
+      LLM_MODEL_RESEARCHER: meta-llama/llama-4-scout-17b-16e-instruct
+      LLM_MODEL_COMPRESS: meta-llama/llama-4-scout-17b-16e-instruct
+      LLM_MODEL_SUPERVISOR: meta-llama/llama-4-scout-17b-16e-instruct
+      LLM_MODEL_VERIFIER: meta-llama/llama-4-scout-17b-16e-instruct
+      # Failover to the self-hosted Nemotron gateway (unlimited throughput, no
+      # rate limit) when Groq is unreachable/throttled. Used by the intent
+      # LlmClient path (LangChainLlmClient) via model_config's fallback; a raw
+      # Tailscale peer IP with no DNS behind it.
+      LLM_BASE_URL_FALLBACK: ${NEMOTRON_BASE_URL:-http://100.71.181.78:8000/v1}
+      LLM_MODEL_FALLBACK: nvidia/nemotron-3-nano
+      LLM_API_KEY_FALLBACK: not-needed
       # Was "false": get_current_principal short-circuited to an anonymous
       # principal, and enrich_agent_request trusted body-supplied user_id/
       # tenant_id/role with zero verification — anyone hitting /query directly
@@ -406,11 +423,11 @@ services:
     ports:
       - "8004:8003"
     environment:
-      # Set GROQ_API_KEY in infra/.env (https://console.groq.com/keys) before compose up
-      LLM_PROVIDER: ${LLM_PROVIDER:-groq}
+      # Uses NEMOTRON_BASE_URL / VLLM_BASE_URL from infra/.env (see reasoning-mcp)
+      LLM_PROVIDER: ${LLM_PROVIDER:-vllm_selfhosted}
       GROQ_API_KEY: ${GROQ_API_KEY:-}
       MISTRAL_API_KEY: ${MISTRAL_API_KEY:-}
-      VLLM_BASE_URL: ${VLLM_BASE_URL:-}
+      VLLM_BASE_URL: ${NEMOTRON_BASE_URL:-${VLLM_BASE_URL:-http://100.71.181.78:8000/v1}}
       LOG_LEVEL: INFO
       PORT: "8003"
       EXTERNAL_TIMEOUT_SECONDS: "60"
