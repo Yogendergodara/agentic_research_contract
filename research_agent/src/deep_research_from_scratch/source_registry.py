@@ -26,6 +26,13 @@ _PRIMARY_DOMAINS = (
     "digiscr.sci.gov.in",
     "main.sci.gov.in",
     "sci.gov.in",
+    # Central Gazette + key regulators whose official notifications ARE the
+    # primary authority for rate/fee/schedule questions. Most are .gov.in/.nic.in
+    # (already primary via the suffix check below), but RBI publishes on .org.in
+    # — without this, repo-rate/regulatory answers sourced from rbi.org.in were
+    # ranked non-primary and tripped the "0 primary sources" refusal.
+    "egazette.gov.in",
+    "rbi.org.in",
     # Major state High Court official sites — all count as primary
     "delhihighcourt.nic.in",
     "bombayhighcourt.nic.in",
