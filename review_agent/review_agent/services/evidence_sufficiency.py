@@ -364,8 +364,12 @@ def evaluate_evidence_sufficiency(
             )
         candidates = _candidate_doc_ids(match, bundle)
         if gates_pass:
-            pass
-        elif _should_defer_to_compare(
+            # Phase 3 RS-22: explicit return (was dead `pass` then fall-through to
+            # the gates_pass compare return below). Same decision/reason.
+            return base.model_copy(
+                update={"decision": "compare", "reason": "evidence_sufficient"},
+            )
+        if _should_defer_to_compare(
             match=match,
             hit_count=hit_count,
             max_score=max_score,
@@ -377,7 +381,7 @@ def evaluate_evidence_sufficiency(
             return base.model_copy(
                 update={"decision": "compare", "reason": "evidence_sufficient"},
             )
-        elif (
+        if (
             candidates
             and match.route_decision in ("expand", "compare")
             and expand_round < cfg.evidence_expand_max_rounds
@@ -385,7 +389,7 @@ def evaluate_evidence_sufficiency(
             return base.model_copy(
                 update={"decision": "expand", "reason": "insufficient_evidence"},
             )
-        elif _low_routing_rerank_defer_passes(
+        if _low_routing_rerank_defer_passes(
             obligation=obligation,
             plan=plan,
             match=match,
@@ -398,10 +402,9 @@ def evaluate_evidence_sufficiency(
             return base.model_copy(
                 update={"decision": "compare", "reason": "evidence_sufficient"},
             )
-        else:
-            return base.model_copy(
-                update={"decision": "ipc", "reason": "low_routing_confidence"},
-            )
+        return base.model_copy(
+            update={"decision": "ipc", "reason": "low_routing_confidence"},
+        )
 
     if gates_pass:
         return base.model_copy(update={"decision": "compare", "reason": "evidence_sufficient"})

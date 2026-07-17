@@ -358,6 +358,60 @@ async def test_format_sections_primary_only_single_policy(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_compare_all_sections_inter_batch_delay(monkeypatch):
+    from review_agent.config import ReviewSettings
+
+    sleeps: list[float] = []
+    batch_calls: list[int] = []
+
+    async def _fake_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    async def _fake_batch(sections, _hits, **kwargs):
+        batch_calls.append(len(sections))
+        return (
+            [
+                SectionCompareItem(
+                    section_id=s.section_id,
+                    dimension_label=s.title or s.section_id,
+                    status=ComplianceStatus.COMPLIANT,
+                    severity=Severity.INFO,
+                    rationale="ok",
+                )
+                for s in sections
+            ],
+            [],
+        )
+
+    monkeypatch.setattr(section_compare_llm.asyncio, "sleep", _fake_sleep)
+    monkeypatch.setattr(section_compare_llm, "compare_section_batch", _fake_batch)
+
+    sections = [
+        _section("s1", "Liability is unlimited for all claims."),
+        _section("s2", "Termination requires thirty days notice."),
+        _section("s3", "Indemnity shall be mutual and capped."),
+    ]
+    bundles = {
+        "s1": [_policy_hit("Liability shall not exceed twelve months fees.")],
+        "s2": [_policy_hit("Either party may terminate with thirty days notice.")],
+        "s3": [_policy_hit("Indemnification is limited to direct damages.")],
+    }
+    settings = ReviewSettings(
+        section_compare_batch_size=1,
+        section_compare_inter_batch_delay_seconds=2.5,
+        compare_policy_hit_mode="all_top_k",
+    )
+    items, _stats, _batch_stats = await section_compare_llm.compare_all_sections(
+        sections,
+        bundles,
+        settings=settings,
+    )
+    assert len(items) == 3
+    assert batch_calls == [1, 1, 1]
+    assert sleeps == [2.5, 2.5]
+
+
+@pytest.mark.asyncio
 async def test_compare_includes_related_excerpts(monkeypatch):
     from review_agent.services.section_cross_reference import RelatedSectionBundle
 

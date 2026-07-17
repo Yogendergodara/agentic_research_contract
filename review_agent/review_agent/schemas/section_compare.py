@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from typing import Annotated
+
 from pydantic import BaseModel, Field, field_validator
+from pydantic.json_schema import SkipJsonSchema
 
 from document_core.schemas.compliance import ComplianceStatus, Severity
 from review_agent.schemas.compliance_status_utils import normalize_compliance_status
@@ -20,6 +23,9 @@ class SectionCompareItem(BaseModel):
     policy_quote: str = ""
     rationale: str = Field(..., min_length=5)
     confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    # G2c: set by postprocess only — excluded from LLM structured-output schema.
+    policy_quote_populated: Annotated[bool, SkipJsonSchema()] = False
+    policy_populate_skip_reason: Annotated[str | None, SkipJsonSchema()] = None
 
     @field_validator("status", mode="before")
     @classmethod

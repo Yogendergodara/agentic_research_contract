@@ -226,23 +226,31 @@ def apply_coverage_gate(
     settings: ReviewSettings | None = None,
     doc_catalog_categories: dict[str, list[str]] | None = None,
     retrieval_gate_applied_by_section: dict[str, bool] | None = None,
-) -> tuple[dict[str, list[RetrievalHit]], list[SectionCompareItem], list[str]]:
+) -> tuple[
+    dict[str, list[RetrievalHit]],
+    list[SectionCompareItem],
+    list[str],
+    dict[str, bool],
+]:
     """Filter hits per section; emit IPC items when coverage is too low."""
     cfg = settings or get_settings()
     if not cfg.policy_coverage_enabled:
-        return dict(hits_by_section), [], []
+        return dict(hits_by_section), [], [], {}
 
     gate_flags = retrieval_gate_applied_by_section or {}
     filtered: dict[str, list[RetrievalHit]] = {}
     ipc_items: list[SectionCompareItem] = []
     warnings: list[str] = []
+    coverage_gate_filtered_by_section: dict[str, bool] = {}
 
     for section in sections:
         sid = section.section_id
         hits = list(hits_by_section.get(sid) or [])
         if not hits:
             filtered[sid] = []
+            coverage_gate_filtered_by_section[sid] = False
             continue
+        input_count = len(hits)
         result = validate_section_coverage(
             section,
             hits,
@@ -263,8 +271,13 @@ def apply_coverage_gate(
                 warnings.append(
                     f"section {sid}: dropped {len(result.dropped_hits)} off-topic policy hit(s)"
                 )
+        coverage_gate_filtered_by_section[sid] = (
+            result.insufficient
+            or bool(result.dropped_hits)
+            or len(result.relevant_hits) < input_count
+        )
 
-    return filtered, ipc_items, warnings
+    return filtered, ipc_items, warnings, coverage_gate_filtered_by_section
 
 
 def catalog_doc_categories(policy_catalog: list[dict]) -> dict[str, list[str]]:

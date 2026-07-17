@@ -19,10 +19,13 @@ def test_reset_review_llm_counters_clears_rate_limit_events(monkeypatch):
     get_settings.cache_clear()
     limiter = llm_gateway._get_limiter()
     limiter.rate_limit_events = 10
+    limiter.rate_limit_retry_attempts = 25
 
     reset_review_llm_counters()
 
-    assert llm_gateway.get_llm_limiter_stats()["rate_limit_events"] == 0
+    stats = llm_gateway.get_llm_limiter_stats()
+    assert stats["rate_limit_events"] == 0
+    assert stats["rate_limit_retry_attempts"] == 0
     assert (
         review_posture(
             {"llm_rate_limit_events": limiter.rate_limit_events},

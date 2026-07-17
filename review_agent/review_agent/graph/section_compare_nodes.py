@@ -21,7 +21,10 @@ from review_agent.services.section_compare_llm import compare_all_sections
 from review_agent.services.playbook_context import build_playbook_hints_by_document
 from review_agent.services.section_coverage import ensure_section_coverage, reviewable_sections
 from review_agent.resilience.failed_sections import compare_failed_entries
-from review_agent.services.recovery_gap_candidates import promote_recovery_compare_omitted_gaps
+from review_agent.services.recovery_gap_candidates import (
+    count_sections_with_compare_findings,
+    promote_recovery_compare_omitted_gaps,
+)
 from review_agent.services.routing_scope import review_catalog_doc_ids
 from review_agent.services.section_merge import merge_section_findings
 from review_agent.services.routing_tenant import obligation_routing_active
@@ -292,14 +295,17 @@ async def _section_compare_llm_impl(
 
     coverage_warnings: list[str] = []
     ipc_items: list = []
+    coverage_gate_filtered_by_section: dict[str, bool] = {}
     if settings.policy_coverage_enabled:
-        hits_by_section, ipc_items, coverage_warnings = apply_coverage_gate(
-            substantive_sections,
-            hits_by_section,
-            categories_by_section,
-            settings=settings,
-            doc_catalog_categories=doc_catalog or None,
-            retrieval_gate_applied_by_section=retrieval_gate_by_section,
+        hits_by_section, ipc_items, coverage_warnings, coverage_gate_filtered_by_section = (
+            apply_coverage_gate(
+                substantive_sections,
+                hits_by_section,
+                categories_by_section,
+                settings=settings,
+                doc_catalog_categories=doc_catalog or None,
+                retrieval_gate_applied_by_section=retrieval_gate_by_section,
+            )
         )
 
     incompatible_ipc = _emit_incompatible_family_ipc(
@@ -371,6 +377,7 @@ async def _section_compare_llm_impl(
         related_by_section=related_by_section,
         doc_catalog_categories=doc_catalog or None,
         retrieval_gate_applied_by_section=retrieval_gate_by_section,
+        coverage_gate_filtered_by_section=coverage_gate_filtered_by_section,
         allowed_document_ids=review_catalog_doc_ids(state),
     )
     incorporation_upgraded = 0
@@ -413,6 +420,8 @@ async def _section_compare_llm_impl(
         if meta.get("metadata_count", 0):
             path_counts["metadata"] += 1
 
+    sections_compared_unique = len({item.section_id for item in items})
+
     stats = {
         **dict(state.get("compliance_stats") or {}),
         "compliance_mode": "section_first",
@@ -422,6 +431,7 @@ async def _section_compare_llm_impl(
         "sections_with_policy": len(sections_with_policy),
         "sections_no_policy": len(sections) - len(sections_with_policy),
         "compare_items": len(items),
+        "sections_compared_unique": sections_compared_unique,
         "coverage_gate_ipc_count": len(ipc_items),
         "incorporation_guard_upgraded": incorporation_upgraded,
         "topic_mismatch_guard_downgraded": topic_mismatch_downgraded,
@@ -569,10 +579,17 @@ async def final_gap_verify_node(
     from review_agent.services.finding_dedupe import arbitrate_findings
 
     merged_findings, gap_arbitration_removed = arbitrate_findings(merged_findings)
+    raw_compare_items = state.get("section_compare_items") or []
+    compare_items = [SectionCompareItem.model_validate(i) for i in raw_compare_items]
+    sections_compared_unique = count_sections_with_compare_findings(
+        compare_items=compare_items,
+        findings=merged_findings,
+    )
     compliance_stats = {
         **dict(state.get("compliance_stats") or {}),
         "final_gap_verify": stats,
         "section_coverage": section_coverage_meta,
+        "sections_compared_unique": sections_compared_unique,
     }
     prior_arbitration = int(compliance_stats.get("finding_arbitration_removed") or 0)
     if gap_arbitration_removed:

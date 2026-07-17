@@ -111,6 +111,8 @@ async def policy_discovery_node(state: ReviewState, client: DocumentMCPClient) -
 
     indexed_entries = discovered_to_indexed_entries(discovered)
     if obligation_routing_active(state["tenant_id"], settings):
+        # Candidates empty here when routing_discovery_before_match=True (default).
+        # Merged at index_policies_node after catalog_match.
         routing_candidates = [
             str(doc_id).strip()
             for doc_id in (state.get("obligation_routing_candidate_doc_ids") or [])

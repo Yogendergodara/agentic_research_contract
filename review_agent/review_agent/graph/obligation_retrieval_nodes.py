@@ -128,10 +128,32 @@ async def obligation_retrieval_node(
 
     bundles: dict[str, ObligationRetrievalBundle] = {}
     retrieval_errors = 0
-    for item in results:
+    for idx, item in enumerate(results):
         if isinstance(item, BaseException):
             retrieval_errors += 1
-            logger.warning("obligation retrieval failed: %s", item)
+            ob = targets[idx]
+            logger.warning(
+                "obligation retrieval failed for %s: %s",
+                ob.obligation_id,
+                item,
+                exc_info=True,
+            )
+            concepts: list[str] = []
+            raw_plan = plans_raw.get(ob.obligation_id)
+            if raw_plan is not None:
+                try:
+                    concepts = list(
+                        ObligationRoutingPlan.model_validate(raw_plan).concepts or []
+                    )
+                except Exception:  # noqa: BLE001 — never throw from error handler
+                    concepts = []
+            bundles[ob.obligation_id] = ObligationRetrievalBundle(
+                obligation_id=ob.obligation_id,
+                section_id=ob.section_id,
+                concepts=concepts,
+                skipped_reason="retrieval_error",
+                retrieval_meta={"error": str(item)[:500]},
+            )
             continue
         obligation_id, bundle = item
         bundles[obligation_id] = bundle
@@ -197,9 +219,21 @@ async def evidence_sufficiency_node(
     evidence: dict[str, EvidenceSufficiencyResult] = {}
     expand_count = 0
     expand_success = 0
+    expand_invocations = 0
     compare_ready = 0
     ipc_count = 0
-    expand_jobs: list[tuple[str, ContractObligation, ObligationRoutingPlan, CatalogMatchResult, ObligationRetrievalBundle]] = []
+    # W5b-C1: honor evidence_expand_max_rounds (evaluator uses expand_round < max).
+    # Job carries current bundle; after_round = expands already completed before this job runs.
+    ExpandJob = tuple[
+        str,
+        ContractObligation,
+        ObligationRoutingPlan,
+        CatalogMatchResult,
+        ObligationRetrievalBundle,
+        int,
+    ]
+    expand_jobs: list[ExpandJob] = []
+    max_rounds = max(0, int(settings.evidence_expand_max_rounds or 0))
 
     for obligation_id, raw_bundle in bundles_raw.items():
         obligation = obligations_by_id.get(obligation_id)
@@ -218,10 +252,19 @@ async def evidence_sufficiency_node(
             expand_round=0,
         )
 
-        if result.decision == "expand":
+        if result.decision == "expand" and max_rounds > 0:
             expand_count += 1
-            expand_jobs.append((obligation_id, obligation, plan, match, bundle))
+            expand_jobs.append((obligation_id, obligation, plan, match, bundle, 0))
         else:
+            # Phase 3 RS-13: expand wanted but budget is 0 — store as IPC so audit,
+            # ipc_count, and stuck_expand dumps stay honest.
+            if result.decision == "expand":
+                result = result.model_copy(
+                    update={
+                        "decision": "ipc",
+                        "reason": "expand_budget_exhausted",
+                    },
+                )
             if result.decision == "compare":
                 compare_ready += 1
             elif result.decision == "ipc":
@@ -229,9 +272,9 @@ async def evidence_sufficiency_node(
             evidence[obligation_id] = result
 
     async def _expand_job(
-        job: tuple[str, ContractObligation, ObligationRoutingPlan, CatalogMatchResult, ObligationRetrievalBundle],
-    ) -> tuple[str, EvidenceSufficiencyResult, bool]:
-        obligation_id, obligation, plan, match, bundle = job
+        job: ExpandJob,
+    ) -> tuple[str, EvidenceSufficiencyResult, ObligationRetrievalBundle, int, bool]:
+        obligation_id, obligation, plan, match, bundle, expands_done = job
         extra_queries = list(plan.concepts)
         extra_doc_ids: list[str] = []
         mode = settings.evidence_expand_broaden_mode
@@ -265,35 +308,100 @@ async def evidence_sufficiency_node(
             extra_queries=extra_queries,
             section=sections_by_id.get(obligation.section_id),
         )
+        after_round = expands_done + 1
         result = evaluate_evidence_sufficiency(
             obligation=obligation,
             plan=plan,
             match=match,
             bundle=expanded_bundle,
             settings=settings,
-            expand_round=1,
+            expand_round=after_round,
         )
-        return obligation_id, result, result.decision == "compare"
+        return (
+            obligation_id,
+            result,
+            expanded_bundle,
+            after_round,
+            result.decision == "compare",
+        )
 
     expand_errors = 0
-    if expand_jobs:
+    # Loop until no pending expand jobs or max_rounds expands completed per job.
+    while expand_jobs:
+        # Per-iteration snapshot — expand_jobs is reassigned to next_jobs each round.
+        jobs_snapshot = list(expand_jobs)
         expand_results = await gather_limited(
             [_expand_job(job) for job in expand_jobs],
             limit=settings.evidence_expand_concurrency,
         )
-        for item in expand_results:
+        next_jobs: list[ExpandJob] = []
+        # Map prior job context for follow-up rounds.
+        prior_by_id = {job[0]: job for job in expand_jobs}
+        expand_jobs = []
+        for idx, item in enumerate(expand_results):
             if isinstance(item, BaseException):
                 expand_errors += 1
-                logger.warning("evidence expand failed: %s", item)
+                job = jobs_snapshot[idx]
+                obligation_id, obligation, plan, match, prior_bundle, expands_done = job
+                logger.warning(
+                    "evidence expand failed for %s: %s",
+                    obligation_id,
+                    item,
+                )
+                try:
+                    result = evaluate_evidence_sufficiency(
+                        obligation=obligation,
+                        plan=plan,
+                        match=match,
+                        bundle=prior_bundle,
+                        settings=settings,
+                        # Exhaust expand budget so we do not re-queue this obligation.
+                        expand_round=max(expands_done, max_rounds),
+                    )
+                    result = result.model_copy(
+                        update={"decision": "ipc", "reason": "expand_error"},
+                    )
+                except Exception:  # noqa: BLE001 — never throw from error handler
+                    hits = list(prior_bundle.policy_hits or [])
+                    max_score = 0.0
+                    if hits:
+                        max_score = max(float(hit.score) for hit in hits)
+                    result = EvidenceSufficiencyResult(
+                        obligation_id=obligation_id,
+                        decision="ipc",
+                        reason="expand_error",
+                        hit_count=len(hits),
+                        max_relevance_score=max_score,
+                        expand_round=expands_done,
+                        final_hits=hits,
+                    )
+                evidence[obligation_id] = result
+                ipc_count += 1
                 continue
-            obligation_id, result, became_compare = item
+            obligation_id, result, expanded_bundle, after_round, became_compare = item
+            expand_invocations += 1
             if became_compare:
                 expand_success += 1
+            # Still wants expand and more rounds remain → queue follow-up (W5b-C1).
+            if result.decision == "expand" and after_round < max_rounds:
+                prior = prior_by_id[obligation_id]
+                next_jobs.append(
+                    (
+                        obligation_id,
+                        prior[1],
+                        prior[2],
+                        prior[3],
+                        expanded_bundle,
+                        after_round,
+                    )
+                )
+                continue
             if result.decision == "compare":
                 compare_ready += 1
             elif result.decision == "ipc":
                 ipc_count += 1
             evidence[obligation_id] = result
+        expand_jobs = next_jobs
 
     compliance_stats = dict(state.get("compliance_stats") or {})
     compliance_stats.update(
@@ -303,6 +411,7 @@ async def evidence_sufficiency_node(
             "obligation_evidence_expand_count": expand_count,
             "obligation_evidence_expand_success": expand_success,
             "obligation_evidence_expand_errors": expand_errors,
+            "obligation_evidence_expand_invocations": expand_invocations,
             "obligation_evidence_skip_by_reason": tally_skip_reasons(evidence),
         }
     )

@@ -47,6 +47,7 @@ def test_trusted_gate_fallback_uses_compatible_hits():
         compare_hit_min_relevance_score=0.35,
         compare_hit_trust_retrieval_gate=True,
         retrieval_coverage_filter_aligned=True,
+        compare_hit_allow_primary_fallback=False,
     )
     selected, used_trusted = select_compare_hits(
         hits,
@@ -67,6 +68,7 @@ def test_ungated_strict_still_empty():
     settings = ReviewSettings(
         compare_policy_hit_mode="category_aligned",
         compare_hit_trust_retrieval_gate=True,
+        compare_hit_allow_primary_fallback=False,
     )
     selected, used_trusted = select_compare_hits(
         hits,
@@ -88,6 +90,7 @@ def test_incompatible_still_empty_under_trust():
         compare_policy_hit_mode="category_aligned",
         compare_hit_trust_retrieval_gate=True,
         retrieval_coverage_filter_aligned=True,
+        compare_hit_allow_primary_fallback=False,
     )
     selected, used_trusted = select_compare_hits(
         [hit],
@@ -110,6 +113,7 @@ def test_filter_stats_track_trusted_and_empty():
         compare_policy_hit_mode="category_aligned",
         compare_hit_trust_retrieval_gate=True,
         retrieval_coverage_filter_aligned=True,
+        compare_hit_allow_primary_fallback=False,
     )
     filtered, stats = filter_hits_for_compare(
         hits_by_section,
@@ -121,3 +125,29 @@ def test_filter_stats_track_trusted_and_empty():
     assert filtered["s2"] == []
     assert stats["trusted_gate_fallback_sections"] == 1
     assert stats["selection_empty_with_hits"] == 1
+
+
+def test_coverage_gate_filtered_skips_trusted_fallback():
+    hits = [
+        _policy_hit(
+            "General security practices overview without specific taxonomy tags",
+            categories=["general"],
+        )
+    ]
+    settings = ReviewSettings(
+        compare_policy_hit_mode="category_aligned",
+        compare_hit_min_relevance_score=0.35,
+        compare_hit_trust_retrieval_gate=True,
+        retrieval_coverage_filter_aligned=True,
+        compare_hit_allow_primary_fallback=False,
+    )
+    selected, used_trusted = select_compare_hits(
+        hits,
+        section_categories=["security"],
+        section_title="Supply Chain Security",
+        settings=settings,
+        retrieval_gate_applied=True,
+        coverage_gate_filtered=True,
+    )
+    assert selected == []
+    assert used_trusted is False

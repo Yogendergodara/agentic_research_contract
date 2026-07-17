@@ -49,7 +49,9 @@ def test_ensure_section_coverage_backfills_missing():
     assert backfill.contract_section_id == "s2"
     assert backfill.metadata.get("gap_type") == "coverage_backfill"
     assert backfill.status == ComplianceStatus.INCONCLUSIVE
-
+    # G2a-R3: gap findings are not quote-ungrounded
+    assert backfill.grounded is True
+    assert backfill.metadata.get("grounding_skip_reason") == "gap_finding_no_quote"
 
 def test_coverage_backfill_substantive_inconclusive():
     reviewable = [_section("s1", "a" * 50), _section("Indemnification", "b" * 50)]

@@ -57,14 +57,15 @@ class BaseMCPClient(ABC):
         self._injected_client = http_client
 
     @asynccontextmanager
-    async def _acquire_client(self) -> AsyncIterator[httpx.AsyncClient]:
+    async def _acquire_client(self, timeout: float | None = None) -> AsyncIterator[httpx.AsyncClient]:
         """Yield an HTTP client, reusing an injected one or creating a fresh one."""
         if self._injected_client is not None:
             yield self._injected_client
             return
+        t = timeout if timeout is not None else self.timeout_seconds
         limits = httpx.Limits(max_connections=20, max_keepalive_connections=10)
         async with httpx.AsyncClient(
-            timeout=httpx.Timeout(self.timeout_seconds), limits=limits
+            timeout=httpx.Timeout(t), limits=limits
         ) as client:
             yield client
 
@@ -87,7 +88,7 @@ class BaseMCPClient(ABC):
         token = get_outbound_auth_token()
         return {"Authorization": f"Bearer {token}"} if token else {}
 
-    async def _post(self, tool_path: str, payload: dict[str, Any]) -> dict[str, Any]:
+    async def _post(self, tool_path: str, payload: dict[str, Any], *, timeout: float | None = None) -> dict[str, Any]:
         """POST to a tool endpoint with retries and observability."""
         url = f"{self.base_url}{tool_path}"
         tool_name = tool_path.rsplit("/", 1)[-1]
@@ -97,7 +98,7 @@ class BaseMCPClient(ABC):
         for attempt in range(1, self.max_retries + 1):
             started = time.perf_counter()
             try:
-                async with self._acquire_client() as client:
+                async with self._acquire_client(timeout=timeout) as client:
                     response = await client.post(url, json=payload, headers=headers)
                     response.raise_for_status()
                     data = response.json()

@@ -57,21 +57,33 @@ def _has_policy_context(finding: ComplianceFinding) -> bool:
     )
 
 
+def _audit_evidence_fields(audit: dict) -> tuple[str | None, str | None]:
+    """Return (decision, reason) from nested evidence or flat audit keys (W5b-2 G4)."""
+    nested = audit.get("evidence")
+    if isinstance(nested, dict):
+        decision = str(nested.get("decision") or "").strip() or None
+        reason = str(nested.get("reason") or "").strip() or None
+        if decision or reason:
+            return decision, reason
+    decision = str(audit.get("evidence_decision") or "").strip() or None
+    reason = str(audit.get("evidence_reason") or "").strip() or None
+    return decision, reason
+
+
 def _obligation_evidence_ipc_reason(meta: dict) -> str | None:
     if str(meta.get("source") or "") != "obligation_ipc":
         return None
     audit = meta.get("routing_audit")
     if not isinstance(audit, dict):
         return None
-    evidence = audit.get("evidence")
-    if not isinstance(evidence, dict):
+    decision, reason = _audit_evidence_fields(audit)
+    # Require explicit ipc decision (flat or nested) — do not infer from reason alone.
+    if decision != "ipc":
         return None
-    if evidence.get("decision") != "ipc":
+    reason_s = (reason or "").strip()
+    if not reason_s or reason_s in ("routing_or_skip", "ipc_preflight"):
         return None
-    reason = str(evidence.get("reason") or "").strip()
-    if not reason or reason in ("routing_or_skip", "ipc_preflight"):
-        return None
-    return reason
+    return reason_s
 
 
 def classify_unclear_finding(finding: ComplianceFinding) -> UnclearReason:

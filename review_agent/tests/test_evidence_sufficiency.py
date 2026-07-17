@@ -456,6 +456,7 @@ async def test_evidence_expand_parallel_preserves_counts(monkeypatch):
             evidence_sufficiency_enabled=True,
             evidence_expand_concurrency=4,
             evidence_min_score=0.35,
+            evidence_expand_max_rounds=2,
         ),
     )
     monkeypatch.setattr(
@@ -481,7 +482,298 @@ async def test_evidence_expand_parallel_preserves_counts(monkeypatch):
     stats = out.get("compliance_stats") or {}
     assert stats.get("obligation_evidence_expand_count") == 4
     assert len(expand_calls) == 4
+    assert stats.get("obligation_evidence_expand_invocations") == 4
     assert stats.get("obligation_compare_ready_count") == 4
+
+
+@pytest.mark.asyncio
+async def test_w5b_expand_max_rounds_two_invokes_second_round(monkeypatch):
+    """W5b-C1: max_rounds=2 runs a second expand when still insufficient after round 1."""
+    doc_id = str(uuid4())
+    oid = "ob-stuck"
+    obligations = [
+        ContractObligation(
+            obligation_id=oid,
+            section_id="s1",
+            text="Vendor must notify security incidents within eight hours.",
+        )
+    ]
+    plans = {
+        oid: ObligationRoutingPlan(
+            obligation_id=oid,
+            confidence=0.9,
+            concepts=["incident", "notification"],
+        ).model_dump(mode="json")
+    }
+    matches = {
+        oid: CatalogMatchResult(
+            obligation_id=oid,
+            candidate_doc_ids=[doc_id],
+            candidate_scores={doc_id: 0.7},
+            route_decision="expand",
+        ).model_dump(mode="json")
+    }
+    bundles = {
+        oid: ObligationRetrievalBundle(
+            obligation_id=oid,
+            section_id="s1",
+            policy_hits=[_hit(score=0.1)],
+            candidate_doc_ids=[doc_id],
+        ).model_dump(mode="json")
+    }
+    expand_calls: list[int] = []
+
+    async def _mock_retrieve(*_args, obligation, expand_mode=False, **_kwargs):
+        if expand_mode:
+            expand_calls.append(1)
+            # Still weak after first expand; stronger after second.
+            score = 0.32 if len(expand_calls) == 1 else 0.9
+            return ObligationRetrievalBundle(
+                obligation_id=obligation.obligation_id,
+                section_id=obligation.section_id,
+                policy_hits=[_hit(score=score, title="incident notification hours")],
+                candidate_doc_ids=[doc_id],
+            )
+        return ObligationRetrievalBundle(
+            obligation_id=obligation.obligation_id,
+            section_id=obligation.section_id,
+            policy_hits=[_hit(score=0.1)],
+            candidate_doc_ids=[doc_id],
+        )
+
+    monkeypatch.setattr(
+        "review_agent.graph.obligation_retrieval_nodes.get_settings",
+        lambda: ReviewSettings(
+            obligation_routing_enabled=True,
+            evidence_sufficiency_enabled=True,
+            evidence_expand_max_rounds=2,
+            evidence_expand_concurrency=2,
+            evidence_min_score=0.35,
+            evidence_min_concept_overlap=0.05,
+            evidence_expand_exhausted_defer_enabled=True,
+            evidence_expand_exhausted_min_score_ratio=0.85,
+            evidence_rerank_bypass_enabled=False,
+        ),
+    )
+    monkeypatch.setattr(
+        "review_agent.graph.obligation_retrieval_nodes.retrieve_for_obligation",
+        _mock_retrieve,
+    )
+    monkeypatch.setattr(
+        "review_agent.graph.obligation_retrieval_nodes.obligation_routing_active",
+        lambda *_args, **_kwargs: True,
+    )
+
+    out = await evidence_sufficiency_node(
+        {
+            "tenant_id": "t1",
+            "obligations": [o.model_dump(mode="json") for o in obligations],
+            "obligation_retrieval_by_id": bundles,
+            "obligation_routing_by_id": plans,
+            "obligation_catalog_match_by_id": matches,
+            "indexed_policies": [{"document_id": doc_id}],
+        },
+        AsyncMock(),
+    )
+    stats = out.get("compliance_stats") or {}
+    assert len(expand_calls) == 2
+    assert stats.get("obligation_evidence_expand_invocations") == 2
+    assert stats.get("obligation_compare_ready_count") == 1
+    ev = (out.get("obligation_evidence_by_id") or {})[oid]
+    assert ev["decision"] == "compare"
+    assert ev["expand_round"] == 2
+
+
+@pytest.mark.asyncio
+async def test_w5b_expand_max_rounds_one_kill_switch(monkeypatch):
+    """Kill-switch max_rounds=1 = today's one-shot expand (no second round)."""
+    doc_id = str(uuid4())
+    oid = "ob-once"
+    obligations = [
+        ContractObligation(
+            obligation_id=oid,
+            section_id="s1",
+            text="Vendor must notify security incidents within eight hours.",
+        )
+    ]
+    plans = {
+        oid: ObligationRoutingPlan(
+            obligation_id=oid,
+            confidence=0.9,
+            concepts=["incident", "notification"],
+        ).model_dump(mode="json")
+    }
+    matches = {
+        oid: CatalogMatchResult(
+            obligation_id=oid,
+            candidate_doc_ids=[doc_id],
+            candidate_scores={doc_id: 0.7},
+            route_decision="expand",
+        ).model_dump(mode="json")
+    }
+    bundles = {
+        oid: ObligationRetrievalBundle(
+            obligation_id=oid,
+            section_id="s1",
+            policy_hits=[_hit(score=0.1)],
+            candidate_doc_ids=[doc_id],
+        ).model_dump(mode="json")
+    }
+    expand_calls: list[int] = []
+
+    async def _mock_retrieve(*_args, obligation, expand_mode=False, **_kwargs):
+        if expand_mode:
+            expand_calls.append(1)
+            return ObligationRetrievalBundle(
+                obligation_id=obligation.obligation_id,
+                section_id=obligation.section_id,
+                # Still weak — with max_rounds=1 must stop (no round-2).
+                policy_hits=[_hit(score=0.32, title="incident notification hours")],
+                candidate_doc_ids=[doc_id],
+            )
+        return ObligationRetrievalBundle(
+            obligation_id=obligation.obligation_id,
+            section_id=obligation.section_id,
+            policy_hits=[_hit(score=0.1)],
+            candidate_doc_ids=[doc_id],
+        )
+
+    monkeypatch.setattr(
+        "review_agent.graph.obligation_retrieval_nodes.get_settings",
+        lambda: ReviewSettings(
+            obligation_routing_enabled=True,
+            evidence_sufficiency_enabled=True,
+            evidence_expand_max_rounds=1,
+            evidence_expand_concurrency=2,
+            evidence_min_score=0.35,
+            evidence_min_concept_overlap=0.25,
+            evidence_expand_exhausted_defer_enabled=True,
+            evidence_expand_exhausted_min_score_ratio=0.85,
+            evidence_rerank_bypass_enabled=False,
+        ),
+    )
+    monkeypatch.setattr(
+        "review_agent.graph.obligation_retrieval_nodes.retrieve_for_obligation",
+        _mock_retrieve,
+    )
+    monkeypatch.setattr(
+        "review_agent.graph.obligation_retrieval_nodes.obligation_routing_active",
+        lambda *_args, **_kwargs: True,
+    )
+
+    out = await evidence_sufficiency_node(
+        {
+            "tenant_id": "t1",
+            "obligations": [o.model_dump(mode="json") for o in obligations],
+            "obligation_retrieval_by_id": bundles,
+            "obligation_routing_by_id": plans,
+            "obligation_catalog_match_by_id": matches,
+            "indexed_policies": [{"document_id": doc_id}],
+        },
+        AsyncMock(),
+    )
+    assert len(expand_calls) == 1
+    stats = out.get("compliance_stats") or {}
+    assert stats.get("obligation_evidence_expand_invocations") == 1
+    ev = (out.get("obligation_evidence_by_id") or {})[oid]
+    # At expand_round=1 with max_rounds=1, exhausted-defer may promote to compare.
+    assert ev["expand_round"] == 1
+    assert ev["decision"] in ("compare", "ipc", "expand")
+
+
+@pytest.mark.asyncio
+async def test_w5b_expand_exhausted_defer_at_max_round(monkeypatch):
+    """After max expands, exhausted-defer can promote marginal hits to compare."""
+    doc_id = str(uuid4())
+    oid = "ob-defer"
+    obligations = [
+        ContractObligation(
+            obligation_id=oid,
+            section_id="s1",
+            text="Payment net thirty days from invoice receipt.",
+        )
+    ]
+    plans = {
+        oid: ObligationRoutingPlan(
+            obligation_id=oid,
+            confidence=0.9,
+            concepts=["payment", "invoice"],
+        ).model_dump(mode="json")
+    }
+    matches = {
+        oid: CatalogMatchResult(
+            obligation_id=oid,
+            candidate_doc_ids=[doc_id],
+            candidate_scores={doc_id: 0.7},
+            route_decision="expand",
+        ).model_dump(mode="json")
+    }
+    bundles = {
+        oid: ObligationRetrievalBundle(
+            obligation_id=oid,
+            section_id="s1",
+            policy_hits=[_hit(score=0.1)],
+            candidate_doc_ids=[doc_id],
+        ).model_dump(mode="json")
+    }
+    expand_calls: list[int] = []
+
+    async def _mock_retrieve(*_args, obligation, expand_mode=False, **_kwargs):
+        if expand_mode:
+            expand_calls.append(1)
+            return ObligationRetrievalBundle(
+                obligation_id=obligation.obligation_id,
+                section_id=obligation.section_id,
+                # Marginal forever — only exhausted-defer at round==max helps.
+                policy_hits=[_hit(score=0.32, title="billing payment terms")],
+                candidate_doc_ids=[doc_id],
+            )
+        return ObligationRetrievalBundle(
+            obligation_id=obligation.obligation_id,
+            section_id=obligation.section_id,
+            policy_hits=[_hit(score=0.1)],
+            candidate_doc_ids=[doc_id],
+        )
+
+    monkeypatch.setattr(
+        "review_agent.graph.obligation_retrieval_nodes.get_settings",
+        lambda: ReviewSettings(
+            obligation_routing_enabled=True,
+            evidence_sufficiency_enabled=True,
+            evidence_expand_max_rounds=2,
+            evidence_expand_concurrency=2,
+            evidence_min_score=0.35,
+            evidence_min_concept_overlap=0.25,
+            evidence_expand_exhausted_defer_enabled=True,
+            evidence_expand_exhausted_min_score_ratio=0.85,
+            evidence_rerank_bypass_enabled=False,
+        ),
+    )
+    monkeypatch.setattr(
+        "review_agent.graph.obligation_retrieval_nodes.retrieve_for_obligation",
+        _mock_retrieve,
+    )
+    monkeypatch.setattr(
+        "review_agent.graph.obligation_retrieval_nodes.obligation_routing_active",
+        lambda *_args, **_kwargs: True,
+    )
+
+    out = await evidence_sufficiency_node(
+        {
+            "tenant_id": "t1",
+            "obligations": [o.model_dump(mode="json") for o in obligations],
+            "obligation_retrieval_by_id": bundles,
+            "obligation_routing_by_id": plans,
+            "obligation_catalog_match_by_id": matches,
+            "indexed_policies": [{"document_id": doc_id}],
+        },
+        AsyncMock(),
+    )
+    assert len(expand_calls) == 2
+    ev = (out.get("obligation_evidence_by_id") or {})[oid]
+    assert ev["expand_round"] == 2
+    assert ev["decision"] == "compare"
+    assert ev["reason"] == "evidence_sufficient"
 
 
 def test_sufficiency_semantic_paraphrase_compare(monkeypatch):

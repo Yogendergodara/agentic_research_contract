@@ -131,12 +131,16 @@ async def obligation_extract_node(
 ) -> dict[str, Any]:
     _ = client
     settings = get_settings()
+    tenant_id = state["tenant_id"]
+    routing_active = obligation_routing_active(tenant_id, settings)
+    summary_enabled = settings.obligations_summary_enabled
+
     if not settings.obligation_extract_enabled:
         return {}
-    if not obligation_routing_active(state["tenant_id"], settings):
+    if not routing_active and not summary_enabled:
         stats = {
             "obligation_extract_skipped": True,
-            "obligation_extract_skip_reason": "routing_off",
+            "obligation_extract_skip_reason": "routing_and_summary_off",
         }
         compliance_stats = dict(state.get("compliance_stats") or {})
         compliance_stats.update(stats)
@@ -166,9 +170,10 @@ async def obligation_extract_node(
     cap_dropped_count = 0
     cap_dropped_section_ids: list[str] = []
     cap_mode = settings.obligation_cap_mode
+    needs_obligations = routing_active or summary_enabled
 
     if (
-        obligation_routing_active(state["tenant_id"], settings)
+        needs_obligations
         and settings.max_obligations_per_review > 0
         and len(obligations) > settings.max_obligations_per_review
     ):

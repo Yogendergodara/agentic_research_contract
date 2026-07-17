@@ -84,10 +84,13 @@ def ensure_section_coverage(
                 severity=Severity.INFO,
                 contract_section_id=section_id,
                 rationale=rationale,
+                # G2a-R3: gap findings have no quotes to MCP-verify; do not count as ungrounded.
+                grounded=True,
                 metadata={
                     "compliance_mode": "section_first",
                     "gap_type": "coverage_backfill",
                     "review_outcome": review_outcome,
+                    "grounding_skip_reason": "gap_finding_no_quote",
                     "drop_reason": "pipeline_incomplete",
                     "drop_reason_hint": (
                         "No finding survived compare, merge, or final gap verify. "

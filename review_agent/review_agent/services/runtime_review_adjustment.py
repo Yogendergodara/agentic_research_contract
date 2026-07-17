@@ -2,7 +2,15 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+from uuid import UUID
+
+from document_core.schemas.chunk import DocumentKind, ListSectionsRequest
 from review_agent.config import ReviewSettings, get_settings
+from review_agent.services.section_coverage import reviewable_sections
+
+if TYPE_CHECKING:
+    from review_agent.clients.document_client import DocumentMCPClient
 
 
 def estimate_reviewable_section_count(
@@ -27,6 +35,35 @@ def estimate_reviewable_section_count(
             for section in tree.sections
             if len((section.text or "").strip()) >= floor
         )
+    except Exception:
+        return None
+
+
+async def estimate_reviewable_section_count_from_index(
+    client: DocumentMCPClient,
+    *,
+    tenant_id: str,
+    contract_document_id: str,
+    min_section_chars: int | None = None,
+) -> int | None:
+    """Count reviewable sections for indexed contracts (RA-2). Fail-open on MCP/parse errors."""
+    doc_id_raw = (contract_document_id or "").strip()
+    if not doc_id_raw:
+        return None
+    cfg = get_settings()
+    floor = min_section_chars if min_section_chars is not None else cfg.review_min_section_chars
+    try:
+        document_id = UUID(doc_id_raw)
+        sections = await client.list_sections(
+            ListSectionsRequest(
+                tenant_id=tenant_id,
+                document_id=document_id,
+                kind=DocumentKind.CONTRACT,
+            )
+        )
+        if not sections:
+            return None
+        return len(reviewable_sections(sections, min_chars=floor))
     except Exception:
         return None
 

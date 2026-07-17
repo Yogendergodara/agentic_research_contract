@@ -24,6 +24,7 @@ from review_agent.services.policy_coverage import apply_coverage_gate
 from review_agent.services.quote_validate import truncate_section, validate_gap_item_quotes
 from review_agent.services.section_compare_llm import compare_section_batch
 from review_agent.services.config_advisory import effective_unclear_recompare_max_sections
+from review_agent.resilience.failure_policy import ReviewPosture, get_current_review_posture
 from review_agent.services.token_budget import (
     effective_compare_max_tokens,
     split_batch_by_token_budget,
@@ -66,7 +67,8 @@ def _gap_item_to_finding(item: FinalGapVerifyItem, section: IndexedChunk) -> Com
         rationale=item.rationale,
         metadata={
             "compliance_mode": "section_first_final",
-            "gap_type": "no_policy",
+            "gap_type": "coverage_gate_ipc",  # section had no compare result — not a policy gap
+            "source": "final_gap_verify",
             "final_verify": "gap_llm",
         },
     )
@@ -86,7 +88,8 @@ def _gap_llm_failed_finding(section: IndexedChunk) -> ComplianceFinding:
         ),
         metadata={
             "compliance_mode": "section_first_final",
-            "gap_type": "no_policy",
+            "gap_type": "compare_failed",  # LLM failed — correct classification
+            "source": "final_gap_verify",
             "final_verify": "gap_llm_failed",
         },
     )
@@ -367,7 +370,7 @@ async def _compare_sections_gated(
     working_hits = dict(hits_map)
     if settings.policy_coverage_enabled:
         # Re-retrieved hits: full coverage filter (no retrieval_gate_applied meta).
-        working_hits, ipc_items, cov_warnings = apply_coverage_gate(
+        working_hits, ipc_items, cov_warnings, _ = apply_coverage_gate(
             sections,
             working_hits,
             categories_by_section,
@@ -614,12 +617,19 @@ async def run_final_gap_verify(
             )
             warnings.extend(item_warnings)
             all_items = list(ipc_items) + list(items)
-            if all_items:
-                stats["compare_omitted_recovered"] += len(batch_sids)
-                new_findings.extend(
-                    section_items_to_findings(all_items, pipeline="section_first_final")
+            resolved_sids = [
+                sid
+                for sid in batch_sids
+                if any(
+                    it.section_id == sid
+                    and it.status
+                    in (ComplianceStatus.COMPLIANT, ComplianceStatus.NON_COMPLIANT)
+                    for it in all_items
                 )
-                for sid in batch_sids:
+            ]
+            if resolved_sids:
+                stats["compare_omitted_recovered"] += len(resolved_sids)
+                for sid in resolved_sids:
                     superseded_ids.extend(
                         _finding_ids_for_section(
                             existing,
@@ -627,6 +637,10 @@ async def run_final_gap_verify(
                             gap_types=gap_supersede_types,
                         )
                     )
+            if all_items:
+                new_findings.extend(
+                    section_items_to_findings(all_items, pipeline="section_first_final")
+                )
         resolved_gap_ids = {f.contract_section_id for f in new_findings if f.contract_section_id}
         if stats["compare_omitted_recovered"]:
             warnings.append(
@@ -677,7 +691,13 @@ async def run_final_gap_verify(
     recompare_finding_id_set = set(recompare_finding_ids)
     unclear_sections: dict[str, IndexedChunk] = {}
     unclear_supersede: dict[str, list[str]] = {}
-    if cfg.final_verify_unclear_recompare_enabled and recompare_finding_ids:
+    review_posture = get_current_review_posture()
+    rate_limited_posture = review_posture in (ReviewPosture.HOT, ReviewPosture.DEGRADED)
+    if (
+        cfg.final_verify_unclear_recompare_enabled
+        and recompare_finding_ids
+        and not rate_limited_posture
+    ):
         conf_by_section = _lowest_confidence_by_section(recompare_finding_ids, findings_map)
         candidate_section_ids: list[str] = []
         coverage_gate_by_section: dict[str, bool] = {}
@@ -795,6 +815,11 @@ async def run_final_gap_verify(
     elif recompare_finding_ids and not cfg.final_verify_unclear_recompare_enabled:
         stats["unclear_recompare_skipped"] = len(recompare_finding_ids)
         warnings.append("unclear re-compare disabled by config.")
+    elif recompare_finding_ids and rate_limited_posture:
+        stats["unclear_recompare_skipped"] = len(recompare_finding_ids)
+        warnings.append(
+            f"unclear re-compare skipped: elevated rate-limit posture ({review_posture.value})."
+        )
 
     # Phase 4: conflict re-compare
     conflict_context = _conflict_context_by_section(pairs, findings_map)

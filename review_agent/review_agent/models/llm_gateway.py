@@ -35,6 +35,7 @@ T = TypeVar("T", bound=BaseModel)
 class _ReviewLLMLimiter:
     semaphore: asyncio.Semaphore
     rate_limit_events: int = field(default=0)
+    rate_limit_retry_attempts: int = field(default=0)
 
 
 _limiter: _ReviewLLMLimiter | None = None
@@ -53,12 +54,19 @@ def reset_llm_limiter() -> None:
     from review_agent.models.llm_key_pool import reset_llm_key_pool
 
     reset_llm_key_pool()
+    try:
+        from mistral_rate_limit import reset as reset_mistral_rate_limit
+
+        reset_mistral_rate_limit()
+    except ImportError:
+        pass
 
 
 def reset_limiter_rate_limit_events() -> None:
-    """Zero review-scoped rate-limit counter without recreating the semaphore."""
+    """Zero review-scoped rate-limit counters without recreating the semaphore."""
     if _limiter is not None:
         _limiter.rate_limit_events = 0
+        _limiter.rate_limit_retry_attempts = 0
 
 
 def get_llm_limiter_stats() -> dict[str, int]:
@@ -66,10 +74,45 @@ def get_llm_limiter_stats() -> dict[str, int]:
     from review_agent.models.llm_key_pool import get_key_pool_stats
 
     stats = get_key_pool_stats()
-    base: dict[str, int] = {"rate_limit_events": 0, **stats}
+    base: dict[str, int] = {
+        "rate_limit_events": 0,
+        "rate_limit_retry_attempts": 0,
+        **stats,
+    }
     if _limiter is not None:
         base["rate_limit_events"] = _limiter.rate_limit_events
+        base["rate_limit_retry_attempts"] = _limiter.rate_limit_retry_attempts
+    base.update(_external_rate_limit_stats())
     return base
+
+
+def _external_rate_limit_stats() -> dict[str, int | float]:
+    """Optional Mistral proactive limiter (Legal/mistral_rate_limit/)."""
+    if _env("MISTRAL_RATE_LIMIT_ENABLED", "").lower() not in ("1", "true", "yes"):
+        return {}
+    try:
+        from mistral_rate_limit import get_stats
+
+        return get_stats()
+    except ImportError:
+        return {}
+
+
+async def _acquire_provider_rate_slot() -> None:
+    """Proactive Mistral pacing — external module, removable via env flag."""
+    if _env("MISTRAL_RATE_LIMIT_ENABLED", "").lower() not in ("1", "true", "yes"):
+        return
+    provider = _env("LLM_PROVIDER", "").lower()
+    if provider not in ("mistralai", "mistral"):
+        return
+    try:
+        from mistral_rate_limit import acquire_slot
+    except ImportError:
+        logger.debug("mistral_rate_limit not on PYTHONPATH; proactive throttle skipped")
+        return
+    wait = await acquire_slot()
+    if wait > 0.5:
+        logger.debug("Mistral rate slot acquired after %.2fs wait", wait)
 
 
 def _get_limiter() -> _ReviewLLMLimiter:
@@ -112,6 +155,54 @@ def _is_rate_limit_error(exc: BaseException) -> bool:
             return True
         current = current.__cause__ or current.__context__
     return False
+
+
+def _retry_after_seconds(exc: BaseException) -> float | None:
+    """Parse Retry-After / retry-after-ms from an HTTP 429 in the exception chain."""
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    depth = 0
+    while current is not None and id(current) not in seen and depth < 8:
+        seen.add(id(current))
+        depth += 1
+        try:
+            import httpx
+
+            if isinstance(current, httpx.HTTPStatusError) and current.response is not None:
+                headers = current.response.headers
+                for key in ("retry-after-ms", "retry-after"):
+                    raw = headers.get(key)
+                    if raw is None:
+                        continue
+                    try:
+                        value = float(str(raw).strip())
+                    except ValueError:
+                        continue
+                    if key.endswith("-ms"):
+                        return value / 1000.0
+                    return value
+        except ImportError:
+            pass
+        current = current.__cause__ or current.__context__
+    return None
+
+
+def _quota_retry_delay_seconds(
+    *,
+    attempt: int,
+    backoff_base_seconds: float,
+    backoff_max_seconds: float,
+    exc: BaseException,
+) -> float:
+    """Exponential backoff with jitter; honor Retry-After capped by max backoff (Phase 7 T1-B)."""
+    delay = min(
+        backoff_base_seconds * (2**attempt),
+        backoff_max_seconds,
+    ) + random.uniform(0, 0.5)
+    retry_after = _retry_after_seconds(exc)
+    if retry_after is not None:
+        delay = max(delay, retry_after)
+    return min(delay, backoff_max_seconds)
 
 
 def _rebuild_review_model() -> BaseChatModel:
@@ -210,6 +301,7 @@ def _extract_json_object(text: str) -> dict[str, Any]:
 
 
 async def _ainvoke_with_rate_slot(model: BaseChatModel, messages: list[Any]) -> Any:
+    await _acquire_provider_rate_slot()
     return await model.ainvoke(messages)
 
 
@@ -298,6 +390,17 @@ async def invoke_structured(
         last_exc: BaseException | None = None
         max_attempts = max(0, cfg.llm_rate_limit_max_retries) + 1
         active_model = model
+        initial_posture = review_posture(
+            {"llm_rate_limit_events": limiter.rate_limit_events},
+            breaker.state,
+        )
+        allowed_budget = gateway_max_attempts(
+            FailureClass.QUOTA,
+            initial_posture,
+            cfg.llm_rate_limit_max_retries,
+            enabled=cfg.llm_review_posture_enabled,
+        )
+        hit_429_this_call = False
         for attempt in range(max_attempts):
             retried_with_new_key = False
             while True:
@@ -314,7 +417,10 @@ async def invoke_structured(
                 except Exception as exc:  # noqa: BLE001
                     if _is_rate_limit_error(exc):
                         last_exc = exc
-                        limiter.rate_limit_events += 1
+                        limiter.rate_limit_retry_attempts += 1
+                        if not hit_429_this_call:
+                            limiter.rate_limit_events += 1
+                            hit_429_this_call = True
                         if should_record_breaker_failure(
                             FailureClass.QUOTA, quota_events=limiter.rate_limit_events
                         ):
@@ -334,32 +440,24 @@ async def invoke_structured(
 
             exc = last_exc
             assert exc is not None
-            current_posture = review_posture(
-                {"llm_rate_limit_events": limiter.rate_limit_events},
-                breaker.state,
-            )
-            allowed = gateway_max_attempts(
-                FailureClass.QUOTA,
-                current_posture,
-                cfg.llm_rate_limit_max_retries,
-                enabled=cfg.llm_review_posture_enabled,
-            )
-            if attempt >= allowed - 1:
+            if attempt >= allowed_budget - 1:
                 logger.warning(
                     "LLM rate limit retries exhausted (%s attempts): %s",
-                    allowed,
+                    allowed_budget,
                     exc,
                 )
                 record_llm_call("invoke_structured", "rate_limited")
                 raise exc
-            delay = min(
-                cfg.llm_rate_limit_backoff_base_seconds * (2**attempt),
-                cfg.llm_rate_limit_backoff_max_seconds,
-            ) + random.uniform(0, 0.5)
+            delay = _quota_retry_delay_seconds(
+                attempt=attempt,
+                backoff_base_seconds=cfg.llm_rate_limit_backoff_base_seconds,
+                backoff_max_seconds=cfg.llm_rate_limit_backoff_max_seconds,
+                exc=exc,
+            )
             logger.warning(
                 "LLM rate limited (attempt %s/%s), sleeping %.1fs",
                 attempt + 1,
-                allowed,
+                allowed_budget,
                 delay,
             )
             await asyncio.sleep(delay)

@@ -23,6 +23,15 @@ class Turn(BaseModel):
     timestamp: datetime = Field(default_factory=utc_now)
 
 
+class AdhocMatterSnapshot(BaseModel):
+    """Persisted Case 4 indexes when ``persist=true`` (or cleanup skipped)."""
+
+    adhoc_run_key: str | None = None
+    policy_document_ids: list[str] = Field(default_factory=list)
+    policy_refs: list[str] = Field(default_factory=list)
+    contract_document_id: str | None = None
+
+
 class MatterSnapshot(BaseModel):
     """Cross-agent handoff: contract, policies, last review report."""
 
@@ -37,6 +46,7 @@ class MatterSnapshot(BaseModel):
     last_review_report: dict[str, Any] | None = None
     last_agent: str | None = None
     last_task_type: str | None = None
+    adhoc: AdhocMatterSnapshot | None = None
 
 
 class SessionState(BaseModel):

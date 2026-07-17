@@ -80,6 +80,8 @@ def test_coverage_gate_insufficient_when_only_off_topic_hits():
         retrieval_relevance_min_score=0.2,
         compare_hit_min_relevance_score=0.35,
         policy_coverage_require_specific_overlap=True,
+        compare_hit_allow_primary_fallback=False,
+        retrieval_meaning_first_enabled=False,
     )
     result = validate_section_coverage(
         section,
@@ -89,7 +91,7 @@ def test_coverage_gate_insufficient_when_only_off_topic_hits():
     )
     assert result.insufficient
 
-    filtered, ipc, warnings = apply_coverage_gate(
+    filtered, ipc, warnings, _ = apply_coverage_gate(
         [section],
         {"5.2": [hit]},
         {"5.2": ["human_rights", "employment"]},
@@ -189,6 +191,8 @@ def test_governing_law_multi_hit_ir_and_privacy_insufficient():
         settings=ReviewSettings(
             compare_hit_min_relevance_score=0.35,
             policy_coverage_require_specific_overlap=True,
+            compare_hit_allow_primary_fallback=False,
+            retrieval_meaning_first_enabled=False,
         ),
     )
     assert result.insufficient

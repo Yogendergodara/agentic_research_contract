@@ -16,6 +16,7 @@ _ENV_FILE = Path(__file__).resolve().parent.parent / ".env"
 
 logger = logging.getLogger(__name__)
 _config_cap_warned = False
+_routing_allowlist_warned = False
 
 
 class ReviewSettings(BaseSettings):
@@ -133,6 +134,7 @@ class ReviewSettings(BaseSettings):
     compare_deferred_retry_max_sections: int = 12
     compare_deferred_retry_rate_limited_only: bool = True
     compare_deferred_retry_backoff_multiplier: float = 1.5
+    section_compare_inter_batch_delay_seconds: float = 0.0
     compare_failure_transient_inconclusive: bool = True
     compare_quote_anchor_enabled: bool = True
     compare_token_budget_mode: Literal["aligned", "legacy"] = "aligned"
@@ -179,6 +181,15 @@ class ReviewSettings(BaseSettings):
     grounding_rerun_coverage: bool = True
     grounding_relax_compliant_empty_policy: bool = False
     grounding_skip_compare_validated_quotes: bool = True
+    grounding_quote_repair_before_keep_flag: bool = True
+    # R6 F3: empty-quote IPC grounded=False (Slice-2 ON).
+    # Kill-switch: set False / GROUNDING_IPC_MARK_UNGROUNDED=false (Slice-1 behavior).
+    grounding_ipc_mark_ungrounded: bool = True
+    # R10 F3: hit-local section canonicalize at compare (retrieval hits only).
+    grounding_section_resolve_compare_enabled: bool = True
+    # R10 F3 Slice-2: store-local resolve-on-empty at grounding (list_sections).
+    # Kill-switch: False / GROUNDING_SECTION_RESOLVE_GROUND_ENABLED=false.
+    grounding_section_resolve_ground_enabled: bool = False
     conflict_emit_on_skip: bool = False
 
     engine_diagnosis_enabled: bool = True
@@ -203,6 +214,12 @@ class ReviewSettings(BaseSettings):
     artifact_max_hit_refs_per_section: int = 10
     report_llm_summary: bool = False
     report_llm_summary_max_tokens: int = 256
+    review_emit_trust_flags: bool = True
+
+    # Phase 2 — wall-clock cap on graph.ainvoke (0 = disable)
+    review_agent_timeout_seconds: float = 600.0
+    review_agent_timeout_max_seconds: float = 3600.0
+    review_timeout_by_tenant_json: str = ""
 
     obligation_routing_enabled: bool = False
     obligation_extract_enabled: bool = True
@@ -292,6 +309,14 @@ class ReviewSettings(BaseSettings):
     routing_plan_cache_max_entries: int = 500
     max_obligations_per_review: int = 200
     max_obligations_per_section: int = 8
+    obligations_summary_enabled: bool = True
+    obligations_summary_max_items: int = 50
+    obligations_summary_max_text_chars: int = 500
+    counsel_highlights_enabled: bool = True
+    counsel_highlights_max_items: int = 15
+    counsel_highlights_max_obligation_inputs: int = 40
+    counsel_highlights_max_tokens: int = 2048
+    counsel_highlights_parse_retry: bool = True
     obligation_cap_mode: Literal["round_robin", "sequential"] = "round_robin"
     max_planner_calls_per_review: int = 60
     max_catalog_search_calls_per_review: int = 300
@@ -347,6 +372,21 @@ def _maybe_warn_discovery_cap(settings: ReviewSettings) -> None:
             "enterprise deploys typically use 0",
             settings.discovery_max_policies,
         )
+
+
+def _maybe_warn_obligation_routing_allowlist(settings: ReviewSettings) -> None:
+    global _routing_allowlist_warned
+    if _routing_allowlist_warned:
+        return
+    if not settings.obligation_routing_enabled:
+        return
+    if settings.obligation_routing_tenant_allowlist.strip():
+        return
+    _routing_allowlist_warned = True
+    logger.warning(
+        "OBLIGATION_ROUTING_ENABLED=true with empty OBLIGATION_ROUTING_TENANT_ALLOWLIST — "
+        "hybrid routing runs for all tenants (advisory E2)"
+    )
 
 
 def _apply_rate_limit_profile(settings: ReviewSettings) -> ReviewSettings:
@@ -429,6 +469,9 @@ def build_runtime_settings_snapshot(
         "mcp_semaphore_acquire_timeout_seconds": resolved.mcp_semaphore_acquire_timeout_seconds,
         "mcp_semaphore_acquire_warn_seconds": resolved.mcp_semaphore_acquire_warn_seconds,
         "section_compare_batch_size": resolved.section_compare_batch_size,
+        "section_compare_inter_batch_delay_seconds": (
+            resolved.section_compare_inter_batch_delay_seconds
+        ),
         "compare_token_budget_mode": resolved.compare_token_budget_mode,
         "compare_token_pack_mode": resolved.compare_token_pack_mode,
         "playbook_compare_max_chars": resolved.playbook_compare_max_chars,
@@ -495,6 +538,7 @@ def get_settings() -> ReviewSettings:
         return _settings_cache
     settings = _apply_rate_limit_profile(ReviewSettings())
     _maybe_warn_discovery_cap(settings)
+    _maybe_warn_obligation_routing_allowlist(settings)
     _settings_cache = settings
     _settings_cached_at = now
     return settings

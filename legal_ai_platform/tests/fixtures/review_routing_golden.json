@@ -1,0 +1,51 @@
+[
+  {
+    "id": "hard_paste_no_quote",
+    "query": "Test this draft against the pasted policies",
+    "expected_mode": "adhoc_test",
+    "hard_rule": true,
+    "notes": "paste + contract text, no request quote → code hard-routes Case 4"
+  },
+  {
+    "id": "paste_quote_clause_comply",
+    "query": "Does this indemnity clause comply with the pasted policy?",
+    "expected_mode": "scoped_check",
+    "hard_rule": false,
+    "notes": "request quote + clause comply → Case 3 (intent LLM path)"
+  },
+  {
+    "id": "paste_quote_full_review",
+    "query": "Please run a full review of this draft against the pasted policies",
+    "expected_mode": "adhoc_test",
+    "hard_rule": false,
+    "notes": "quote present but query is full review → Case 4"
+  },
+  {
+    "id": "session_quote_stale_full_test",
+    "query": "Run a full test of the whole agreement against these pasted policies",
+    "expected_mode": "adhoc_test",
+    "hard_rule": true,
+    "notes": "session quote only; no request quote → hard rule Case 4"
+  },
+  {
+    "id": "no_policy_contract_qa",
+    "query": "What does the contract say about indemnity?",
+    "expected_mode": "contract_qa",
+    "hard_rule": false,
+    "notes": "contract read only, no policy compare"
+  },
+  {
+    "id": "indexed_full_review",
+    "query": "Review the whole contract against our indexed policies",
+    "expected_mode": "policy_compare",
+    "hard_rule": false,
+    "notes": "indexed contract + policy IDs, full review"
+  },
+  {
+    "id": "topic_vs_policy_no_paste",
+    "query": "Does payment match our policy?",
+    "expected_mode": "scoped_check",
+    "hard_rule": false,
+    "notes": "topic vs indexed policy, no paste — scoped_check when intent picks Case 3"
+  }
+]

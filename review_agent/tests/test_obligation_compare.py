@@ -243,6 +243,91 @@ def test_backfill_obligation_policy_ids_from_single_hit():
     assert filled.policy_section_id == "sec-1"
 
 
+def _policy_hit(*, doc_id: str, section_id: str, text: str, score: float) -> "RetrievalHit":
+    from document_core.schemas.chunk import ChunkRole, DocumentKind, IndexedChunk, RetrievalHit
+
+    chunk = IndexedChunk(
+        chunk_id=f"c-{section_id}",
+        document_id=doc_id,
+        tenant_id="t1",
+        kind=DocumentKind.POLICY,
+        chunk_role=ChunkRole.PARENT,
+        section_id=section_id,
+        section_path=section_id,
+        title=section_id,
+        text=text,
+    )
+    return RetrievalHit(parent_chunk=chunk, matched_child_ids=[], score=score)
+
+
+def test_backfill_obligation_policy_ids_multi_hit_empty_quote():
+    from uuid import uuid4
+
+    from review_agent.services.obligation_compare_llm import _backfill_obligation_policy_ids
+
+    doc_a, doc_b = str(uuid4()), str(uuid4())
+    hits = [
+        _policy_hit(doc_id=doc_a, section_id="a", text="policy alpha body", score=0.95),
+        _policy_hit(doc_id=doc_b, section_id="b", text="policy beta body", score=0.5),
+    ]
+    item = ObligationCompareItem(
+        obligation_id="2.3-o0",
+        section_id="2.3",
+        status=ComplianceStatus.COMPLIANT,
+        rationale="Aligned with policy requirements.",
+    )
+    filled, backfilled = _backfill_obligation_policy_ids(item, hits)
+    assert backfilled is False
+    assert filled.policy_document_id == ""
+    assert filled.policy_section_id == ""
+
+
+def test_backfill_obligation_policy_ids_quote_in_lower_score_hit():
+    from uuid import uuid4
+
+    from review_agent.services.obligation_compare_llm import _backfill_obligation_policy_ids
+
+    doc_a, doc_b = str(uuid4()), str(uuid4())
+    quote = "vendor shall maintain audit logs for twelve months"
+    hits = [
+        _policy_hit(doc_id=doc_a, section_id="high", text="unrelated high score policy", score=0.99),
+        _policy_hit(doc_id=doc_b, section_id="low", text=f"The {quote} per agreement.", score=0.4),
+    ]
+    item = ObligationCompareItem(
+        obligation_id="2.3-o0",
+        section_id="2.3",
+        status=ComplianceStatus.COMPLIANT,
+        rationale="Aligned with policy requirements.",
+        policy_quote=quote,
+    )
+    filled, backfilled = _backfill_obligation_policy_ids(item, hits)
+    assert backfilled is True
+    assert filled.policy_document_id == doc_b
+    assert filled.policy_section_id == "low"
+
+
+def test_backfill_obligation_policy_ids_multi_hit_short_quote_skips():
+    from uuid import uuid4
+
+    from review_agent.services.obligation_compare_llm import _backfill_obligation_policy_ids
+
+    doc_a, doc_b = str(uuid4()), str(uuid4())
+    hits = [
+        _policy_hit(doc_id=doc_a, section_id="a", text="alpha policy text here", score=0.9),
+        _policy_hit(doc_id=doc_b, section_id="b", text="beta policy text here", score=0.8),
+    ]
+    item = ObligationCompareItem(
+        obligation_id="2.3-o0",
+        section_id="2.3",
+        status=ComplianceStatus.COMPLIANT,
+        rationale="Aligned with policy requirements.",
+        policy_quote="short",
+    )
+    filled, backfilled = _backfill_obligation_policy_ids(item, hits)
+    assert backfilled is False
+    assert filled.policy_document_id == ""
+
+
 @pytest.mark.asyncio
 async def test_batch_failure_single_retry_recovers():
     ob_a = ContractObligation(obligation_id="2.3-o0", section_id="2.3", text="Notify within 8 hours.")

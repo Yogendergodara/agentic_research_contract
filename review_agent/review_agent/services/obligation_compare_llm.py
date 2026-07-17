@@ -29,7 +29,11 @@ from review_agent.resilience.failure_policy import (
 )
 from review_agent.services.equivalence_guard import apply_equivalence_guard
 from review_agent.services.playbook_context import PlaybookHints, format_playbook_hint_block, hints_from_chunk_metadata
-from review_agent.services.quote_validate import truncate_section, validate_and_normalize_quotes
+from review_agent.services.quote_validate import (
+    populate_bound_policy_quote,
+    truncate_section,
+    validate_and_normalize_quotes,
+)
 from review_agent.services.token_budget import (
     effective_compare_max_tokens,
     split_obligations_by_token_budget,
@@ -164,20 +168,29 @@ def _backfill_obligation_policy_ids(
                 "policy_section_id": parent.section_id,
             }
         ), True
-    best = max(hits, key=lambda h: h.score)
-    parent = best.parent_chunk
-    return item.model_copy(
-        update={
-            "policy_document_id": str(parent.document_id),
-            "policy_section_id": parent.section_id,
-        }
-    ), True
+    # Multiple hits: prefer a hit whose text contains the LLM's policy_quote.
+    # This avoids assigning a policy_document_id that the quote validator cannot
+    # match downstream (which was the root cause of ungrounded findings).
+    pq = (item.policy_quote or "").strip()
+    if pq and len(pq) >= 8:
+        for hit in hits:
+            if pq.lower() in (hit.parent_chunk.text or "").lower():
+                parent = hit.parent_chunk
+                return item.model_copy(
+                    update={
+                        "policy_document_id": str(parent.document_id),
+                        "policy_section_id": parent.section_id,
+                    }
+                ), True
+    # G2b-R4: no best-score fallback — leave ids unset when ambiguous.
+    return item, False
 
 
 def _resolve_policy_text(
     item: ObligationCompareItem,
     hits: list[RetrievalHit],
 ) -> str:
+    """Haystack from exact bound section only — no silent hits[0] fallback (R10)."""
     for hit in hits:
         parent = hit.parent_chunk
         if item.policy_document_id and str(parent.document_id) != item.policy_document_id:
@@ -185,9 +198,82 @@ def _resolve_policy_text(
         if item.policy_section_id and parent.section_id != item.policy_section_id:
             continue
         return parent.text or ""
-    if hits:
-        return hits[0].parent_chunk.text or ""
     return ""
+
+
+def _maybe_resolve_policy_section_from_hits(
+    item: ObligationCompareItem,
+    hits: list[RetrievalHit],
+    *,
+    enabled: bool,
+    min_quote_chars: int,
+) -> ObligationCompareItem:
+    """R10 Slice-1: canonicalize policy_section_id using retrieval hits only."""
+    if not enabled:
+        return item
+    doc_id = (item.policy_document_id or "").strip()
+    if not doc_id:
+        return item
+    from review_agent.services.section_binding import resolve_section_from_hits
+
+    result = resolve_section_from_hits(
+        document_id=doc_id,
+        section_id=item.policy_section_id or "",
+        quote=item.policy_quote or "",
+        hits=hits,
+        min_quote_chars=min_quote_chars,
+    )
+    if not result.ok or result.reason == "exact":
+        return item
+    if result.section_id and result.section_id != (item.policy_section_id or "").strip():
+        return item.model_copy(update={"policy_section_id": result.section_id})
+    return item
+
+
+def _resolve_bound_policy_text(
+    item: ObligationCompareItem,
+    hits: list[RetrievalHit],
+) -> str:
+    """G2c: haystack only from the exact bound policy section (no cross-hit fallback)."""
+    if not (item.policy_document_id or "").strip() or not (item.policy_section_id or "").strip():
+        return ""
+    for hit in hits:
+        parent = hit.parent_chunk
+        if str(parent.document_id) != item.policy_document_id:
+            continue
+        if parent.section_id != item.policy_section_id:
+            continue
+        return parent.text or ""
+    return ""
+
+
+def _maybe_populate_policy_quote(
+    item: ObligationCompareItem,
+    *,
+    obligation_text: str,
+    hits: list[RetrievalHit],
+    min_chars: int,
+) -> ObligationCompareItem:
+    result = populate_bound_policy_quote(
+        status=item.status,
+        policy_quote=item.policy_quote,
+        policy_document_id=item.policy_document_id,
+        policy_section_id=item.policy_section_id,
+        bound_policy_text=_resolve_bound_policy_text(item, hits),
+        claim_text=f"{obligation_text}\n{item.rationale or ''}",
+        min_chars=min_chars,
+    )
+    if result.populated:
+        return item.model_copy(
+            update={
+                "policy_quote": result.quote,
+                "policy_quote_populated": True,
+                "policy_populate_skip_reason": None,
+            }
+        )
+    if result.skip_reason and result.skip_reason not in ("already_sufficient", "status"):
+        return item.model_copy(update={"policy_populate_skip_reason": result.skip_reason})
+    return item
 
 
 def _to_section_shim(item: ObligationCompareItem) -> SectionCompareItem:
@@ -202,6 +288,8 @@ def _to_section_shim(item: ObligationCompareItem) -> SectionCompareItem:
         policy_quote=item.policy_quote,
         rationale=item.rationale,
         confidence=item.confidence,
+        policy_quote_populated=item.policy_quote_populated,
+        policy_populate_skip_reason=item.policy_populate_skip_reason,
     )
 
 
@@ -218,6 +306,8 @@ def _from_section_shim(item: SectionCompareItem, obligation_id: str) -> Obligati
         policy_quote=item.policy_quote,
         rationale=item.rationale,
         confidence=item.confidence,
+        policy_quote_populated=item.policy_quote_populated,
+        policy_populate_skip_reason=item.policy_populate_skip_reason,
     )
 
 
@@ -419,6 +509,9 @@ async def compare_obligations_batch(
     omitted_count = 0
     backfill_count = 0
     transient_failures = 0
+    populate_attempt = 0
+    populate_success = 0
+    populate_skipped_low_overlap = 0
 
     for batch, result in zip(batches, results, strict=True):
         if isinstance(result, BaseException):
@@ -458,16 +551,42 @@ async def compare_obligations_batch(
             item, backfilled = _backfill_obligation_policy_ids(raw, hits)
             if backfilled:
                 backfill_count += 1
+            item = _maybe_resolve_policy_section_from_hits(
+                item,
+                hits,
+                enabled=cfg.grounding_section_resolve_compare_enabled,
+                min_quote_chars=cfg.verdict_min_policy_quote_chars,
+            )
             if item.status in (ComplianceStatus.COMPLIANT, ComplianceStatus.NON_COMPLIANT):
+                obligation_text = text_by_obligation.get(raw.obligation_id, "")
                 item = _normalize_item(
                     item,
-                    obligation_text=text_by_obligation.get(raw.obligation_id, ""),
+                    obligation_text=obligation_text,
                     policy_text=_resolve_policy_text(item, hits),
                     anchor_enabled=cfg.compare_quote_anchor_enabled,
                     preserve_non_compliant_on_quote_fail=(
                         cfg.grounding_downgrade_mode == "keep_status_flag"
                     ),
                 )
+                before_pq = (item.policy_quote or "").strip()
+                item = _maybe_populate_policy_quote(
+                    item,
+                    obligation_text=obligation_text,
+                    hits=hits,
+                    min_chars=cfg.verdict_min_policy_quote_chars,
+                )
+                if item.policy_quote_populated:
+                    populate_attempt += 1
+                    populate_success += 1
+                elif (
+                    item.status in (ComplianceStatus.COMPLIANT, ComplianceStatus.NON_COMPLIANT)
+                    and len(before_pq) < cfg.verdict_min_policy_quote_chars
+                    and item.policy_populate_skip_reason
+                    and item.policy_populate_skip_reason not in ("already_sufficient", "status")
+                ):
+                    populate_attempt += 1
+                    if item.policy_populate_skip_reason == "low_overlap":
+                        populate_skipped_low_overlap += 1
             if not item.dimension_label:
                 item = item.model_copy(update={"dimension_label": item.obligation_id})
             items.append(item)
@@ -515,5 +634,8 @@ async def compare_obligations_batch(
         "obligation_compare_single_recovered": single_recovered,
         "obligation_compare_policy_id_backfilled": backfill_count,
         "obligation_compare_transient_failure_count": transient_failures,
+        "policy_populate_attempt": populate_attempt,
+        "policy_populate_success": populate_success,
+        "policy_populate_skipped_low_overlap": populate_skipped_low_overlap,
     }
     return items, warnings, stats

@@ -9,6 +9,9 @@ from review_agent.schemas.section_retrieval import SectionRetrievalBundle
 _RESOLVED_COMPARE_SOURCES = frozenset(
     {"playbook_compare", "section_first_final", "obligation_compare"}
 )
+_RESOLVED_COMPARE_STATUSES = frozenset(
+    {ComplianceStatus.NON_COMPLIANT, ComplianceStatus.COMPLIANT}
+)
 _IPC_STATUSES = frozenset(
     {
         ComplianceStatus.INSUFFICIENT_POLICY_CONTEXT,
@@ -36,7 +39,27 @@ def _section_has_resolved_compare(
         source = str((finding.metadata or {}).get("source") or "")
         if source in _RESOLVED_COMPARE_SOURCES:
             return True
+        if str((finding.metadata or {}).get("compliance_mode") or "") in _RESOLVED_COMPARE_SOURCES:
+            return True
     return False
+
+
+def count_sections_with_compare_findings(
+    *,
+    compare_items: list[SectionCompareItem],
+    findings: list[ComplianceFinding],
+) -> int:
+    """Unique sections that received a real compare finding, regardless of verdict."""
+    section_ids = {item.section_id for item in compare_items if item.section_id}
+    for finding in findings:
+        if not finding.contract_section_id:
+            continue
+        meta = finding.metadata or {}
+        source = str(meta.get("source") or "")
+        compliance_mode = str(meta.get("compliance_mode") or "")
+        if source in _RESOLVED_COMPARE_SOURCES or compliance_mode in _RESOLVED_COMPARE_SOURCES:
+            section_ids.add(finding.contract_section_id)
+    return len(section_ids)
 
 
 def promote_recovery_compare_omitted_gaps(
@@ -70,8 +93,15 @@ def promote_recovery_compare_omitted_gaps(
         compared = any(item.section_id == section_id for item in compare_items)
         if not section_scoped and not compared:
             continue
+        section_compare_items = [
+            item for item in compare_items if item.section_id == section_id
+        ]
+        ipc_compare_only = bool(section_compare_items) and all(
+            item.status in _IPC_STATUSES for item in section_compare_items
+        )
         if section_scoped and not all(f.status in _IPC_STATUSES for f in section_scoped):
-            continue
+            if not ipc_compare_only:
+                continue
         promoted.append(section_id)
         omitted_set.add(section_id)
 

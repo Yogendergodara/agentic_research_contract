@@ -66,8 +66,10 @@ async def test_coverage_gate_skips_compare_emits_ipc():
         policy_coverage_enabled=True,
         policy_coverage_min_score=0.34,
         policy_coverage_require_specific_overlap=True,
+        compare_hit_allow_primary_fallback=False,
+        retrieval_meaning_first_enabled=False,
     )
-    filtered, ipc, _warnings = apply_coverage_gate(
+    filtered, ipc, _warnings, _ = apply_coverage_gate(
         [section],
         {section.section_id: [off_topic]},
         {section.section_id: ["indemnification"]},

@@ -30,9 +30,24 @@ class DocumentMCPClient(BaseMCPClient):
         data = await self._post("/tools/ingest_document", request.model_dump(mode="json"))
         return IngestResult.model_validate(data)
 
-    async def index_policy(self, request: IngestRequest) -> IngestResult:
-        data = await self._post("/tools/index_policy", request.model_dump(mode="json"))
+    async def index_policy(self, request: IngestRequest, *, timeout: float | None = None) -> IngestResult:
+        data = await self._post("/tools/index_policy", request.model_dump(mode="json"), timeout=timeout)
         return IngestResult.model_validate(data)
+
+    async def sync_policies(self, request, *, timeout: float | None = None):
+        from document_core.schemas.policy_sync import SyncPoliciesRequest, SyncPoliciesResponse
+
+        payload = (
+            request
+            if isinstance(request, SyncPoliciesRequest)
+            else SyncPoliciesRequest.model_validate(request)
+        )
+        data = await self._post(
+            "/tools/sync_policies",
+            payload.model_dump(mode="json"),
+            timeout=timeout,
+        )
+        return SyncPoliciesResponse.model_validate(data)
 
     async def search_contract(self, request: SearchRequest) -> list[RetrievalHit]:
         data = await self._post("/tools/search_contract", request.model_dump(mode="json"))
@@ -142,11 +157,11 @@ class DocumentMCPClient(BaseMCPClient):
         data = await self._post("/tools/verify_policy_quote", request.model_dump(mode="json"))
         return GroundingCheckResult.model_validate(data)
 
-    async def register_policy(self, request) -> Any:
+    async def register_policy(self, request, *, timeout: float | None = None) -> Any:
         from document_core.schemas.registry import PolicyRegistryRecord, RegisterPolicyRequest
 
         payload = request if isinstance(request, RegisterPolicyRequest) else RegisterPolicyRequest.model_validate(request)
-        data = await self._post("/tools/register_policy", payload.model_dump(mode="json"))
+        data = await self._post("/tools/register_policy", payload.model_dump(mode="json"), timeout=timeout)
         return PolicyRegistryRecord.model_validate(data)
 
     async def register_contract(self, request) -> Any:
@@ -185,3 +200,29 @@ class DocumentMCPClient(BaseMCPClient):
             GetPolicyByRefRequest(tenant_id=tenant_id, policy_ref=policy_ref).model_dump(mode="json"),
         )
         return PolicyRegistryRecord.model_validate(data)
+
+    async def delete_policy(self, tenant_id: str, policy_ref: str):
+        from document_core.schemas.registry import DeletePolicyRequest, DeletePolicyResult
+
+        data = await self._post(
+            "/tools/delete_policy",
+            DeletePolicyRequest(tenant_id=tenant_id, policy_ref=policy_ref).model_dump(mode="json"),
+        )
+        return DeletePolicyResult.model_validate(data)
+
+    async def list_policy_registry(
+        self,
+        tenant_id: str,
+        *,
+        kind: str | None = None,
+        index_status: str | None = None,
+    ):
+        from document_core.schemas.registry import ListPolicyRegistryResponse
+
+        payload: dict[str, Any] = {"tenant_id": tenant_id}
+        if kind is not None:
+            payload["kind"] = kind
+        if index_status is not None:
+            payload["index_status"] = index_status
+        data = await self._post("/tools/list_policy_registry", payload)
+        return ListPolicyRegistryResponse.model_validate(data)

@@ -125,6 +125,13 @@ async def test_parallel_hybrid_invoke_merges_compare_branches(monkeypatch):
         findings = list(state.get("findings") or [])
         return {"grounded_findings": findings}
 
+    async def stub_counsel_highlights(state, *_args, **_kwargs):
+        return {
+            "counsel_highlights": [],
+            "counsel_highlights_status": "empty",
+            "counsel_highlights_stats": {},
+        }
+
     async def stub_report(state, *_args, **_kwargs):
         from document_core.schemas.compliance import ReviewReport
 
@@ -161,6 +168,7 @@ async def test_parallel_hybrid_invoke_merges_compare_branches(monkeypatch):
     monkeypatch.setattr(rg_mod, "obligation_compare_node", stub_obligation_compare)
     monkeypatch.setattr(rg_mod, "final_gap_verify_node", stub_final_gap)
     monkeypatch.setattr(rg_mod, "grounding_node", stub_grounding)
+    monkeypatch.setattr(rg_mod, "counsel_highlights_node", stub_counsel_highlights)
     monkeypatch.setattr(rg_mod, "report_node", stub_report)
 
     assert resolve_pipeline_wiring("e2e-demo", settings) == "parallel_hybrid"

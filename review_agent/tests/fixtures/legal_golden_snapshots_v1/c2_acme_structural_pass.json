@@ -1,0 +1,52 @@
+{
+  "item_id": "C2-acme-liability-snapshot",
+  "lane": "policy_compare",
+  "policy_pack_id": "acme_nda_ms",
+  "contract_id": "acme_nda",
+  "tenant_id": "acme-nda-clean",
+  "query": "Full review — focus on liability cap",
+  "execution": "direct_review",
+  "candidate_expectations": {
+    "author": "eng-draft",
+    "expected_gaps": [
+      {
+        "dimension_label": "Limitation of Liability",
+        "expected_status": "NON_COMPLIANT",
+        "min_severity": "important",
+        "must_mention": ["$500"],
+        "rationale_note": "Snapshot fixture"
+      }
+    ]
+  },
+  "structural_gates": {
+    "require_response_usable": true,
+    "require_grounded_quotes": true,
+    "min_findings": 1,
+    "acceptable_soft_fail": false
+  },
+  "review": {
+    "success": true,
+    "response_usable": true,
+    "incomplete": false,
+    "summary_markdown": "## Compliance Review\n\n## Findings\n\n### Limitation of Liability\n\nAssistive review only. Not legal sign-off.",
+    "findings": [
+      {
+        "finding_id": "f1",
+        "dimension_id": "liability",
+        "dimension_label": "Limitation of Liability",
+        "status": "NON_COMPLIANT",
+        "severity": "important",
+        "contract_quote": "Five Hundred United States Dollars ($500.00 USD)",
+        "policy_quote": "Five Hundred United States dollars ($500.00 USD)",
+        "grounded": true,
+        "metadata": {}
+      }
+    ],
+    "artifacts": {
+      "findings_counts": {"total": 1, "critical": 0, "important": 1, "info": 0},
+      "counsel_highlights_status": "empty",
+      "obligations_summary": []
+    }
+  },
+  "contract_text_excerpt": "Five Hundred United States Dollars ($500.00 USD). NEITHER PARTY SHALL BE LIABLE"
+}

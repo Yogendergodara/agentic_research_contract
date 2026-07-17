@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from pathlib import Path
+from typing import Any
 
 from document_core.schemas.chunk import IndexedChunk, RetrievalHit
 from document_core.schemas.compliance import ComplianceStatus, Severity
@@ -23,7 +24,11 @@ from review_agent.resilience.failure_policy import (
 )
 from review_agent.services.compare_hit_selection import filter_hits_for_compare
 from review_agent.services.playbook_context import PlaybookHints, format_playbook_hint_block, hints_from_chunk_metadata
-from review_agent.services.quote_validate import truncate_section, validate_and_normalize_quotes
+from review_agent.services.quote_validate import (
+    populate_bound_policy_quote,
+    truncate_section,
+    validate_and_normalize_quotes,
+)
 from review_agent.services.token_budget import (
     compare_batch_split_stats,
     effective_compare_max_tokens,
@@ -62,24 +67,72 @@ def _resolve_policy_text(
     hits_by_section: dict[str, list[RetrievalHit]],
     hit_lookup: dict[str, RetrievalHit],
 ) -> str:
+    """Exact bound section text only — no cross-key silent fallback beyond lookup (R10)."""
     policy_key = f"{item.section_id}:{item.policy_document_id}:{item.policy_section_id}"
     hit = hit_lookup.get(policy_key)
     if hit is None and item.policy_section_id:
         hit = hit_lookup.get(f"{item.section_id}::{item.policy_section_id}")
-    if hit is None and item.policy_document_id:
-        hit = hit_lookup.get(f"{item.section_id}:{item.policy_document_id}:")
-    if hit is None:
+    if hit is None and item.policy_document_id and item.policy_section_id:
+        # Require both doc and section — do not use doc-only key (that was soft wrong-id).
         for candidate in hits_by_section.get(item.section_id) or []:
             parent = candidate.parent_chunk
-            if item.policy_document_id and str(parent.document_id) != item.policy_document_id:
+            if str(parent.document_id) != item.policy_document_id:
                 continue
-            if item.policy_section_id and parent.section_id != item.policy_section_id:
+            if parent.section_id != item.policy_section_id:
                 continue
-            hit = candidate
-            break
+            return parent.text or ""
+        return ""
     if hit is None:
         return ""
     return hit.parent_chunk.text or ""
+
+
+def _maybe_resolve_policy_section_from_hits(
+    item: SectionCompareItem,
+    *,
+    hits_by_section: dict[str, list[RetrievalHit]],
+    enabled: bool,
+    min_quote_chars: int,
+) -> SectionCompareItem:
+    """R10 Slice-1: canonicalize policy_section_id using section hits only."""
+    if not enabled:
+        return item
+    doc_id = (item.policy_document_id or "").strip()
+    if not doc_id:
+        return item
+    from review_agent.services.section_binding import resolve_section_from_hits
+
+    hits = hits_by_section.get(item.section_id) or []
+    result = resolve_section_from_hits(
+        document_id=doc_id,
+        section_id=item.policy_section_id or "",
+        quote=item.policy_quote or "",
+        hits=hits,
+        min_quote_chars=min_quote_chars,
+    )
+    if not result.ok or result.reason == "exact":
+        return item
+    if result.section_id and result.section_id != (item.policy_section_id or "").strip():
+        return item.model_copy(update={"policy_section_id": result.section_id})
+    return item
+
+
+def _resolve_bound_policy_text(
+    item: SectionCompareItem,
+    *,
+    hits_by_section: dict[str, list[RetrievalHit]],
+) -> str:
+    """G2c: haystack only from the exact bound policy section (no fallback)."""
+    if not (item.policy_document_id or "").strip() or not (item.policy_section_id or "").strip():
+        return ""
+    for candidate in hits_by_section.get(item.section_id) or []:
+        parent = candidate.parent_chunk
+        if str(parent.document_id) != item.policy_document_id:
+            continue
+        if parent.section_id != item.policy_section_id:
+            continue
+        return parent.text or ""
+    return ""
 
 
 def _backfill_policy_ids(
@@ -273,6 +326,8 @@ def _postprocess_compare_items(
     anchor_enabled: bool = True,
     preserve_non_compliant_on_quote_fail: bool = False,
     warnings: list[str] | None = None,
+    min_policy_quote_chars: int = 12,
+    resolve_compare_enabled: bool = True,
 ) -> list[SectionCompareItem]:
     section_text_by_id = {s.section_id: s.text or "" for s in sections}
     batch_section_ids = set(section_text_by_id)
@@ -281,6 +336,12 @@ def _postprocess_compare_items(
 
     for item in items:
         item = _backfill_policy_ids(item, hits_by_section=hits_by_section)
+        item = _maybe_resolve_policy_section_from_hits(
+            item,
+            hits_by_section=hits_by_section,
+            enabled=resolve_compare_enabled,
+            min_quote_chars=min_policy_quote_chars,
+        )
         if item.section_id not in batch_section_ids:
             if warnings is not None:
                 warnings.append(
@@ -302,6 +363,49 @@ def _postprocess_compare_items(
                 anchor_enabled=anchor_enabled,
                 preserve_non_compliant_on_quote_fail=preserve_non_compliant_on_quote_fail,
             )
+            before_pq = (item.policy_quote or "").strip()
+            pop = populate_bound_policy_quote(
+                status=item.status,
+                policy_quote=item.policy_quote,
+                policy_document_id=item.policy_document_id,
+                policy_section_id=item.policy_section_id,
+                bound_policy_text=_resolve_bound_policy_text(
+                    item, hits_by_section=hits_by_section
+                ),
+                claim_text=f"{section_text}\n{item.rationale or ''}",
+                min_chars=min_policy_quote_chars,
+            )
+            if pop.populated:
+                item = item.model_copy(
+                    update={
+                        "policy_quote": pop.quote,
+                        "policy_quote_populated": True,
+                        "policy_populate_skip_reason": None,
+                    }
+                )
+                if quote_stats is not None:
+                    quote_stats["policy_populate_attempt"] = (
+                        quote_stats.get("policy_populate_attempt", 0) + 1
+                    )
+                    quote_stats["policy_populate_success"] = (
+                        quote_stats.get("policy_populate_success", 0) + 1
+                    )
+            elif (
+                len(before_pq) < min_policy_quote_chars
+                and pop.skip_reason
+                and pop.skip_reason not in ("already_sufficient", "status")
+            ):
+                item = item.model_copy(
+                    update={"policy_populate_skip_reason": pop.skip_reason}
+                )
+                if quote_stats is not None:
+                    quote_stats["policy_populate_attempt"] = (
+                        quote_stats.get("policy_populate_attempt", 0) + 1
+                    )
+                    if pop.skip_reason == "low_overlap":
+                        quote_stats["policy_populate_skipped_low_overlap"] = (
+                            quote_stats.get("policy_populate_skipped_low_overlap", 0) + 1
+                        )
         if not item.dimension_label:
             item = item.model_copy(update={"dimension_label": item.section_id})
         normalized.append(item)
@@ -605,6 +709,8 @@ async def compare_section_batch(
                     cfg.grounding_downgrade_mode == "keep_status_flag"
                 ),
                 warnings=warnings,
+                min_policy_quote_chars=cfg.verdict_min_policy_quote_chars,
+                resolve_compare_enabled=cfg.grounding_section_resolve_compare_enabled,
             )
             return await _finish_compare_batch(
                 normalized,
@@ -650,6 +756,8 @@ async def compare_section_batch(
             cfg.grounding_downgrade_mode == "keep_status_flag"
         ),
         warnings=warnings,
+        min_policy_quote_chars=cfg.verdict_min_policy_quote_chars,
+        resolve_compare_enabled=cfg.grounding_section_resolve_compare_enabled,
     )
     return await _finish_compare_batch(
         normalized,
@@ -678,6 +786,7 @@ async def compare_all_sections(
     related_by_section: dict | None = None,
     doc_catalog_categories: dict[str, list[str]] | None = None,
     retrieval_gate_applied_by_section: dict[str, bool] | None = None,
+    coverage_gate_filtered_by_section: dict[str, bool] | None = None,
     allowed_document_ids: set[str] | None = None,
 ) -> tuple[list[SectionCompareItem], list[str], dict[str, int | float | str]]:
     cfg = settings or get_settings()
@@ -690,6 +799,7 @@ async def compare_all_sections(
         settings=cfg,
         doc_catalog_categories=doc_catalog_categories,
         retrieval_gate_applied_by_section=retrieval_gate_applied_by_section,
+        coverage_gate_filtered_by_section=coverage_gate_filtered_by_section,
         allowed_document_ids=allowed_document_ids,
     )
 
@@ -748,10 +858,21 @@ async def compare_all_sections(
         return result
 
     defer_stats_agg: dict[str, int] = {}
-    results = await gather_limited(
-        [run_batch(batch) for batch in batches],
-        limit=cfg.section_compare_concurrency,
-    )
+    inter_delay = max(0.0, float(cfg.section_compare_inter_batch_delay_seconds))
+    if inter_delay > 0:
+        results: list[Any] = []
+        for index, batch in enumerate(batches):
+            if index > 0:
+                await asyncio.sleep(inter_delay)
+            try:
+                results.append(await run_batch(batch))
+            except BaseException as exc:  # noqa: BLE001
+                results.append(exc)
+    else:
+        results = await gather_limited(
+            [run_batch(batch) for batch in batches],
+            limit=cfg.section_compare_concurrency,
+        )
 
     all_items: list[SectionCompareItem] = []
     all_warnings: list[str] = []

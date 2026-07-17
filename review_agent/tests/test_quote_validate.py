@@ -188,3 +188,154 @@ def test_nc_still_downgraded_when_policy_quote_invalid() -> None:
         preserve_non_compliant_on_quote_fail=False,
     )
     assert normalized.status == ComplianceStatus.INCONCLUSIVE
+
+
+def test_g2c_populate_from_bound_section() -> None:
+    from review_agent.services.quote_validate import populate_bound_policy_quote
+
+    haystack = (
+        "This Agreement sets forth general terms. "
+        "Vendor shall notify Customer of any security incident within forty-eight (48) hours. "
+        "Fees are due net thirty days."
+    )
+    result = populate_bound_policy_quote(
+        status=ComplianceStatus.COMPLIANT,
+        policy_quote="",
+        policy_document_id="doc-1",
+        policy_section_id="preamble",
+        bound_policy_text=haystack,
+        claim_text=(
+            "Supplier must notify the Customer of a security incident promptly. "
+            "Contract aligns with security incident notification timing."
+        ),
+        min_chars=12,
+        prefer_chars=40,
+    )
+    assert result.populated is True
+    assert len(result.quote) >= 12
+    assert result.quote in haystack
+    assert "security incident" in result.quote.lower()
+
+
+def test_g2c_no_populate_without_section_id() -> None:
+    from review_agent.services.quote_validate import populate_bound_policy_quote
+
+    result = populate_bound_policy_quote(
+        status=ComplianceStatus.COMPLIANT,
+        policy_quote="",
+        policy_document_id="doc-1",
+        policy_section_id="",
+        bound_policy_text="Vendor shall indemnify Customer against third-party claims.",
+        claim_text="Indemnification obligation for third-party claims.",
+    )
+    assert result.populated is False
+    assert result.quote == ""
+    assert result.skip_reason == "missing_binding"
+
+
+def test_g2c_bound_text_only_ignores_other_hits() -> None:
+    """Caller must pass bound section only; helper never sees other hits."""
+    from review_agent.services.quote_validate import populate_bound_policy_quote
+
+    bound = (
+        "Preamble: Vendor shall notify Customer of any security incident "
+        "within forty-eight (48) hours of discovery."
+    )
+    other_hit = (
+        "Liability: Vendor liability shall not exceed twelve months of fees paid."
+    )
+    result = populate_bound_policy_quote(
+        status=ComplianceStatus.COMPLIANT,
+        policy_quote="",
+        policy_document_id="doc-1",
+        policy_section_id="preamble",
+        bound_policy_text=bound,
+        claim_text="security incident notification within forty-eight hours",
+    )
+    assert result.populated is True
+    assert result.quote in bound
+    assert result.quote not in other_hit
+    assert "liability" not in result.quote.lower()
+
+
+def test_g2c_overlap_prefers_claim_relevant_sentence() -> None:
+    from review_agent.services.quote_validate import populate_bound_policy_quote
+
+    haystack = (
+        "This document describes company background and history for vendors. "
+        "Vendor must encrypt all Sensitive Data at rest using AES-256. "
+        "Invoices are issued monthly in arrears."
+    )
+    result = populate_bound_policy_quote(
+        status=ComplianceStatus.COMPLIANT,
+        policy_quote="",
+        policy_document_id="doc-1",
+        policy_section_id="security",
+        bound_policy_text=haystack,
+        claim_text="Contract requires encryption of Sensitive Data at rest. Aligns with policy.",
+    )
+    assert result.populated is True
+    assert "encrypt" in result.quote.lower() or "Sensitive Data" in result.quote
+    assert "company background" not in result.quote.lower()
+
+
+def test_g2c_short_haystack_no_populate() -> None:
+    from review_agent.services.quote_validate import populate_bound_policy_quote
+
+    result = populate_bound_policy_quote(
+        status=ComplianceStatus.COMPLIANT,
+        policy_quote="",
+        policy_document_id="doc-1",
+        policy_section_id="preamble",
+        bound_policy_text="Short.",
+        claim_text="security incident notification requirements apply here",
+        min_chars=12,
+    )
+    assert result.populated is False
+    assert result.skip_reason == "short_haystack"
+
+
+def test_g2c_low_overlap_aborts() -> None:
+    from review_agent.services.quote_validate import populate_bound_policy_quote
+
+    haystack = (
+        "This preamble introduces the parties and defined terms for the engagement. "
+        "Nothing herein addresses unrelated shipping logistics schedules."
+    )
+    result = populate_bound_policy_quote(
+        status=ComplianceStatus.COMPLIANT,
+        policy_quote="",
+        policy_document_id="doc-1",
+        policy_section_id="preamble",
+        bound_policy_text=haystack,
+        claim_text="Indemnification for patent infringement claims by third parties.",
+        min_token_overlap=2,
+    )
+    assert result.populated is False
+    assert result.skip_reason == "low_overlap"
+
+
+def test_g2c_merge_sets_populated_metadata() -> None:
+    from review_agent.schemas.section_compare import SectionCompareItem
+    from review_agent.services.section_merge import section_items_to_findings
+
+    items = [
+        SectionCompareItem(
+            section_id="s1",
+            policy_document_id="11111111-1111-1111-1111-111111111111",
+            policy_section_id="preamble",
+            status=ComplianceStatus.COMPLIANT,
+            severity=Severity.INFO,
+            contract_quote="Supplier shall notify of security incidents promptly.",
+            policy_quote=(
+                "Vendor shall notify Customer of any security incident "
+                "within forty-eight (48) hours."
+            ),
+            rationale="Contract aligns with security incident notification timing.",
+            policy_quote_populated=True,
+        )
+    ]
+    findings = section_items_to_findings(items, dedupe=False)
+    assert findings[0].metadata.get("policy_quote_populated") is True
+    # Contract quote present → compare-validated flag allowed; grounding still verifies policy.
+    assert findings[0].metadata.get("quote_validated_at_compare") is True

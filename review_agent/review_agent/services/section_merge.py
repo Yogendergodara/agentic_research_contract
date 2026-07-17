@@ -75,12 +75,14 @@ def section_items_to_findings(
         }
         if pipeline == "section_first":
             metadata["source"] = "playbook_compare"
-            if hints:
-                if hints.policy_ref:
-                    metadata["policy_ref"] = hints.policy_ref
-                metadata["playbook_guidance_used"] = bool(
-                    hints.review_guidance or hints.preferred_position
-                )
+        elif pipeline == "section_first_final":
+            metadata["source"] = "section_first_final"
+        if hints and pipeline in ("section_first", "section_first_final"):
+            if hints.policy_ref:
+                metadata["policy_ref"] = hints.policy_ref
+            metadata["playbook_guidance_used"] = bool(
+                hints.review_guidance or hints.preferred_position
+            )
 
         rationale = item.rationale or ""
         if rationale.startswith(_COVERAGE_GATE_PREFIX):
@@ -99,7 +101,15 @@ def section_items_to_findings(
             ComplianceStatus.COMPLIANT,
             ComplianceStatus.NON_COMPLIANT,
         ) and (item.contract_quote or item.policy_quote):
-            metadata["quote_validated_at_compare"] = True
+            # G2c: populated policy quotes must still MCP-verify in grounding.
+            if item.policy_quote_populated:
+                metadata["policy_quote_populated"] = True
+                if (item.contract_quote or "").strip():
+                    metadata["quote_validated_at_compare"] = True
+            else:
+                metadata["quote_validated_at_compare"] = True
+        if item.policy_populate_skip_reason:
+            metadata["policy_populate_skip_reason"] = item.policy_populate_skip_reason
         if item.status == ComplianceStatus.INSUFFICIENT_POLICY_CONTEXT:
             metadata = apply_ipc_reason_metadata({**metadata, "rationale": rationale})
 

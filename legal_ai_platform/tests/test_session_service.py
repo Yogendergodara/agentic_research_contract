@@ -9,6 +9,7 @@ import pytest
 
 from legal_ai_platform.models.agent import AgentRequest, AgentResponse, PolicyInput
 from legal_ai_platform.session import SessionFileStore, SessionService
+from legal_ai_platform.session.models import AdhocMatterSnapshot
 
 
 @pytest.fixture
@@ -85,3 +86,77 @@ def test_assistant_turn_updates_matter_agent(session_service: SessionService):
     session_service.capture_matter_from_response(state, response)
     assert state.matter.last_agent == "review"
     assert state.matter.last_review_report == {"findings": []}
+
+
+def test_empty_policies_request_does_not_wipe_matter(session_service: SessionService):
+    state = session_service.load_or_create("t1", "demo")
+    state.matter.policies = [{"title": "P", "text": "Stored policy"}]
+
+    session_service.capture_matter_from_request(
+        state,
+        AgentRequest(query="follow up", policies=[]),
+    )
+
+    assert len(state.matter.policies) == 1
+    assert state.matter.policies[0]["text"] == "Stored policy"
+
+
+def test_capture_matter_adhoc_after_persist_response(session_service: SessionService):
+    state = session_service.load_or_create("t1", "demo")
+    session_service.capture_matter_from_response(
+        state,
+        AgentResponse(
+            agent="adhoc_test",
+            task_type="review",
+            success=True,
+            artifacts={
+                "contract_document_id": "contract-uuid-1",
+                "adhoc_ingest": {
+                    "adhoc_run_key": "run-key-1",
+                    "policy_document_ids": ["policy-uuid-1"],
+                    "policy_refs": ["adhoc-policy-run-key-1-1"],
+                },
+            },
+        ),
+    )
+    assert state.matter.adhoc is not None
+    assert state.matter.adhoc.adhoc_run_key == "run-key-1"
+    assert state.matter.adhoc.policy_document_ids == ["policy-uuid-1"]
+    assert state.matter.adhoc.contract_document_id == "contract-uuid-1"
+
+
+def test_merge_injects_adhoc_reuse_from_matter(session_service: SessionService):
+    state = session_service.load_or_create("t1", "demo")
+    state.matter.adhoc = AdhocMatterSnapshot(
+        adhoc_run_key="run-key-1",
+        policy_document_ids=["policy-uuid-1"],
+        policy_refs=["adhoc-policy-run-key-1-1"],
+        contract_document_id="contract-uuid-1",
+    )
+    enriched = session_service.enrich_request(AgentRequest(query="re-run review"), state)
+    assert enriched.context["adhoc_run_key"] == "run-key-1"
+    assert enriched.context["adhoc_reuse_ingest"] is True
+    assert enriched.context["adhoc_policy_document_ids"] == ["policy-uuid-1"]
+    assert enriched.contract_document_id == "contract-uuid-1"
+
+
+def test_capture_clears_adhoc_after_cleanup(session_service: SessionService):
+    state = session_service.load_or_create("t1", "demo")
+    state.matter.adhoc = AdhocMatterSnapshot(
+        adhoc_run_key="run-key-1",
+        policy_document_ids=["policy-uuid-1"],
+        policy_refs=["adhoc-policy-run-key-1-1"],
+    )
+    session_service.capture_matter_from_response(
+        state,
+        AgentResponse(
+            agent="adhoc_test",
+            task_type="review",
+            success=True,
+            artifacts={
+                "adhoc_ingest": {"adhoc_run_key": "run-key-1"},
+                "policy_cleanup": {"cleaned": ["adhoc-policy-run-key-1-1"], "failed": []},
+            },
+        ),
+    )
+    assert state.matter.adhoc is None

@@ -9,6 +9,31 @@ from review_agent.config import ReviewSettings, get_settings
 from review_agent.models.llm_gateway import get_review_model
 from review_agent.schemas.review_artifact import ReviewArtifact
 
+SUMMARY_MAX_CHARS = 1200
+
+
+def validate_summary_paragraph(
+    paragraph: str,
+    *,
+    findings: list[ComplianceFinding],
+) -> tuple[bool, str | None]:
+    """Fail-closed: summary must restate allowed finding labels when findings exist."""
+    text = paragraph.strip()
+    if not text:
+        return False, "empty summary"
+    if len(text) > SUMMARY_MAX_CHARS:
+        return False, "summary exceeds max length"
+    lowered = text.casefold()
+    if "http://" in lowered or "https://" in lowered:
+        return False, "summary contains URL"
+    labels = {finding.dimension_label.casefold() for finding in findings if finding.dimension_label}
+    if labels:
+        required = min(2, len(labels))
+        hits = sum(1 for label in labels if label in lowered)
+        if hits < required:
+            return False, "summary lacks grounding tokens"
+    return True, None
+
 
 def _finding_lines(findings: list[ComplianceFinding], limit: int = 12) -> str:
     lines: list[str] = []
@@ -58,6 +83,9 @@ async def maybe_llm_summary_paragraph(
         )
         content = getattr(response, "content", "")
         paragraph = content.strip() if isinstance(content, str) else ""
+        ok, reason = validate_summary_paragraph(paragraph, findings=report.findings)
+        if not ok:
+            return "", f"LLM summary omitted: validation failed — {reason}"
         return paragraph, None
     except Exception as exc:  # noqa: BLE001
         return "", f"LLM summary skipped: {exc}"

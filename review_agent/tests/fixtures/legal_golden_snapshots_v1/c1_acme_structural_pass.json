@@ -1,0 +1,33 @@
+{
+  "item_id": "C1-acme-indemnity-snapshot",
+  "lane": "contract_qa",
+  "policy_pack_id": "acme_nda_ms",
+  "contract_id": "acme_nda",
+  "tenant_id": "acme-nda-clean",
+  "query": "What does the contract say about indemnity?",
+  "execution": "platform",
+  "candidate_expectations": {
+    "author": "eng-draft",
+    "expected_quote_contains": ["indemnif"],
+    "expected_answer_themes": ["indemnify"]
+  },
+  "structural_gates": {
+    "require_response_usable": true,
+    "require_grounded_quotes": true,
+    "acceptable_soft_fail": false
+  },
+  "response": {
+    "response_usable": true,
+    "incomplete": false,
+    "error_code": null,
+    "output": "Vendor shall defend, indemnify, and hold harmless Acme",
+    "artifacts": {
+      "review_mode": "contract_qa",
+      "contract_qa": {
+        "found": true,
+        "contract_quote": "Vendor shall defend, indemnify, and hold harmless Acme"
+      }
+    }
+  },
+  "contract_text_excerpt": "Vendor shall defend, indemnify, and hold harmless Acme and its Affiliates"
+}

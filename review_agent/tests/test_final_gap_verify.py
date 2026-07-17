@@ -995,6 +995,77 @@ async def test_unclear_recompare_disabled_by_config(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_unclear_recompare_skipped_on_hot_posture(monkeypatch):
+    from review_agent.resilience.failure_policy import ReviewPosture
+
+    section = _section("s-hot", "Vendor shall maintain confidentiality.")
+    policy_hit = RetrievalHit(
+        parent_chunk=IndexedChunk(
+            chunk_id="p1",
+            document_id=uuid4(),
+            tenant_id="demo",
+            kind=DocumentKind.POLICY,
+            chunk_role=ChunkRole.PARENT,
+            section_id="5",
+            section_path="5",
+            title="Confidentiality",
+            text="Vendor must protect confidential information.",
+        ),
+        score=0.8,
+    )
+    bundle = SectionRetrievalBundle(
+        section_id="s-hot",
+        categories=["confidentiality"],
+        policy_hits=[policy_hit],
+    )
+    compare_called = False
+
+    async def _fake_compare(*_args, **_kwargs):
+        nonlocal compare_called
+        compare_called = True
+        return [], []
+
+    monkeypatch.setattr(
+        "review_agent.services.final_verify_llm.compare_section_batch",
+        _fake_compare,
+    )
+    monkeypatch.setattr(
+        "review_agent.services.final_verify_llm.get_current_review_posture",
+        lambda: ReviewPosture.HOT,
+    )
+
+    unclear = ComplianceFinding(
+        finding_id="f-hot",
+        dimension_id="s-hot:unclear",
+        dimension_label="Confidentiality",
+        status=ComplianceStatus.INCONCLUSIVE,
+        contract_section_id="s-hot",
+        rationale="Uncertain alignment.",
+        metadata={"source": "playbook_compare", "confidence": 0.3},
+        policy_quote="Vendor must protect confidential information.",
+    )
+
+    _new, warnings, stats, _superseded = await run_final_gap_verify(
+        client=object(),
+        tenant_id="demo",
+        sections_by_id={"s-hot": section},
+        bundles={"s-hot": bundle},
+        gap_section_ids=[],
+        no_policy_gap_ids=[],
+        compare_omitted_gap_ids=[],
+        unclear_finding_ids=["f-hot"],
+        unclear_recompare_finding_ids=["f-hot"],
+        existing_findings=[unclear],
+        contract_type="msa",
+        policy_type=None,
+    )
+    assert stats["unclear_recompared"] == 0
+    assert stats["unclear_recompare_skipped"] == 1
+    assert not compare_called
+    assert any("rate-limit posture" in w for w in warnings)
+
+
+@pytest.mark.asyncio
 async def test_verify_gap_sections_llm_normalizes_quotes(monkeypatch):
     from review_agent.services.final_verify_llm import verify_gap_sections_llm
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 import uuid
@@ -18,6 +19,7 @@ from review_agent.config import (
     reset_runtime_review_override,
     set_runtime_review_override,
 )
+from review_agent.graph.counsel_highlights_nodes import counsel_highlights_node
 from review_agent.graph.obligation_nodes import obligation_extract_node
 from review_agent.graph.obligation_compare_nodes import obligation_compare_node
 from review_agent.graph.obligation_retrieval_nodes import (
@@ -50,8 +52,10 @@ from review_agent.services.pipeline_mode import hybrid_obligation_path_active, p
 from review_agent.services.runtime_review_adjustment import (
     apply_runtime_review_adjustments,
     estimate_reviewable_section_count,
+    estimate_reviewable_section_count_from_index,
 )
 from review_agent.services.review_preflight import run_review_preflight
+from review_agent.services.review_timeout import resolve_review_timeout_seconds
 from review_agent.state.review_state import ReviewState
 
 logger = logging.getLogger(__name__)
@@ -99,6 +103,7 @@ def _register_nodes(
     )
     _add_timed_node(graph, "final_gap_verify", final_gap_verify_node, client=client)
     _add_timed_node(graph, "grounding", grounding_node, client=client)
+    _add_timed_node(graph, "counsel_highlights", counsel_highlights_node, client=client)
     _add_timed_node(graph, "report", report_node, client=client)
     _add_timed_node(graph, "save_memory", save_review_memory_node, memory_client=memory_client)
 
@@ -125,7 +130,8 @@ def _wire_upstream(graph: StateGraph, *, discovery_before_match: bool) -> None:
 def _wire_tail(graph: StateGraph) -> None:
     graph.add_edge("merge_section_findings", "final_gap_verify")
     graph.add_edge("final_gap_verify", "grounding")
-    graph.add_edge("grounding", "report")
+    graph.add_edge("grounding", "counsel_highlights")
+    graph.add_edge("counsel_highlights", "report")
     graph.add_edge("report", "save_memory")
     graph.add_edge("save_memory", END)
 
@@ -215,6 +221,7 @@ async def run_review(
     memory_client: MemoryMCPClient | None = None,
     memory_context: str = "",
     thread_id: str | None = None,
+    timeout_seconds: float | None = None,
 ) -> ReviewState:
     """Run section-first review graph."""
     get_settings.cache_clear()
@@ -235,7 +242,7 @@ async def run_review(
     reset_review_llm_counters()
     settings = get_settings()
     scope = (policy_scope or settings.review_policy_scope or "indexed").strip().lower()
-    if scope in ("indexed", "session"):
+    if scope in ("indexed", "session", "request"):
         scope_val = "indexed" if scope == "indexed" else "request"
         settings = settings.model_copy(update={"review_policy_scope": scope_val})
 
@@ -243,6 +250,17 @@ async def run_review(
     configure_metrics(settings.review_metrics_enabled)
 
     section_count = estimate_reviewable_section_count(contract_text)
+    if (
+        section_count is None
+        and (contract_document_id or "").strip()
+        and not (contract_text or "").strip()
+    ):
+        section_count = await estimate_reviewable_section_count_from_index(
+            client,
+            tenant_id=tenant_id,
+            contract_document_id=str(contract_document_id).strip(),
+            min_section_chars=settings.review_min_section_chars,
+        )
     adjusted_settings, runtime_warnings = apply_runtime_review_adjustments(
         settings,
         reviewable_sections=section_count,
@@ -318,9 +336,49 @@ async def run_review(
             "obligation_evidence_by_id": {},
             "obligation_compare_items": [],
             "obligation_findings": [],
+            "counsel_highlights": [],
+            "counsel_highlights_status": "empty",
+            "counsel_highlights_stats": {},
         }
         config = {"configurable": {"thread_id": session_id}}
-        result = await graph.ainvoke(initial, config=config)
+        effective_timeout = resolve_review_timeout_seconds(
+            settings=settings,
+            tenant_id=tenant_id,
+            context_seconds=timeout_seconds,
+        )
+        try:
+            if effective_timeout and effective_timeout > 0:
+                result = await asyncio.wait_for(
+                    graph.ainvoke(initial, config=config),
+                    timeout=effective_timeout,
+                )
+            else:
+                result = await graph.ainvoke(initial, config=config)
+        except asyncio.TimeoutError:
+            logger.warning(
+                "review_timeout tenant_id=%s thread_id=%s limit_s=%s",
+                tenant_id,
+                session_id,
+                effective_timeout,
+            )
+            wall_ms = round((time.perf_counter() - wall_start) * 1000, 2)
+            timeout_reason = f"review_timeout after {effective_timeout}s"
+            return {
+                "tenant_id": tenant_id,
+                "thread_id": session_id,
+                "warnings": [timeout_reason],
+                "findings": [],
+                "incomplete": True,
+                "incomplete_reasons": [timeout_reason],
+                "response_usable": False,
+                "error_code": "REVIEW_TIMEOUT",
+                "compliance_stats": {
+                    "review_timeout": True,
+                    "review_timeout_seconds": effective_timeout,
+                    "review_wall_ms": wall_ms,
+                    "review_pipeline_wiring": wiring,
+                },
+            }
         stats = dict(result.get("compliance_stats") or {})
         wall_ms = round((time.perf_counter() - wall_start) * 1000, 2)
         stats["review_wall_ms"] = wall_ms

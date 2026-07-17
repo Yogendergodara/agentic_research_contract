@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 
 from legal_ai_platform.models.research import ResearchMode
 
@@ -25,6 +25,10 @@ class AgentRequest(BaseModel):
     or ``contract_document_id``. Policies are discovered from the tenant index
     unless ``policy_source=session`` and ``policy_document_ids`` are provided.
     """
+
+    # Accept legacy ``thread_id`` as an input alias for ``session_id`` (review-agent
+    # code uses thread_id; the platform standardized on session_id — same value).
+    model_config = ConfigDict(populate_by_name=True)
 
     query: str = ""
     task_type: str | None = Field(
@@ -51,6 +55,7 @@ class AgentRequest(BaseModel):
     max_results: int = Field(default=10, ge=1, le=100)
     session_id: str | None = Field(
         default=None,
+        validation_alias=AliasChoices("session_id", "thread_id"),
         description=(
             "Frontend-owned conversation session id. "
             "Reuse the same value on every turn; null for anonymous guests."
@@ -100,10 +105,20 @@ class AgentRequest(BaseModel):
     policies: list[PolicyInput] | None = None
     contract_type: str | None = None
     policy_type: str | None = None
-    policy_document_ids: list[str] | None = None
+    policy_document_ids: list[str] | None = Field(
+        default=None,
+        description=(
+            "Policy document UUIDs for review. Required when policy_source='session'. "
+            "When policy_source='indexed' (default), omit this field for tenant-wide discovery."
+        ),
+    )
     policy_source: Literal["indexed", "session"] = Field(
         default="indexed",
         description="indexed=tenant-wide discovery; session=request-scoped policy_document_ids",
+    )
+    persist: bool | None = Field(
+        default=None,
+        description="When false (default), delete inline contract index after successful review",
     )
 
     @field_validator("policies", mode="before")
@@ -136,11 +151,20 @@ class AgentRequest(BaseModel):
             merged["policy_document_ids"] = self.policy_document_ids
         if self.policy_source != "indexed":
             merged["policy_source"] = self.policy_source
+        if self.persist is not None:
+            merged["persist"] = self.persist
         return merged
+
+    @property
+    def thread_id(self) -> str | None:
+        """Compatibility alias: review-agent code reads ``thread_id``."""
+        return self.session_id
 
 
 class AgentResponse(BaseModel):
     """Generic response envelope returned by any agent."""
+
+    model_config = ConfigDict(populate_by_name=True)
 
     agent: str
     task_type: str
@@ -151,6 +175,7 @@ class AgentResponse(BaseModel):
     success: bool = True
     session_id: str | None = Field(
         default=None,
+        validation_alias=AliasChoices("session_id", "thread_id"),
         description="Echo of the request session_id (same value, never a newly generated id)",
     )
     awaiting_input: bool = Field(
@@ -161,3 +186,24 @@ class AgentResponse(BaseModel):
         default_factory=list,
         description="Pre-research direction options for the user to choose from; non-empty when awaiting_input=True and the agent is presenting research angles",
     )
+    response_usable: bool | None = Field(
+        default=None,
+        description="Canonical review-lane usability; mirrored from artifacts by ReviewRouter envelope",
+    )
+    incomplete: bool | None = Field(
+        default=None,
+        description="Review incomplete (fail-open, timeout); review lane only",
+    )
+    degraded: bool | None = Field(
+        default=None,
+        description="Soft-fail F5/F6 content loss; review lane only",
+    )
+    error_code: str | None = Field(
+        default=None,
+        description="Machine-readable review failure code when success=false",
+    )
+
+    @property
+    def thread_id(self) -> str | None:
+        """Compatibility alias: review-agent code reads ``thread_id``."""
+        return self.session_id

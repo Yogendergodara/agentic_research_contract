@@ -79,6 +79,10 @@ class ReviewState(TypedDict, total=False):
     failed_sections: Annotated[list[dict[str, Any]], operator.add]
     report: ReviewReport
 
+    counsel_highlights: list[dict[str, Any]]
+    counsel_highlights_status: str
+    counsel_highlights_stats: Annotated[dict[str, Any], merge_dict_shallow]
+
     thread_id: str
     memory_context: str
     memory_hits: list[dict[str, Any]]

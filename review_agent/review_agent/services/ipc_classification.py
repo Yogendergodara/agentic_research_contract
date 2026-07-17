@@ -18,6 +18,10 @@ _CATALOG_GAP_REASONS = frozenset(
         "no_policy",
         "catalog_gap",
         "no_invented_policies",
+        # Structured values emitted by routing_validation and compare nodes
+        # that previously fell through to rationale string matching:
+        "no_policy_coverage",
+        "tenant_doc_missing",
     }
 )
 
@@ -26,6 +30,11 @@ _ROUTING_SKIP_REASONS = frozenset(
         "low_routing_confidence",
         "routing_or_skip",
         "incompatible_policy_family",
+        # Structured values that previously fell through to rationale string matching:
+        "off_topic",
+        "low_confidence_skip",
+        "unused_policy_term",
+        "boilerplate_obligation",
     }
 )
 
@@ -36,6 +45,11 @@ _RETRIEVAL_WEAK_REASONS = frozenset(
         "insufficient_evidence",
         "insufficient_hits",
         "insufficient_hits_after_expand",
+        # Phase 2 RS-12 / RS-12b — MCP/expand failures surfaced as honest IPC
+        "retrieval_error",
+        "expand_error",
+        # Phase 3 RS-13 — expand wanted but evidence_expand_max_rounds=0
+        "expand_budget_exhausted",
     }
 )
 
@@ -100,11 +114,8 @@ def classify_ipc_reason_class(
         return "retrieval_weak"
     if gt == "coverage_gate_ipc":
         return "routing_skip"
-    if src == "obligation_ipc" and evidence_reason:
-        if evidence_reason in _RETRIEVAL_WEAK_REASONS:
-            return "retrieval_weak"
-        if evidence_reason in _ROUTING_SKIP_REASONS:
-            return "routing_skip"
+    # evidence_reason already checked against known sets above. obligation_ipc with
+    # an unknown evidence_reason correctly falls through to "unknown".
     return "unknown"
 
 

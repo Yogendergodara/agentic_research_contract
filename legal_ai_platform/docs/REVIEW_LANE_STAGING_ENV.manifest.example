@@ -1,0 +1,49 @@
+# Review Lane — Staging / Prod Env Manifest
+#
+# Copy relevant lines into:
+#   - legal_ai_platform/.env
+#   - review/review_agent/.env
+#
+# Code defaults stay conservative; staging/prod enable honesty + ops flags here.
+# Parent: PARTIAL_GAPS_CLOSEOUT_PLAN.md (repo root)
+
+# --- Platform (legal_ai_platform/.env) ---
+
+# Phase 1 — routing safety
+REVIEW_INTENT_FAIL_CLOSED=true
+REVIEW_LLM_RETRY_MAX=2
+REVIEW_LLM_RETRY_BACKOFF_BASE_SECONDS=2.0
+REVIEW_LLM_RETRY_BACKOFF_MAX_SECONDS=8.0
+
+# Phase 2 — Case 1 / Case 2 honesty (platform reads these)
+CONTRACT_QA_STRICT_SUCCESS=true
+REVIEW_STRICT_SUCCESS_ON_INCOMPLETE=true
+
+# Phase 5 — intent timeout (code default 5s; set 15–20s under Mistral load)
+REVIEW_INTENT_LLM_TIMEOUT_SECONDS=15
+
+# Phase 5 — Case 4 MCP health gate (rollback: ADHOC_MCP_HEALTH_GATE_ENABLED=false)
+ADHOC_MCP_HEALTH_GATE_ENABLED=true
+DOCUMENT_MCP_HEALTH_TIMEOUT_SECONDS=5
+
+# Document MCP
+DOCUMENT_SERVER_URL=http://localhost:8003
+DOCUMENT_TIMEOUT_SECONDS=60
+DOCUMENT_MAX_RETRIES=3
+
+# --- Review agent (review/review_agent/.env) ---
+
+# Phase 0 — trust flags on artifact + report metadata
+REVIEW_EMIT_TRUST_FLAGS=true
+
+# Phase 2 — graph wall-clock cap (0 = disable)
+REVIEW_AGENT_TIMEOUT_SECONDS=600
+REVIEW_AGENT_TIMEOUT_MAX_SECONDS=3600
+
+# Phase 5 — obligation routing (keep false in prod unless allowlist set)
+OBLIGATION_ROUTING_ENABLED=false
+# OBLIGATION_ROUTING_TENANT_ALLOWLIST=tenant-a,tenant-b
+# OBLIGATION_ROUTING_TENANT_DENYLIST=e2e-demo
+
+# Rollback (emergency only — restores blind Case 2 fallback on intent fail)
+# REVIEW_INTENT_FAIL_CLOSED=false

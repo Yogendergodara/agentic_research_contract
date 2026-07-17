@@ -1,0 +1,87 @@
+{
+  "schema_version": "1.0",
+  "fixtures_root": "temp_java_sync/fixtures",
+  "packs": {
+    "acme_nda_ms": {
+      "tenant_id": "acme-nda-clean",
+      "contract_id": "acme_nda",
+      "contract": {
+        "kind": "json_sections",
+        "path": "acme_nda/acme_cloudvendor_nda.json"
+      },
+      "policies": {
+        "kind": "json_glob",
+        "paths": [
+          "acme_nda/policies/ms_liability.json",
+          "acme_nda/policies/ms_indemnity.json",
+          "acme_nda/policies/ms_confidentiality.json"
+        ]
+      }
+    },
+    "wmd_nda_playbook": {
+      "tenant_id": "wmd-nda-demo",
+      "contract_id": "wmd_nda",
+      "contract": {
+        "kind": "text",
+        "path": "wmd_nda_contract.txt",
+        "title": "WmD Non-Disclosure Agreement",
+        "contract_type": "nda"
+      },
+      "policies": {
+        "kind": "json_glob",
+        "paths": [
+          "wmd_nda/policies/wmd_confidentiality.json",
+          "wmd_nda/policies/wmd_subcontractor.json",
+          "wmd_nda/policies/wmd_data_protection.json"
+        ]
+      }
+    },
+    "xecurify_playbook": {
+      "tenant_id": "xecurify-demo",
+      "contract_id": "xecurify_nda",
+      "contract": {
+        "kind": "xecurify_e2e",
+        "path": "xecurify_e2e.json"
+      },
+      "policies": {
+        "kind": "embedded_in_contract",
+        "path": "xecurify_e2e.json"
+      }
+    },
+    "mutual_cda_playbook": {
+      "tenant_id": "mutual-cda-golden",
+      "contract_id": "mutual_cda",
+      "contract": {
+        "kind": "text",
+        "path": "mutual_cda_subzero.txt",
+        "title": "Mutual Confidential Disclosure Agreement",
+        "contract_type": "nda"
+      },
+      "policies": {
+        "kind": "json_glob",
+        "paths": [
+          "mutual_cda/policies/mutual_cda_confidentiality.json",
+          "mutual_cda/policies/mutual_cda_return_term.json"
+        ]
+      }
+    },
+    "vra_vsa_playbook": {
+      "tenant_id": "vra-vsa-golden",
+      "contract_id": "vra_vsa",
+      "contract": {
+        "kind": "text",
+        "path": "vra/vendor_services_agreement.txt",
+        "title": "Vendor Services Agreement",
+        "contract_type": "vendor_services"
+      },
+      "policies": {
+        "kind": "text_glob",
+        "paths": [
+          "vra/policies/vendor_management_mini.txt",
+          "vra/policies/data_privacy_mini.txt",
+          "vra/policies/information_security_mini.txt"
+        ]
+      }
+    }
+  }
+}

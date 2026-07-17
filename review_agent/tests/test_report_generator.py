@@ -145,3 +145,15 @@ def test_render_markdown_without_artifact_still_works():
     assert "## Executive summary" in md
     assert "## Findings" in md
     assert "## Pipeline operations" not in md
+
+
+def test_render_markdown_includes_universal_counsel_disclaimer():
+    report = ReviewReport(
+        tenant_id="demo",
+        contract_document_id=uuid.uuid4(),
+        contract_title="MSA",
+        findings=[],
+    )
+    md = render_markdown_report(report)
+    assert "Assistive review only" in md
+    assert "not a substitute for professional judgment" in md

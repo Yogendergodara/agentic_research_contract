@@ -135,6 +135,38 @@ def test_obligation_evidence_ipc_eligible():
     assert eligible_for_unclear_recompare(finding)
 
 
+def test_obligation_evidence_ipc_flat_audit_eligible():
+    """W5b-2 G4 — flat evidence_reason + evidence_decision must unlock recompare."""
+    finding = _finding(
+        status=ComplianceStatus.INSUFFICIENT_POLICY_CONTEXT,
+        metadata={
+            "source": "obligation_ipc",
+            "routing_audit": {
+                "evidence_decision": "ipc",
+                "evidence_reason": "low_routing_confidence",
+            },
+        },
+        policy_quote="Privacy retention limits.",
+    )
+    assert classify_unclear_finding(finding) == "obligation_evidence_ipc"
+    assert eligible_for_unclear_recompare(finding)
+
+
+def test_flat_reason_without_decision_not_eligible():
+    finding = _finding(
+        status=ComplianceStatus.INSUFFICIENT_POLICY_CONTEXT,
+        metadata={
+            "source": "obligation_ipc",
+            "routing_audit": {
+                "evidence_reason": "low_routing_confidence",
+            },
+        },
+        policy_quote="Privacy retention limits.",
+    )
+    assert classify_unclear_finding(finding) == "inconclusive_other"
+    assert not eligible_for_unclear_recompare(finding)
+
+
 def test_routing_or_skip_obligation_ipc_not_eligible():
     finding = _finding(
         status=ComplianceStatus.INSUFFICIENT_POLICY_CONTEXT,

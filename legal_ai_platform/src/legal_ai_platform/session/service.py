@@ -8,9 +8,10 @@ import uuid
 from typing import Any, Protocol
 
 from legal_ai_platform.models.agent import AgentRequest, AgentResponse
+from legal_ai_platform.models.policy_resolve import policies_from_request_layer
 from legal_ai_platform.session.memory_bridge import MemoryBridge
 from legal_ai_platform.session.store import SessionStore
-from legal_ai_platform.session.models import MatterSnapshot, SessionState, Turn
+from legal_ai_platform.session.models import AdhocMatterSnapshot, MatterSnapshot, SessionState, Turn
 from legal_ai_platform.session.research_cleanup import delete_legacy_research_session_files
 
 logger = logging.getLogger(__name__)
@@ -107,11 +108,9 @@ class SessionService:
             state.matter.contract_document_id = str(doc_id).strip()
         if request.contract_title or ctx.get("contract_title"):
             state.matter.contract_title = request.contract_title or ctx.get("contract_title")
-        if request.policies is not None or ctx.get("policies"):
-            policies = request.policies or ctx.get("policies") or []
-            state.matter.policies = [
-                p.model_dump() if hasattr(p, "model_dump") else dict(p) for p in policies
-            ]
+        policies = policies_from_request_layer(request, ctx)
+        if policies:
+            state.matter.policies = [p.model_dump() for p in policies]
         if request.contract_type or ctx.get("contract_type"):
             state.matter.contract_type = request.contract_type or ctx.get("contract_type")
         if request.policy_type or ctx.get("policy_type"):
@@ -134,6 +133,21 @@ class SessionService:
         contract_id = response.artifacts.get("contract_document_id")
         if contract_id:
             state.matter.contract_document_id = str(contract_id)
+
+        adhoc = response.artifacts.get("adhoc_ingest")
+        policy_cleanup = response.artifacts.get("policy_cleanup") or {}
+        indexes_cleaned = bool(policy_cleanup.get("cleaned"))
+        if isinstance(adhoc, dict) and not indexes_cleaned:
+            state.matter.adhoc = AdhocMatterSnapshot(
+                adhoc_run_key=str(adhoc.get("adhoc_run_key") or "") or None,
+                policy_document_ids=[
+                    str(doc_id) for doc_id in (adhoc.get("policy_document_ids") or []) if str(doc_id).strip()
+                ],
+                policy_refs=[str(ref) for ref in (adhoc.get("policy_refs") or []) if str(ref).strip()],
+                contract_document_id=str(contract_id).strip() if contract_id else None,
+            )
+        elif indexes_cleaned:
+            state.matter.adhoc = None
 
     def merge_matter_into_request(self, request: AgentRequest) -> AgentRequest:
         """Fill missing review fields from matter — agents unchanged; orchestrator only."""
@@ -162,6 +176,32 @@ class SessionService:
             updates["policy_type"] = matter.policy_type
         if not request.policy_document_ids and matter.policy_document_ids:
             updates["policy_document_ids"] = matter.policy_document_ids
+
+        ctx = dict(request.context)
+        ctx_changed = False
+        if matter.adhoc and matter.adhoc.adhoc_run_key:
+            effective = request.model_copy(update=updates).effective_context() if updates else request.effective_context()
+            if policies_from_request_layer(request, effective) is None:
+                if not ctx.get("adhoc_run_key"):
+                    ctx["adhoc_run_key"] = matter.adhoc.adhoc_run_key
+                    ctx_changed = True
+                if not ctx.get("adhoc_reuse_ingest"):
+                    ctx["adhoc_reuse_ingest"] = True
+                    ctx_changed = True
+                if not ctx.get("adhoc_policy_document_ids") and matter.adhoc.policy_document_ids:
+                    ctx["adhoc_policy_document_ids"] = list(matter.adhoc.policy_document_ids)
+                    ctx_changed = True
+                if not ctx.get("adhoc_policy_refs") and matter.adhoc.policy_refs:
+                    ctx["adhoc_policy_refs"] = list(matter.adhoc.policy_refs)
+                    ctx_changed = True
+                if (
+                    not request.contract_document_id
+                    and not ctx.get("contract_document_id")
+                    and matter.adhoc.contract_document_id
+                ):
+                    updates["contract_document_id"] = matter.adhoc.contract_document_id
+        if ctx_changed:
+            updates["context"] = ctx
 
         if not updates:
             return request

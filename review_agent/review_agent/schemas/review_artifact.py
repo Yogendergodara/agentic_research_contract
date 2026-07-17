@@ -9,7 +9,33 @@ from pydantic import BaseModel, Field
 
 from review_agent.schemas.section_compare import SectionCompareItem
 
-ARTIFACT_VERSION = "1.1"
+ARTIFACT_VERSION = "1.3"
+
+
+class CounselHighlightItem(BaseModel):
+    highlight_id: str
+    section_id: str
+    obligation_id: str = ""
+    topic: str
+    contract_quote: str
+    why_it_matters: str
+    suggestion: str
+    severity: str = "important"
+    grounded: bool = True
+    related_finding_ids: list[str] = Field(default_factory=list)
+    duplicate_of_finding: bool = False
+
+
+class ObligationSummaryItem(BaseModel):
+    obligation_id: str
+    section_id: str
+    section_title: str = ""
+    obligation_type: str = ""
+    text: str
+    char_start: int = 0
+    char_end: int = 0
+    extract_source: str = ""
+    linked_finding_ids: list[str] = Field(default_factory=list)
 
 
 class SectionAuditRow(BaseModel):
@@ -102,6 +128,12 @@ class ReviewArtifact(BaseModel):
 
     gap_llm: list[GapLlmAuditRow] = Field(default_factory=list)
     obligation_routing: list[ObligationRoutingAuditRow] = Field(default_factory=list)
+    obligations_summary: list[ObligationSummaryItem] = Field(default_factory=list)
+    obligations_status: str = "empty"
+    obligations_truncated: bool = False
+    counsel_highlights: list[CounselHighlightItem] = Field(default_factory=list)
+    counsel_highlights_status: str = "empty"
+    counsel_highlights_stats: dict[str, Any] = Field(default_factory=dict)
     superseded_finding_ids: list[str] = Field(default_factory=list)
 
     final_verify_stats: dict[str, Any] = Field(default_factory=dict)
@@ -110,3 +142,10 @@ class ReviewArtifact(BaseModel):
     engine_diagnosis: dict[str, Any] = Field(default_factory=dict)
     degraded_sections: list[dict[str, Any]] = Field(default_factory=list)
     ops: ReviewArtifactOps = Field(default_factory=ReviewArtifactOps)
+
+    # Phase 0 — API trust (from review_coverage_summary + F5/F6 status)
+    incomplete: bool = False
+    incomplete_reasons: list[str] = Field(default_factory=list)
+    degraded: bool = False
+    degraded_reasons: list[str] = Field(default_factory=list)
+    response_usable: bool = True

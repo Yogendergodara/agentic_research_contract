@@ -116,6 +116,9 @@ async def test_retry_succeeds_after_rate_limit(monkeypatch: pytest.MonkeyPatch):
     assert result.value == "ok"
     assert model.structured_calls == 3
     assert len(sleeps) == 2
+    stats = llm_gateway.get_llm_limiter_stats()
+    assert stats["rate_limit_events"] == 1
+    assert stats["rate_limit_retry_attempts"] == 2
 
 
 @pytest.mark.asyncio
@@ -144,7 +147,9 @@ async def test_hot_posture_single_attempt_on_429(monkeypatch: pytest.MonkeyPatch
             user="u",
         )
     assert model.structured_calls == 1
-    assert llm_gateway.get_llm_limiter_stats()["rate_limit_events"] == 4
+    stats = llm_gateway.get_llm_limiter_stats()
+    assert stats["rate_limit_events"] == 4
+    assert stats["rate_limit_retry_attempts"] == 1
 
 
 @pytest.mark.asyncio
@@ -226,9 +231,11 @@ async def test_retry_exhausted_raises(monkeypatch: pytest.MonkeyPatch):
             system="s",
             user="u",
         )
-    # Dynamic posture (B-RC-F7): HOT after 3 events caps quota retries to 1 attempt
-    assert model.structured_calls == 3
-    assert llm_gateway.get_llm_limiter_stats()["rate_limit_events"] == 3
+    # RC-5: allowed_budget snapshotted at loop start; T1-A: one event per logical call.
+    assert model.structured_calls == 4
+    stats = llm_gateway.get_llm_limiter_stats()
+    assert stats["rate_limit_events"] == 1
+    assert stats["rate_limit_retry_attempts"] == 4
 
 
 @pytest.mark.asyncio
@@ -248,6 +255,65 @@ async def test_non_rate_limit_no_retry():
     assert model.structured_calls == 1
     assert model.plain_calls == 1
     assert llm_gateway.get_llm_limiter_stats()["rate_limit_events"] == 0
+
+
+def test_retry_after_seconds_from_httpx_header():
+    request = httpx.Request("POST", "https://api.example.com/v1/chat/completions")
+    response = httpx.Response(429, request=request, headers={"retry-after": "45"})
+    exc = httpx.HTTPStatusError("429", request=request, response=response)
+    assert llm_gateway._retry_after_seconds(exc) == 45.0
+
+
+def test_retry_after_ms_header():
+    request = httpx.Request("POST", "https://api.example.com/v1/chat/completions")
+    response = httpx.Response(429, request=request, headers={"retry-after-ms": "2500"})
+    exc = httpx.HTTPStatusError("429", request=request, response=response)
+    assert llm_gateway._retry_after_seconds(exc) == 2.5
+
+
+def test_quota_retry_delay_caps_retry_after_at_max_backoff():
+    request = httpx.Request("POST", "https://api.example.com/v1/chat/completions")
+    response = httpx.Response(429, request=request, headers={"retry-after": "120"})
+    exc = httpx.HTTPStatusError("429", request=request, response=response)
+    delay = llm_gateway._quota_retry_delay_seconds(
+        attempt=0,
+        backoff_base_seconds=2.0,
+        backoff_max_seconds=30.0,
+        exc=exc,
+    )
+    assert delay <= 30.0
+    assert delay >= 30.0 - 0.5  # max(retry_after, base+jitter) capped at 30
+
+
+@pytest.mark.asyncio
+async def test_retry_after_honored_when_below_max(monkeypatch: pytest.MonkeyPatch):
+    sleeps: list[float] = []
+
+    async def _fake_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    monkeypatch.setattr(llm_gateway.asyncio, "sleep", _fake_sleep)
+    monkeypatch.setenv("LLM_RATE_LIMIT_BACKOFF_MAX_SECONDS", "30")
+
+    from review_agent.config import get_settings
+
+    llm_gateway.reset_llm_limiter()
+    get_settings.cache_clear()
+
+    request = httpx.Request("POST", "https://api.example.com/v1/chat/completions")
+    response = httpx.Response(429, request=request, headers={"retry-after": "5"})
+    rate_exc = httpx.HTTPStatusError("429", request=request, response=response)
+    model = _FakeModel(structured_failures=[rate_exc])
+
+    await llm_gateway.invoke_structured(
+        model,  # type: ignore[arg-type]
+        _DummyResult,
+        system="s",
+        user="u",
+    )
+    assert len(sleeps) == 1
+    assert sleeps[0] >= 5.0
+    assert sleeps[0] <= 30.0
 
 
 @pytest.mark.asyncio

@@ -10,9 +10,24 @@ from document_core.schemas.compliance import ComplianceFinding, ComplianceStatus
 from review_agent.config import ReviewSettings, get_settings
 from review_agent.schemas.obligation_compare import ObligationCompareItem
 from review_agent.schemas.section_compare import SectionCompareItem
-from review_agent.services.finding_dedupe import dedupe_compare_items
+from review_agent.services.finding_dedupe import dedupe_compare_items, normalize_dimension_label
 from review_agent.services.ipc_classification import apply_ipc_reason_metadata
 from review_agent.services.playbook_context import PlaybookHints
+
+
+def _merge_lookup_key(
+    *,
+    section_id: str,
+    dimension_label: str,
+    policy_document_id: str,
+    status_value: str,
+) -> tuple[str, str, str, str]:
+    return (
+        section_id,
+        normalize_dimension_label(dimension_label),
+        policy_document_id or "",
+        status_value,
+    )
 
 
 def obligation_items_to_findings(
@@ -37,17 +52,29 @@ def obligation_items_to_findings(
             policy_quote=item.policy_quote,
             rationale=item.rationale,
             confidence=item.confidence,
+            policy_quote_populated=item.policy_quote_populated,
+            policy_populate_skip_reason=item.policy_populate_skip_reason,
         )
         for item in items
     ]
     deduped, _ = dedupe_compare_items(shims, across_policies=cfg.finding_dedupe_across_policies)
 
     shim_by_key = {
-        (s.section_id, s.dimension_label, s.policy_document_id, s.status.value): s
+        _merge_lookup_key(
+            section_id=s.section_id,
+            dimension_label=s.dimension_label or s.section_id,
+            policy_document_id=s.policy_document_id,
+            status_value=s.status.value,
+        ): s
         for s in deduped
     }
     item_by_key = {
-        (i.section_id, i.dimension_label or i.obligation_id, i.policy_document_id, i.status.value): i
+        _merge_lookup_key(
+            section_id=i.section_id,
+            dimension_label=i.dimension_label or i.obligation_id,
+            policy_document_id=i.policy_document_id,
+            status_value=i.status.value,
+        ): i
         for i in items
     }
 
@@ -81,8 +108,19 @@ def obligation_items_to_findings(
         if item.status in (
             ComplianceStatus.COMPLIANT,
             ComplianceStatus.NON_COMPLIANT,
-        ) and (item.contract_quote or item.policy_quote):
-            metadata["quote_validated_at_compare"] = True
+        ) and (item.contract_quote or item.policy_quote or shim.policy_quote):
+            # G2c: populated policy quotes must still MCP-verify in grounding;
+            # do not mark compare-validated when only a populated policy quote exists.
+            populated = bool(item.policy_quote_populated or shim.policy_quote_populated)
+            if populated:
+                metadata["policy_quote_populated"] = True
+                if (item.contract_quote or shim.contract_quote or "").strip():
+                    metadata["quote_validated_at_compare"] = True
+            else:
+                metadata["quote_validated_at_compare"] = True
+        skip_reason = item.policy_populate_skip_reason or shim.policy_populate_skip_reason
+        if skip_reason:
+            metadata["policy_populate_skip_reason"] = skip_reason
         if item.status == ComplianceStatus.INSUFFICIENT_POLICY_CONTEXT:
             metadata = apply_ipc_reason_metadata(
                 {**metadata, "rationale": item.rationale or ""}
@@ -95,8 +133,8 @@ def obligation_items_to_findings(
                 dimension_label=item.dimension_label or item.obligation_id,
                 status=item.status,
                 severity=item.severity,
-                contract_quote=item.contract_quote,
-                policy_quote=item.policy_quote,
+                contract_quote=shim.contract_quote or item.contract_quote,
+                policy_quote=shim.policy_quote or item.policy_quote,
                 contract_section_id=item.section_id,
                 policy_section_id=item.policy_section_id or None,
                 policy_document_id=policy_doc,

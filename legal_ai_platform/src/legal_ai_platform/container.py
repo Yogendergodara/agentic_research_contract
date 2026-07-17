@@ -15,8 +15,14 @@ from pathlib import Path
 
 import httpx
 
+from legal_ai_platform.agents.contracts.contract_agent import ContractAgent
+from legal_ai_platform.agents.contracts.qa_llm import HttpContractQaLLM
 from legal_ai_platform.agents.research.research_agent import ResearchAgent
+from legal_ai_platform.agents.review.adhoc_test_agent import AdhocTestAgent
 from legal_ai_platform.agents.review.review_agent import ReviewAgent
+from legal_ai_platform.agents.review.scoped_compare_llm import HttpScopedCompareLLM
+from legal_ai_platform.agents.review.scoped_locate_llm import HttpScopedLocateLLM
+from legal_ai_platform.agents.review.scoped_review_agent import ScopedReviewAgent
 from legal_ai_platform.agents.summary.summary_agent import SummaryAgent
 from legal_ai_platform.config import PlatformSettings, get_settings
 from legal_ai_platform.context.context_manager import ContextManager
@@ -33,6 +39,7 @@ from legal_ai_platform.orchestration.intent_orchestration import OrchestrationFl
 from legal_ai_platform.orchestration.orchestrator import QueryOrchestrator
 from legal_ai_platform.orchestration.registry import AgentRegistry
 from legal_ai_platform.response.strategy_selector import ResponseStrategySelector
+from legal_ai_platform.review_orch import FixedIntentLLM, HttpIntentLLM, ReviewMode, ReviewRouter
 from legal_ai_platform.session import SessionFileStore, SessionPostgresStore, SessionService
 from legal_ai_platform.session.memory_bridge import MemoryBridge
 from legal_ai_platform.session.memory_postgres import PostgresMemoryStore
@@ -159,18 +166,109 @@ class PlatformContainer:
             timeout_seconds=self.settings.agent_timeout_seconds,
         )
         self.registry.register("research", research_agent)
-        review_agent = ReviewAgent(
+        # Same orch hook ("review"): ReviewRouter sits on it; Case 2 = ReviewAgent.
+        review_engine = ReviewAgent(
             document_client=self.document_client,
             retrieval_client=self.retrieval_client,
+            strict_success_on_incomplete=self.settings.review_strict_success_on_incomplete,
             hooks=self.hooks,
         )
-        self.registry.register("review", review_agent)
+        contract_agent = ContractAgent(
+            qa_llm=HttpContractQaLLM(
+                base_url=self.settings.contract_qa_llm_base_url,
+                model=self.settings.contract_qa_llm_model,
+                timeout_seconds=self.settings.contract_qa_llm_timeout_seconds,
+                max_retries=self.settings.review_llm_retry_max,
+                backoff_base_seconds=self.settings.review_llm_retry_backoff_base_seconds,
+                backoff_max_seconds=self.settings.review_llm_retry_backoff_max_seconds,
+            ),
+            max_contract_chars=self.settings.contract_qa_max_contract_chars,
+            history_turns=self.settings.contract_qa_history_turns,
+            history_max_chars=self.settings.contract_qa_history_max_chars,
+            memory_max_chars=self.settings.contract_qa_memory_max_chars,
+            strict_success=self.settings.contract_qa_strict_success,
+            hooks=self.hooks,
+        )
+        adhoc_agent = AdhocTestAgent(
+            review_agent=review_engine,
+            document_client=self.document_client,
+            sync_timeout=self.settings.document_sync_timeout_seconds,
+            health_gate_enabled=self.settings.adhoc_mcp_health_gate_enabled,
+            health_timeout_seconds=self.settings.document_mcp_health_timeout_seconds,
+            hooks=self.hooks,
+        )
+        scoped_model = (
+            self.settings.scoped_check_llm_model or self.settings.contract_qa_llm_model
+        )
+        scoped_base_url = (
+            self.settings.scoped_check_llm_base_url or self.settings.contract_qa_llm_base_url
+        )
+        scoped_timeout = (
+            self.settings.scoped_check_llm_timeout_seconds
+            if self.settings.scoped_check_llm_timeout_seconds is not None
+            else self.settings.contract_qa_llm_timeout_seconds
+        )
+        scoped_max_chars = (
+            self.settings.scoped_check_max_contract_chars
+            if self.settings.scoped_check_max_contract_chars is not None
+            else self.settings.contract_qa_max_contract_chars
+        )
+        scoped_agent = ScopedReviewAgent(
+            document_client=self.document_client,
+            locate_llm=HttpScopedLocateLLM(
+                base_url=scoped_base_url,
+                model=scoped_model,
+                timeout_seconds=scoped_timeout,
+            ),
+            compare_llm=HttpScopedCompareLLM(
+                base_url=scoped_base_url,
+                model=scoped_model,
+                timeout_seconds=scoped_timeout,
+            ),
+            max_contract_chars=scoped_max_chars,
+            top_k=self.settings.scoped_check_top_k,
+            hit_text_max=self.settings.scoped_check_hit_text_chars,
+            hit_preview_max=self.settings.scoped_check_hit_preview_chars,
+            quote_query_chars=self.settings.scoped_check_quote_query_chars,
+            min_score_ratio=self.settings.scoped_check_min_score_ratio,
+            min_score_abs=self.settings.scoped_check_min_score_abs,
+            fts_fallback_enabled=self.settings.scoped_check_fts_fallback_enabled,
+            history_turns=self.settings.scoped_check_history_turns,
+            sync_timeout=self.settings.document_sync_timeout_seconds,
+            hooks=self.hooks,
+        )
+        review_router = ReviewRouter(
+            case1_agent=contract_agent,
+            case2_agent=review_engine,
+            case3_agent=scoped_agent,
+            case4_agent=adhoc_agent,
+            intent_llm=self._build_review_intent_llm(),
+            hooks=self.hooks,
+        )
+        self.registry.register("review", review_router)
         summary_agent = SummaryAgent(
             reasoning_client=self.reasoning_client,
             document_client=self.document_client,
             hooks=self.hooks,
         )
         self.registry.register("summary", summary_agent)
+
+    def _build_review_intent_llm(self) -> FixedIntentLLM | HttpIntentLLM:
+        """Small LLM for Case 1–4 intent; FixedIntentLLM when intent LLM disabled."""
+        settings = self.settings
+        fallback: ReviewMode = settings.review_intent_fallback_mode  # type: ignore[assignment]
+        if not settings.review_intent_llm_enabled:
+            return FixedIntentLLM(mode=fallback, reason="intent_llm_disabled")
+        return HttpIntentLLM(
+            base_url=settings.review_intent_llm_base_url,
+            model=settings.review_intent_llm_model,
+            timeout_seconds=settings.review_intent_llm_timeout_seconds,
+            fallback_mode=fallback,
+            fail_closed=settings.review_intent_fail_closed,
+            max_retries=settings.review_llm_retry_max,
+            backoff_base_seconds=settings.review_llm_retry_backoff_base_seconds,
+            backoff_max_seconds=settings.review_llm_retry_backoff_max_seconds,
+        )
 
     def _require_database_url(self) -> str:
         database_url = self.settings.database_url

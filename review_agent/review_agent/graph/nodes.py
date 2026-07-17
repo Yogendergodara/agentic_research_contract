@@ -29,6 +29,8 @@ from review_agent.services.finding_enrich import (
 from review_agent.services.guard_pass import run_guard_pass
 from review_agent.services.grounding_quote import finalize_grounded_finding, ground_findings_quotes
 from review_agent.services.review_artifact import build_review_artifact
+from review_agent.services.review_trust import derive_review_trust_fields
+from review_agent.services.routing_tenant import obligation_routing_active
 from review_agent.services.section_coverage import ensure_section_coverage, reviewable_sections
 from review_agent.services.section_gap_status import gap_status_summary
 from review_agent.state.review_state import ReviewState
@@ -124,7 +126,7 @@ async def contract_parser_node(state: ReviewState, client: DocumentMCPClient) ->
         "contract_document_id": str(document_id),
         "ingest_result": ingest_result,
         "contract_sections": sections,
-        "warnings": parser_warnings + load_warnings,
+        "warnings": parser_warnings,
     }
 
 
@@ -142,42 +144,106 @@ def _infer_structure_confidence(sections: list) -> StructureConfidence:
     return StructureConfidence.LOW
 
 
+async def _index_one_policy_doc(
+    *,
+    tenant_id: str,
+    doc_id: str,
+    client: DocumentMCPClient,
+    indexed_ids: set[str],
+    title: str | None = None,
+    policy_type: str | None = None,
+) -> tuple[dict[str, Any] | None, str | None]:
+    if not doc_id or doc_id in indexed_ids:
+        return None, None
+    try:
+        sections = await client.list_sections(
+            ListSectionsRequest(
+                tenant_id=tenant_id,
+                document_id=UUID(doc_id),
+                kind=DocumentKind.POLICY,
+            )
+        )
+    except (ValueError, TypeError):
+        return None, f"scoped policy {doc_id!r} has invalid document_id"
+    if not sections:
+        return None, f"scoped policy {doc_id!r} not found in document store"
+    return (
+        {
+            "document_id": doc_id,
+            "title": title
+            or sections[0].metadata.get("document_title")
+            or sections[0].title
+            or "Policy",
+            "policy_type": policy_type,
+        },
+        None,
+    )
+
+
 async def index_policies_node(state: ReviewState, client: DocumentMCPClient) -> dict[str, Any]:
+    settings = get_settings()
     warnings: list[str] = []
     indexed_policies: list[dict[str, Any]] = list(state.get("indexed_policies") or [])
     indexed_ids = {str(entry.get("document_id")) for entry in indexed_policies if entry.get("document_id")}
+    tenant_id = state["tenant_id"]
 
     for entry in state.get("discovered_policies") or []:
         doc_id = str(entry.get("document_id") or "")
-        if not doc_id or doc_id in indexed_ids:
-            continue
-        try:
-            sections = await client.list_sections(
-                ListSectionsRequest(
-                    tenant_id=state["tenant_id"],
-                    document_id=UUID(doc_id),
-                    kind=DocumentKind.POLICY,
-                )
-            )
-        except (ValueError, TypeError):
-            warnings.append(f"scoped policy {doc_id!r} has invalid document_id")
-            continue
-        if not sections:
-            warnings.append(f"scoped policy {doc_id!r} not found in document store")
-            continue
-        indexed_policies.append(
-            {
-                "document_id": doc_id,
-                "title": entry.get("title") or sections[0].metadata.get("document_title") or sections[0].title or "Policy",
-                "policy_type": entry.get("policy_type"),
-            }
+        policy_entry, warn = await _index_one_policy_doc(
+            tenant_id=tenant_id,
+            doc_id=doc_id,
+            client=client,
+            indexed_ids=indexed_ids,
+            title=entry.get("title"),
+            policy_type=entry.get("policy_type"),
         )
-        indexed_ids.add(doc_id)
+        if warn:
+            warnings.append(warn)
+        if policy_entry:
+            indexed_policies.append(policy_entry)
+            indexed_ids.add(doc_id)
 
-    return {
+    newly_indexed: list[str] = []
+    if obligation_routing_active(tenant_id, settings):
+        candidates = [
+            str(doc_id).strip()
+            for doc_id in (state.get("obligation_routing_candidate_doc_ids") or [])
+            if str(doc_id).strip()
+        ]
+        if settings.review_policy_scope == "request":
+            scope_ids = state.get("policy_document_ids")
+            if scope_ids:
+                scope_set = {str(doc_id).strip() for doc_id in scope_ids}
+                candidates = [doc_id for doc_id in candidates if doc_id in scope_set]
+        for doc_id in candidates:
+            policy_entry, warn = await _index_one_policy_doc(
+                tenant_id=tenant_id,
+                doc_id=doc_id,
+                client=client,
+                indexed_ids=indexed_ids,
+            )
+            if warn:
+                warnings.append(warn)
+            if policy_entry:
+                indexed_policies.append(policy_entry)
+                indexed_ids.add(doc_id)
+                newly_indexed.append(doc_id)
+
+    result: dict[str, Any] = {
         "warnings": warnings,
         "indexed_policies": indexed_policies,
     }
+    if obligation_routing_active(tenant_id, settings):
+        merged_ids = list(
+            dict.fromkeys(list(state.get("discovered_policy_document_ids") or []) + newly_indexed)
+        )
+        result["discovered_policy_document_ids"] = merged_ids
+        result["policy_document_ids"] = merged_ids
+        result["compliance_stats"] = {
+            **dict(state.get("compliance_stats") or {}),
+            "routing_candidates_merged_at_index": len(newly_indexed),
+        }
+    return result
 
 
 async def clause_detection_node(state: ReviewState, client: DocumentMCPClient) -> dict[str, Any]:
@@ -315,6 +381,10 @@ async def report_node(state: ReviewState, client: DocumentMCPClient) -> dict[str
     stats = dict(state.get("compliance_stats") or {})
     limiter_stats = get_llm_limiter_stats()
     stats["llm_rate_limit_events"] = limiter_stats.get("rate_limit_events", 0)
+    stats["llm_rate_limit_retry_attempts"] = limiter_stats.get("rate_limit_retry_attempts", 0)
+    for key, value in limiter_stats.items():
+        if key.startswith("mistral_rate_limit_"):
+            stats[key] = value
     from review_agent.services.mcp_search_cache import cache_stats
 
     stats.update(cache_stats())
@@ -371,6 +441,13 @@ async def report_node(state: ReviewState, client: DocumentMCPClient) -> dict[str
         engine_diagnosis=engine_diagnosis,
         compliance_stats=stats,
     )
+    _trust_field_names = {
+        "incomplete",
+        "incomplete_reasons",
+        "degraded",
+        "degraded_reasons",
+        "response_usable",
+    }
     report = ReviewReport(
         tenant_id=state["tenant_id"],
         contract_document_id=ingest.document_id,
@@ -404,6 +481,15 @@ async def report_node(state: ReviewState, client: DocumentMCPClient) -> dict[str
             "artifact": artifact.model_dump(mode="json"),
         },
     )
+    if settings.review_emit_trust_flags:
+        trust = derive_review_trust_fields(report=report, artifact=artifact)
+        artifact = artifact.model_copy(update=trust)
+        report.metadata["artifact"] = artifact.model_dump(mode="json")
+    else:
+        report.metadata["artifact"] = artifact.model_dump(
+            mode="json",
+            exclude=_trust_field_names,
+        )
     llm_paragraph, llm_warning = await maybe_llm_summary_paragraph(
         report,
         artifact=artifact,

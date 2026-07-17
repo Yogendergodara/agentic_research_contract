@@ -8,7 +8,10 @@ from document_core.schemas.chunk import ChunkRole, DocumentKind, IndexedChunk, R
 from document_core.schemas.compliance import ComplianceFinding, ComplianceStatus, Severity
 from review_agent.schemas.section_compare import SectionCompareItem
 from review_agent.schemas.section_retrieval import SectionRetrievalBundle
-from review_agent.services.recovery_gap_candidates import promote_recovery_compare_omitted_gaps
+from review_agent.services.recovery_gap_candidates import (
+    count_sections_with_compare_findings,
+    promote_recovery_compare_omitted_gaps,
+)
 
 
 def _hit(doc_id: str | None = None) -> RetrievalHit:
@@ -100,3 +103,109 @@ def test_idempotent_when_already_listed():
     )
     assert promoted == []
     assert omitted == ["19"]
+
+
+def test_promotes_ipc_compare_only_when_section_has_mixed_findings():
+    """T2-0a: compare ran IPC-only but section also has a resolved obligation row elsewhere."""
+    bundles = {"20": _bundle("20")}
+    compare_items = [
+        SectionCompareItem(
+            section_id="20",
+            dimension_label="Privacy",
+            status=ComplianceStatus.INSUFFICIENT_POLICY_CONTEXT,
+            severity=Severity.INFO,
+            rationale="Coverage gate.",
+            confidence=0.4,
+        )
+    ]
+    obligation_nc = ComplianceFinding(
+        finding_id="f-obl-nc",
+        dimension_id="20:obl",
+        dimension_label="obligation",
+        status=ComplianceStatus.NON_COMPLIANT,
+        contract_section_id="20",
+        metadata={"source": "obligation_compare"},
+    )
+    omitted, gaps, promoted = promote_recovery_compare_omitted_gaps(
+        compare_items=compare_items,
+        bundles=bundles,
+        obligation_findings=[obligation_nc],
+        section_findings=[],
+        compare_omitted_gap_ids=[],
+        gap_section_ids=[],
+    )
+    assert promoted == []
+    assert omitted == []
+
+
+def test_promotes_when_compare_ipc_only_and_playbook_inconclusive():
+    bundles = {"21": _bundle("21")}
+    compare_items = [
+        SectionCompareItem(
+            section_id="21",
+            dimension_label="SLA",
+            status=ComplianceStatus.INCONCLUSIVE,
+            severity=Severity.IMPORTANT,
+            rationale="Uncertain alignment on service levels.",
+            confidence=0.4,
+        )
+    ]
+    section_ipc = ComplianceFinding(
+        finding_id="f-sec",
+        dimension_id="21:sla",
+        dimension_label="SLA",
+        status=ComplianceStatus.INCONCLUSIVE,
+        contract_section_id="21",
+        metadata={"source": "playbook_compare", "confidence": 0.4},
+    )
+    omitted, gaps, promoted = promote_recovery_compare_omitted_gaps(
+        compare_items=compare_items,
+        bundles=bundles,
+        obligation_findings=[],
+        section_findings=[section_ipc],
+        compare_omitted_gap_ids=[],
+        gap_section_ids=[],
+    )
+    assert promoted == ["21"]
+    assert "21" in omitted
+
+
+def test_count_sections_with_compare_findings_includes_final_verify_source():
+    compare_items = [
+        SectionCompareItem(
+            section_id="s1",
+            dimension_label="A",
+            status=ComplianceStatus.COMPLIANT,
+            severity=Severity.INFO,
+            rationale="Section is compliant with policy.",
+            confidence=0.9,
+        )
+    ]
+    final_finding = ComplianceFinding(
+        finding_id="f-final",
+        dimension_id="s2:final",
+        dimension_label="B",
+        status=ComplianceStatus.NON_COMPLIANT,
+        contract_section_id="s2",
+        metadata={"source": "section_first_final"},
+        rationale="Gap after final verify.",
+    )
+    assert count_sections_with_compare_findings(
+        compare_items=compare_items,
+        findings=[final_finding],
+    ) == 2
+
+
+def test_count_sections_with_compare_findings_includes_ipc_without_calling_it_compliant():
+    ipc_item = SectionCompareItem(
+        section_id="s-ipc",
+        dimension_label="Policy context",
+        status=ComplianceStatus.INSUFFICIENT_POLICY_CONTEXT,
+        severity=Severity.INFO,
+        rationale="Comparison completed but policy evidence was insufficient.",
+        confidence=0.3,
+    )
+    assert count_sections_with_compare_findings(
+        compare_items=[ipc_item],
+        findings=[],
+    ) == 1

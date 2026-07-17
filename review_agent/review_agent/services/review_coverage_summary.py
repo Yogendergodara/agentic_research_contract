@@ -94,13 +94,13 @@ def summarize_review_coverage(
     section_coverage = dict(
         (artifact.section_coverage if artifact else None) or stats.get("section_coverage") or {}
     )
-    summary.sections_compared = _int_val(
-        stats,
-        "compare_items",
-        _int_val(stats, "sections_with_policy"),
-    )
+    summary.sections_compared = _int_val(stats, "sections_compared_unique")
     if not summary.sections_compared:
         summary.sections_compared = _int_val(section_coverage, "compared_count")
+    if not summary.sections_compared:
+        summary.sections_compared = _int_val(stats, "sections_with_policy")
+    if not summary.sections_compared:
+        summary.sections_compared = _int_val(stats, "compare_items")
 
     summary.sections_degraded = (
         ops.degraded_section_count if ops else len(failed_sections)
@@ -123,11 +123,30 @@ def summarize_review_coverage(
 
     summary.policy_recommendations = _collect_policy_recommendations(report.findings)
 
+    section_compare_branch_failed = bool(stats.get("section_compare_failed"))
+    grounding_branch_failed = bool(stats.get("grounding_fail_open"))
+    obligation_compare_branch_failed = bool(
+        stats.get("obligation_compare_failed") or stats.get("obligation_compare_degraded")
+    )
+
+    if section_compare_branch_failed:
+        summary.incomplete_reasons.append("section compare branch failed (fail-open)")
+    if grounding_branch_failed:
+        summary.incomplete_reasons.append("grounding branch failed (fail-open)")
+    if obligation_compare_branch_failed:
+        dropped = _int_val(stats, "obligation_compare_dropped_count")
+        if dropped > 0:
+            summary.incomplete_reasons.append(
+                f"obligation compare branch failed (fail-open, {dropped} obligation(s) not compared)"
+            )
+        else:
+            summary.incomplete_reasons.append("obligation compare branch failed (fail-open)")
+
     if summary.sections_degraded > 0:
         summary.incomplete_reasons.append(
             f"{summary.sections_degraded} section(s) degraded (retrieval/compare failure)"
         )
-    if summary.compare_failed_count > 0:
+    if summary.compare_failed_count > 0 and not section_compare_branch_failed:
         summary.incomplete_reasons.append(
             f"{summary.compare_failed_count} section compare failure(s)"
         )
@@ -135,8 +154,13 @@ def summarize_review_coverage(
         summary.incomplete_reasons.append(
             f"{summary.rate_limit_events} LLM rate-limit event(s) during review"
         )
+    # Request-scoped reviews use explicit policy_document_ids; sections without
+    # in-scope policy hits are expected no_policy gaps (already in findings),
+    # not pipeline incompleteness. Indexed path keeps strict coverage-gap check.
+    scope_mode = str(stats.get("discovery_scope_mode") or "").strip().lower()
     if (
-        summary.sections_reviewable > 0
+        scope_mode != "request"
+        and summary.sections_reviewable > 0
         and summary.sections_compared > 0
         and summary.sections_compared < summary.sections_reviewable
         and summary.sections_degraded == 0

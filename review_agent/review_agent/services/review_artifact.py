@@ -10,6 +10,7 @@ from document_core.schemas.compliance import ComplianceFinding, ComplianceStatus
 from review_agent.config import ReviewSettings, get_settings
 from review_agent.schemas.review_artifact import (
     ARTIFACT_VERSION,
+    CounselHighlightItem,
     GapLlmAuditRow,
     ObligationRoutingAuditRow,
     RetrievalAuditRow,
@@ -20,6 +21,8 @@ from review_agent.schemas.review_artifact import (
 )
 from review_agent.schemas.section_compare import SectionCompareItem
 from review_agent.schemas.section_retrieval import SectionRetrievalBundle
+from review_agent.services.obligations_summary import build_obligations_summary
+from review_agent.services.grounding_metrics import is_cite_ungrounded
 from review_agent.state.review_state import ReviewState
 
 
@@ -191,7 +194,7 @@ def _build_ops(
         conflicts_recompared=_int_val(final_verify_stats, "conflicts_recompared"),
         conflicts_unresolved=_int_val(final_verify_stats, "conflicts_unresolved"),
         superseded_count=len(superseded_finding_ids),
-        ungrounded_count=sum(1 for f in findings if f.grounded is False),
+        ungrounded_count=sum(1 for f in findings if is_cite_ungrounded(f)),
         grounding_downgraded_count=sum(
             1 for f in findings if (f.metadata or {}).get("grounding_failed") is True
         ),
@@ -271,6 +274,18 @@ def build_review_artifact(
 
     obligation_rows = _build_obligation_routing(state)
     pipeline = "obligation_routing" if obligation_rows else "section_first"
+    obligations_summary, obligations_status, obligations_truncated = build_obligations_summary(
+        state,
+        findings=final_findings,
+        settings=cfg,
+    )
+    counsel_highlights = [
+        CounselHighlightItem.model_validate(item)
+        for item in (state.get("counsel_highlights") or [])
+        if isinstance(item, dict)
+    ]
+    counsel_highlights_status = str(state.get("counsel_highlights_status") or "empty")
+    counsel_highlights_stats = dict(state.get("counsel_highlights_stats") or {})
 
     return ReviewArtifact(
         artifact_version=ARTIFACT_VERSION,
@@ -293,6 +308,12 @@ def build_review_artifact(
         },
         gap_llm=_build_gap_llm(final_findings),
         obligation_routing=obligation_rows,
+        obligations_summary=obligations_summary,
+        obligations_status=obligations_status,
+        obligations_truncated=obligations_truncated,
+        counsel_highlights=counsel_highlights,
+        counsel_highlights_status=counsel_highlights_status,
+        counsel_highlights_stats=counsel_highlights_stats,
         superseded_finding_ids=superseded_finding_ids,
         final_verify_stats=final_verify_stats,
         section_coverage=section_coverage,

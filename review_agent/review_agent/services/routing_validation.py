@@ -39,7 +39,14 @@ def _term_absent_from_obligation(
     term = (match.group(1) if match else dim).strip().strip('"').lower()
     if len(term) < 4:
         return False
-    return term not in (obligation.text or "").lower()
+    # Bag-of-words: all significant words must be absent to suppress NC.
+    # Strictly less aggressive than exact substring: a paraphrase that uses
+    # even one key word from the term will NOT be suppressed.
+    term_words = [w for w in term.split() if len(w) > 3]
+    if not term_words:
+        return False
+    text_lower = (obligation.text or "").lower()
+    return not any(word in text_lower for word in term_words)
 
 
 def validate_obligation_compare_items(

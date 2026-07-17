@@ -110,6 +110,14 @@ async def _obligation_compare_impl(
     compare_queue: list[ContractObligation] = []
     items = []
 
+    # Resolve section titles before audit build (W5b-2 Slice-0 topic gate).
+    sections_by_id: dict[str, IndexedChunk] = {}
+    for raw in state.get("contract_sections") or []:
+        section = (
+            raw if isinstance(raw, IndexedChunk) else IndexedChunk.model_validate(raw)
+        )
+        sections_by_id[section.section_id] = section
+
     for ob in obligations:
         obligation_id = ob.obligation_id
         if obligation_id not in evidence_raw:
@@ -124,6 +132,8 @@ async def _obligation_compare_impl(
         evidence = EvidenceSufficiencyResult.model_validate(evidence_raw[obligation_id])
         evidence_by_id[obligation_id] = evidence
         candidate_doc_ids_by_obligation[obligation_id] = set(match.candidate_doc_ids)
+        section = sections_by_id.get(ob.section_id)
+        section_title = str(getattr(section, "title", "") or "") if section else ""
         audits[obligation_id] = build_routing_audit(
             obligation_id=obligation_id,
             section_id=ob.section_id,
@@ -132,6 +142,9 @@ async def _obligation_compare_impl(
             bundle=bundle,
             evidence=evidence,
             indexed_policies=indexed_policies,
+            obligation_text=ob.text or "",
+            section_title=section_title,
+            dimension=ob.obligation_type or "",
         )
         hits_by_obligation[obligation_id] = list(evidence.final_hits)
         if evidence.decision == "compare":
@@ -140,13 +153,6 @@ async def _obligation_compare_impl(
         else:
             metrics.record_routing_ipc()
             items.append(ipc_item_from_evidence(ob, evidence, plan=plan, match=match))
-
-    sections_by_id: dict[str, IndexedChunk] = {}
-    for raw in state.get("contract_sections") or []:
-        section = (
-            raw if isinstance(raw, IndexedChunk) else IndexedChunk.model_validate(raw)
-        )
-        sections_by_id[section.section_id] = section
 
     compare_warnings: list[str] = []
     compare_stats: dict[str, int] = {"obligation_compare_llm_batches": 0}

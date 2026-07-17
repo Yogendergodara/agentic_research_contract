@@ -58,6 +58,7 @@ def select_compare_hits(
     settings: ReviewSettings | None = None,
     doc_catalog_categories: dict[str, list[str]] | None = None,
     retrieval_gate_applied: bool = False,
+    coverage_gate_filtered: bool = False,
 ) -> tuple[list[RetrievalHit], bool]:
     """Return (policy hits for compare prompt, used_trusted_gate_fallback)."""
     cfg = settings or get_settings()
@@ -87,7 +88,8 @@ def select_compare_hits(
         return relevant[:cap], False
 
     if (
-        retrieval_gate_applied
+        not coverage_gate_filtered
+        and retrieval_gate_applied
         and cfg.retrieval_coverage_filter_aligned
         and cfg.compare_hit_trust_retrieval_gate
     ):
@@ -111,6 +113,7 @@ def filter_hits_for_compare(
     settings: ReviewSettings | None = None,
     doc_catalog_categories: dict[str, list[str]] | None = None,
     retrieval_gate_applied_by_section: dict[str, bool] | None = None,
+    coverage_gate_filtered_by_section: dict[str, bool] | None = None,
     allowed_document_ids: set[str] | None = None,
 ) -> tuple[dict[str, list[RetrievalHit]], dict[str, int | float | str]]:
     """Filter each section's hits; return stats for ops metadata."""
@@ -118,6 +121,7 @@ def filter_hits_for_compare(
     categories_by_section = categories_by_section or {}
     titles = section_titles_by_id or {}
     gate_flags = retrieval_gate_applied_by_section or {}
+    coverage_flags = coverage_gate_filtered_by_section or {}
     filtered: dict[str, list[RetrievalHit]] = {}
     category_aligned = 0
     fallback_primary = 0
@@ -142,6 +146,7 @@ def filter_hits_for_compare(
             settings=cfg,
             doc_catalog_categories=doc_catalog_categories,
             retrieval_gate_applied=bool(gate_flags.get(section_id)),
+            coverage_gate_filtered=bool(coverage_flags.get(section_id)),
         )
         hits_out += len(selected)
         if not hits:

@@ -9,9 +9,25 @@ from review_agent.graph.nodes import clause_detection_node, contract_parser_node
 from review_agent.graph.review_inputs import validate_review_inputs
 
 
-def test_validate_requires_contract_document_id():
-    with pytest.raises(ValueError, match="contract_document_id is required"):
+def test_validate_requires_contract_source():
+    with pytest.raises(ValueError, match="contract_text or contract_document_id is required"):
         validate_review_inputs(contract_document_id=None, policy_document_ids=["p1"])
+
+
+def test_validate_accepts_contract_text_without_document_id():
+    doc_id, policy_ids, warnings = validate_review_inputs(
+        contract_document_id=None,
+        contract_text="Section 1. Liability cap is $100k.",
+        policy_document_ids=["p1"],
+    )
+    assert doc_id is None
+    assert policy_ids == ["p1"]
+    assert any("contract_text" in w for w in warnings)
+
+
+def test_validate_rejects_empty_contract_text_without_document_id():
+    with pytest.raises(ValueError, match="contract_text or contract_document_id is required"):
+        validate_review_inputs(contract_document_id=None, contract_text="   ")
 
 
 def test_validate_requires_policy_document_ids():
@@ -116,6 +132,54 @@ async def test_clause_detection_skips_when_sections_present():
     result = await clause_detection_node(state, _Client())  # type: ignore[arg-type]
     assert result["contract_sections"] == [section]
     assert not _Client.list_called
+
+
+@pytest.mark.asyncio
+async def test_contract_parser_text_ingest_warning_not_duplicated():
+    doc_id = uuid4()
+    section = IndexedChunk(
+        chunk_id="c1",
+        document_id=doc_id,
+        tenant_id="demo",
+        kind=DocumentKind.CONTRACT,
+        chunk_role=ChunkRole.PARENT,
+        section_id="1",
+        section_path="1",
+        title="Liability",
+        text="Vendor liability shall not exceed fees paid.",
+        metadata={"document_title": "MSA"},
+    )
+
+    class _Client:
+        async def register_contract(self, _request):
+            return None
+
+        async def ingest_document(self, _request):
+            return IngestResult(
+                document_id=doc_id,
+                tenant_id="demo",
+                kind=DocumentKind.CONTRACT,
+                title="MSA",
+                parent_count=1,
+                child_count=0,
+                structure_confidence=StructureConfidence.HIGH,
+            )
+
+        async def list_sections(self, _request):
+            return [section]
+
+    state = {
+        "tenant_id": "demo",
+        "contract_text": "Vendor liability shall not exceed fees paid.",
+        "contract_title": "MSA",
+    }
+    result = await contract_parser_node(state, _Client())  # type: ignore[arg-type]
+    ingest_warnings = [
+        w
+        for w in (result.get("warnings") or [])
+        if "ingested contract from contract_text" in w
+    ]
+    assert len(ingest_warnings) == 1
 
 
 @pytest.mark.asyncio

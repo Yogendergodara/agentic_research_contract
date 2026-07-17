@@ -14,6 +14,7 @@ def test_mistral_conservative_profile_defaults(monkeypatch):
     assert applied.llm_rate_limit_max_retries == 5
     assert applied.llm_rate_limit_backoff_max_seconds == 60.0
     assert applied.llm_hot_acquire_pause_max_seconds == 10.0
+    assert applied.section_compare_inter_batch_delay_seconds == 0.0
 
 
 def test_mistral_conservative_respects_explicit_hot_pause_env(monkeypatch):
@@ -21,6 +22,20 @@ def test_mistral_conservative_respects_explicit_hot_pause_env(monkeypatch):
     base = ReviewSettings(llm_rate_limit_profile="mistral_conservative")
     applied = _apply_rate_limit_profile(base)
     assert applied.llm_hot_acquire_pause_max_seconds == 3.5
+
+
+def test_mistral_conservative_inter_batch_delay_env_override(monkeypatch):
+    monkeypatch.setenv("SECTION_COMPARE_INTER_BATCH_DELAY_SECONDS", "2.5")
+    base = ReviewSettings(llm_rate_limit_profile="mistral_conservative")
+    applied = _apply_rate_limit_profile(base)
+    assert applied.section_compare_inter_batch_delay_seconds == 2.5
+
+
+def test_mistral_conservative_respects_explicit_inter_batch_delay_env(monkeypatch):
+    monkeypatch.setenv("SECTION_COMPARE_INTER_BATCH_DELAY_SECONDS", "0")
+    base = ReviewSettings(llm_rate_limit_profile="mistral_conservative")
+    applied = _apply_rate_limit_profile(base)
+    assert applied.section_compare_inter_batch_delay_seconds == 0.0
 
 
 def test_mistral_conservative_respects_explicit_env(monkeypatch):

@@ -19,6 +19,22 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _COMPARE_FAIL_PREFIX = "Section compare failed:"
+_FIRST_DEFERRED_RETRY_DELAY_CAP_SECONDS = 5.0
+
+
+def deferred_retry_sleep_seconds(
+    index: int,
+    delay_base: float,
+    *,
+    backoff_multiplier: float,
+) -> float | None:
+    """RA-4: short capped cooldown before first retry; existing backoff for later retries."""
+    if delay_base <= 0:
+        return None
+    backoff = max(1.0, backoff_multiplier)
+    if index == 0:
+        return min(delay_base, _FIRST_DEFERRED_RETRY_DELAY_CAP_SECONDS)
+    return delay_base * (backoff ** index)
 
 
 def is_compare_failure_item(item: SectionCompareItem) -> bool:
@@ -94,10 +110,14 @@ async def apply_deferred_compare_failed_retry(
     failed = 0
 
     delay_base = cfg.compare_deferred_retry_delay_seconds
-    backoff = max(1.0, cfg.compare_deferred_retry_backoff_multiplier)
+    backoff = cfg.compare_deferred_retry_backoff_multiplier
     for index, sid in enumerate(to_retry):
-        if index > 0 and delay_base > 0:
-            delay = delay_base * (backoff ** index)
+        delay = deferred_retry_sleep_seconds(
+            index,
+            delay_base,
+            backoff_multiplier=backoff,
+        )
+        if delay is not None and delay > 0:
             jitter = random.uniform(0, 0.3 * delay)
             await asyncio.sleep(delay + jitter)
         section = sections_by_id[sid]

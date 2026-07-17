@@ -84,6 +84,22 @@ def test_merge_compare_failed_gap_type_ipc():
     assert findings[0].metadata.get("gap_type") == "compare_failed"
 
 
+def test_section_first_final_sets_source_metadata():
+    items = [
+        SectionCompareItem(
+            section_id="s-final",
+            dimension_label="Indemnity",
+            status=ComplianceStatus.NON_COMPLIANT,
+            severity=Severity.CRITICAL,
+            rationale="Final verify resolved gap.",
+            confidence=0.85,
+        )
+    ]
+    findings = section_items_to_findings(items, pipeline="section_first_final")
+    assert findings[0].metadata.get("source") == "section_first_final"
+    assert findings[0].metadata.get("compliance_mode") == "section_first_final"
+
+
 def test_merge_adds_compare_omitted_gap():
     from document_core.schemas.chunk import ChunkRole, DocumentKind, IndexedChunk, RetrievalHit
 

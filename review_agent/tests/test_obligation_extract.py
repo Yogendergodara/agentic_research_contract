@@ -187,7 +187,7 @@ async def test_extract_backfill_disabled(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_graph_node_skips_extract_when_routing_off(monkeypatch):
+async def test_extract_skipped_when_routing_and_summary_off(monkeypatch):
     state = {
         "tenant_id": "cisco-beta",
         "contract_sections": [_section("1", "A", "text")],
@@ -198,6 +198,7 @@ async def test_graph_node_skips_extract_when_routing_off(monkeypatch):
         lambda: ReviewSettings(
             obligation_routing_enabled=False,
             obligation_extract_enabled=True,
+            obligations_summary_enabled=False,
         ),
     )
     extract_called = {"n": 0}
@@ -213,7 +214,70 @@ async def test_graph_node_skips_extract_when_routing_off(monkeypatch):
     out = await obligation_extract_node(state, client=None)  # type: ignore[arg-type]
     assert extract_called["n"] == 0
     assert out["obligations"] == []
-    assert out["obligation_extract_stats"]["obligation_extract_skip_reason"] == "routing_off"
+    assert (
+        out["obligation_extract_stats"]["obligation_extract_skip_reason"]
+        == "routing_and_summary_off"
+    )
+
+
+@pytest.mark.asyncio
+async def test_extract_runs_when_summary_on_routing_off(monkeypatch):
+    from review_agent.schemas.obligation import ContractObligation, ObligationExtractResult
+
+    state = {
+        "tenant_id": "cisco-beta",
+        "contract_sections": [
+            _section(
+                "1",
+                "Payment",
+                "Customer must pay all fees within thirty days of invoice date.",
+            )
+        ],
+        "compliance_stats": {},
+    }
+    monkeypatch.setattr(
+        "review_agent.graph.obligation_nodes.get_settings",
+        lambda: ReviewSettings(
+            obligation_routing_enabled=False,
+            obligation_extract_enabled=True,
+            obligations_summary_enabled=True,
+            max_obligations_per_review=2,
+        ),
+    )
+
+    async def _mock_extract(sections, *, settings):
+        return ObligationExtractResult(
+            obligations=[
+                ContractObligation(
+                    obligation_id="ob-1",
+                    section_id="1",
+                    text="Customer must pay within thirty days.",
+                    obligation_type="payment",
+                ),
+                ContractObligation(
+                    obligation_id="ob-2",
+                    section_id="1",
+                    text="Second duty in section.",
+                    obligation_type="payment",
+                ),
+                ContractObligation(
+                    obligation_id="ob-3",
+                    section_id="1",
+                    text="Third duty in section.",
+                    obligation_type="payment",
+                ),
+            ],
+            extract_sections_expected=1,
+            extract_sections_covered=1,
+        )
+
+    monkeypatch.setattr(
+        "review_agent.graph.obligation_nodes.extract_obligations_batch",
+        _mock_extract,
+    )
+    out = await obligation_extract_node(state, client=None)  # type: ignore[arg-type]
+    assert len(out["obligations"]) == 2
+    assert out["obligation_extract_stats"]["obligation_cap_dropped_count"] == 1
 
 
 @pytest.mark.asyncio

@@ -224,16 +224,19 @@ def build_engine_diagnosis(
         "reviewable_count",
         _int_val(compliance_stats, "sections_total"),
     )
-    sections_compared = _int_val(
-        compliance_stats,
-        "compare_items",
-        _int_val(compliance_stats, "sections_with_policy"),
-    )
+    sections_compared = _int_val(compliance_stats, "sections_compared_unique")
+    if not sections_compared:
+        sections_compared = _int_val(section_coverage, "compared_count")
+    if not sections_compared:
+        sections_compared = _int_val(compliance_stats, "sections_with_policy")
+    compare_items_count = _int_val(compliance_stats, "compare_items")
+    if not sections_compared:
+        sections_compared = compare_items_count
 
     section_pipeline: dict[str, Any] = {
         "sections_reviewable": sections_reviewable,
         "sections_compared": sections_compared,
-        "compare_items": sections_compared,
+        "compare_items": compare_items_count,
         "retrieval_zero_hit_sections": _int_val(
             compliance_stats, "retrieval_zero_hit_sections", len(zero_hit_ids)
         ),

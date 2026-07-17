@@ -214,7 +214,7 @@ def test_apply_coverage_gate_preserves_hits_when_gate_applied():
         categories=["compliance"],
     )
     cfg = ReviewSettings(retrieval_coverage_filter_aligned=True)
-    filtered, ipc, _warnings = apply_coverage_gate(
+    filtered, ipc, _warnings, _ = apply_coverage_gate(
         [section],
         {"1": [hit]},
         {"1": ["compliance"]},
@@ -245,7 +245,7 @@ def test_meaning_first_coverage_allows_compatible_top_hit_without_tag_overlap():
     hit = _parent_hit(
         doc_id=uuid4(),
         title="Liability Cap",
-        categories=["privacy"],
+        categories=["general"],
     )
     cfg = ReviewSettings(
         retrieval_meaning_first_enabled=True,

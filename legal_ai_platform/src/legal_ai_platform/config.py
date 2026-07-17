@@ -29,6 +29,10 @@ class PlatformSettings(BaseSettings):
     reasoning_server_url: str = "http://localhost:8004"
     reasoning_timeout_seconds: float = 120.0
     reasoning_max_retries: int = 2
+    document_sync_timeout_seconds: float = 300.0  # per-policy sync_policies HTTP timeout; raise via env for huge pastes
+    # Phase 5 — fail fast before Case 4 adhoc ingest when Document MCP is down
+    adhoc_mcp_health_gate_enabled: bool = True
+    document_mcp_health_timeout_seconds: float = 5.0
     legal_search_backend: str = "custom"
     # Upper bound on a single agent run. 45 s enforces the <30 s target with margin.
     agent_timeout_seconds: float = 45.0
@@ -55,6 +59,45 @@ class PlatformSettings(BaseSettings):
     platform_owns_session: bool = True
     session_memory_max_hits: int = 5
     session_delete_legacy_research_files: bool = True
+
+    # Review lane: small LLM intent router on registry key "review"
+    review_intent_llm_enabled: bool = True
+    review_intent_llm_timeout_seconds: float = 5.0
+    review_intent_llm_model: str | None = None
+    review_intent_llm_base_url: str | None = None
+    review_intent_fallback_mode: Literal[
+        "contract_qa", "policy_compare", "scoped_check", "adhoc_test"
+    ] = "policy_compare"
+    review_intent_fail_closed: bool = True
+    review_llm_retry_max: int = 2
+    review_llm_retry_backoff_base_seconds: float = 2.0
+    review_llm_retry_backoff_max_seconds: float = 8.0
+
+    # Case 1 — ContractAgent (separate QA model from intent / review compare)
+    contract_qa_llm_model: str | None = None
+    contract_qa_llm_base_url: str | None = None
+    contract_qa_llm_timeout_seconds: float = 30.0
+    contract_qa_max_contract_chars: int = 80_000
+    contract_qa_history_turns: int = 10
+    contract_qa_history_max_chars: int = 8_000
+    contract_qa_memory_max_chars: int = 2_000
+    # Phase 2 — strict success (code default false; set true in prod/staging env)
+    contract_qa_strict_success: bool = False
+    review_strict_success_on_incomplete: bool = False
+
+    # Case 3 — ScopedReviewAgent (optional; fall back to contract_qa / code defaults)
+    scoped_check_llm_model: str | None = None
+    scoped_check_llm_base_url: str | None = None
+    scoped_check_llm_timeout_seconds: float | None = None
+    scoped_check_max_contract_chars: int | None = None
+    scoped_check_top_k: int = 8
+    scoped_check_hit_text_chars: int = 4000
+    scoped_check_hit_preview_chars: int = 800
+    scoped_check_quote_query_chars: int = 300
+    scoped_check_min_score_ratio: float = 0.5  # 0 disables relative filter
+    scoped_check_min_score_abs: float = 0.05
+    scoped_check_fts_fallback_enabled: bool = True
+    scoped_check_history_turns: int = 5
 
 
 @lru_cache

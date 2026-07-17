@@ -72,7 +72,10 @@ def test_select_hits_fallback_primary_when_no_overlap():
         _policy_hit("HR policy text", categories=["human_resources"], score=0.99),
         _policy_hit("Compliance policy text", categories=["compliance"], score=0.90),
     ]
-    settings = ReviewSettings(compare_policy_hit_mode="category_aligned")
+    settings = ReviewSettings(
+        compare_policy_hit_mode="category_aligned",
+        compare_hit_allow_primary_fallback=False,
+    )
     selected, _ = select_compare_hits(
         hits,
         section_categories=["security"],
@@ -83,7 +86,10 @@ def test_select_hits_fallback_primary_when_no_overlap():
 
 def test_select_hits_rejects_compliance_only_for_human_rights():
     hits = [_policy_hit("Compliance policy text", categories=["compliance"], score=0.99)]
-    settings = ReviewSettings(compare_policy_hit_mode="category_aligned")
+    settings = ReviewSettings(
+        compare_policy_hit_mode="category_aligned",
+        compare_hit_allow_primary_fallback=False,
+    )
     selected, _ = select_compare_hits(
         hits,
         section_categories=["human_rights"],
@@ -126,7 +132,10 @@ def test_filter_hits_for_compare_stats():
         ],
     }
     categories = {"s1": ["security"], "s2": ["security"]}
-    settings = ReviewSettings(compare_policy_hit_mode="category_aligned")
+    settings = ReviewSettings(
+        compare_policy_hit_mode="category_aligned",
+        compare_hit_allow_primary_fallback=False,
+    )
     filtered, stats = filter_hits_for_compare(
         hits_by_section,
         categories,
