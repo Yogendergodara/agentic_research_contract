@@ -180,21 +180,26 @@ services:
       # hung on transient blips and blew past the 300s research cap; Groq does a
       # full research run in seconds.
       #
-      # HYBRID model routing keeps every call under Groq's PER-MODEL tokens/min
-      # (TPM) limits by spreading load across two independent buckets:
-      #   - light roles (intent/entity/summaries — tiny prompts) -> llama-3.1-8b-instant
-      #     (fastest model; its own 6k-TPM bucket, ample for small calls)
-      #   - heavy roles (writer/reasoning/research — big prompts) -> llama-4-scout-17b
-      #     (30k-TPM bucket, capable MoE, ~2.5s/call)
-      # Validated: an 8-call research run stays under BOTH TPM limits with zero
-      # 429s. llama-3.1-8b-instant ALONE 429s after ~3 heavy calls (6k TPM), which
-      # is why the writer/reasoning roles use scout, not 8b.
+      # Groq PER-MODEL token/min (TPM) limits are the constraint. A single research
+      # run makes several LLM calls; concentrating the heavy ones on ONE model
+      # exhausts that model's TPM (and its daily TPD) and 429s the writer
+      # ("daily token limit reached"). So SPREAD roles across DISTINCT Groq models,
+      # each with its own TPM+TPD bucket — combined headroom ~64k TPM instead of a
+      # single 30k, and ~5x the daily capacity:
+      #   - writer  -> llama-4-scout-17b   (30k TPM — biggest bucket, dedicated to
+      #                the single largest call so it never competes with brief/plan)
+      #   - reasoning(brief/search-plan) -> gpt-oss-120b (8k; supports json_schema
+      #                structured output, which the brief needs)
+      #   - researcher -> gpt-oss-20b      (8k)
+      #   - compress/supervisor -> llama-3.3-70b-versatile (12k)
+      #   - verifier -> gpt-oss-20b        (8k; skipped when LLM_SKIP_VERIFIER=true)
+      #   - light (intent/entity/summaries/continuation) -> llama-3.1-8b-instant (6k)
       #
-      # SCALE CAVEAT: TPM is org-wide, so heavy CONCURRENCY can still throttle.
-      # For production concurrency either upgrade the Groq tier (raises TPM) or
-      # self-host these llama models on your own vLLM (unlimited, like Nemotron).
-      # To revert to Nemotron-primary, swap LLM_BASE_URL/LLM_MODEL_* back to the
-      # NEMOTRON_BASE_URL + nvidia/nemotron-3-nano values (now the fallback below).
+      # NOTE: Groq limits are PER-ORG, not per-key — rotating GROQ_API_KEY on the
+      # same account does NOT reset an exhausted quota. Sustained/concurrent load
+      # can still hit daily caps; for guaranteed no-limits either upgrade the Groq
+      # tier or route the writer to the self-hosted Nemotron (LLM_BASE_URL_WRITER
+      # + LLM_MODEL_WRITER=nvidia/nemotron-3-nano). Nemotron stays as the fallback.
       #
       # LLM_API_KEY is set empty on purpose: model_config._env() treats "" as
       # unset, so get_chat_model falls through to GROQ_API_KEY (from the env_file,
@@ -207,11 +212,11 @@ services:
       LLM_MODEL_FAST: llama-3.1-8b-instant
       LLM_MODEL_SUMMARIZER: llama-3.1-8b-instant
       LLM_MODEL_WRITER: meta-llama/llama-4-scout-17b-16e-instruct
-      LLM_MODEL_REASONING: meta-llama/llama-4-scout-17b-16e-instruct
-      LLM_MODEL_RESEARCHER: meta-llama/llama-4-scout-17b-16e-instruct
-      LLM_MODEL_COMPRESS: meta-llama/llama-4-scout-17b-16e-instruct
-      LLM_MODEL_SUPERVISOR: meta-llama/llama-4-scout-17b-16e-instruct
-      LLM_MODEL_VERIFIER: meta-llama/llama-4-scout-17b-16e-instruct
+      LLM_MODEL_REASONING: openai/gpt-oss-120b
+      LLM_MODEL_RESEARCHER: openai/gpt-oss-20b
+      LLM_MODEL_COMPRESS: llama-3.3-70b-versatile
+      LLM_MODEL_SUPERVISOR: llama-3.3-70b-versatile
+      LLM_MODEL_VERIFIER: openai/gpt-oss-20b
       # Failover to the self-hosted Nemotron gateway (unlimited throughput, no
       # rate limit) when Groq is unreachable/throttled. Used by the intent
       # LlmClient path (LangChainLlmClient) via model_config's fallback; a raw
