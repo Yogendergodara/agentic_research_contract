@@ -162,6 +162,12 @@ def _build_run_config(request: AgentRequest, session_id: str) -> dict[str, Any]:
         configurable["conversation_history"] = request.conversation_history
     if request.project_id:
         configurable["project_id"] = request.project_id
+    session_block = request.context.get("session") or {}
+    matter_id = request.matter_id or session_block.get("matter_id")
+    if not matter_id:
+        matter_id = (session_block.get("matter") or {}).get("matter_id")
+    if matter_id:
+        configurable["matter_id"] = matter_id
     original_query = request.context.get("original_query")
     if original_query:
         configurable["original_query"] = original_query
@@ -171,6 +177,30 @@ def _build_run_config(request: AgentRequest, session_id: str) -> dict[str, Any]:
     # LangGraph default recursion_limit is 25, which is too low for the deep
     # research supervisor loop (up to 15 iterations × 3 nodes = 45+ steps).
     return {"configurable": configurable, "recursion_limit": 150}
+
+
+def _seed_retrieval_context(run_config: dict[str, Any]) -> None:
+    """Set the retrieval bridge's contextvars from run_config in the CURRENT task.
+
+    Must run before the graph starts (and before the producer task is created).
+    The research graph's sync nodes execute in LangGraph's threadpool with a
+    copy of this task's context; setting tenant/user/role/auth_token here makes
+    them — and the retrieval-mcp calls the nodes fan out — carry the bearer token.
+    Without it, only load_memory (which sets the same vars) had the token, in its
+    own node-thread copy, so the searcher node's retrieval calls 401'd.
+    """
+    configurable = run_config.get("configurable") or {}
+    try:
+        from deep_research_from_scratch.retrieval_bridge import set_request_context
+
+        set_request_context(
+            tenant_id=configurable.get("tenant_id"),
+            user_id=configurable.get("user_id"),
+            role=configurable.get("role"),
+            auth_token=configurable.get("auth_token"),
+        )
+    except Exception:  # noqa: BLE001 - never block research on context seeding
+        logger.warning("failed to seed retrieval bridge context", exc_info=True)
 
 
 from deep_research_from_scratch.output_sanitizer import GRACEFUL_ERROR_MESSAGE
@@ -281,6 +311,10 @@ class ResearchAgent(BaseAgent):
             role=request.role,
         )
         run_config = _build_run_config(request, session_id)
+        # See execute_sse_stream: seed the retrieval bridge context in this task so
+        # the graph's threadpool nodes (and their retrieval-mcp calls) carry the
+        # bearer token instead of 401'ing.
+        _seed_retrieval_context(run_config)
 
         strategy = self._strategies[mode]
         graph = strategy.graph
@@ -409,6 +443,16 @@ class ResearchAgent(BaseAgent):
         session_id = _effective_session_id(request.session_id)
         mode = request.mode
         run_config = _build_run_config(request, session_id)
+        # Seed the retrieval bridge's request context (tenant/user/role/auth_token)
+        # in THIS task before the graph starts. The research graph's sync nodes run
+        # in LangGraph's threadpool, each with a copy of the context taken at
+        # dispatch. load_memory calls set_request_context too, but that mutates only
+        # its own node-thread copy — the sibling researcher node (which does the
+        # retrieval-mcp search) never sees it, so its calls went out with no bearer
+        # token and retrieval-mcp (AUTH_REQUIRED=true) returned 401 -> zero sources.
+        # Setting it here (and before asyncio.create_task(_producer), which snapshots
+        # the context) makes the token visible to every node + the retrieval bridge.
+        _seed_retrieval_context(run_config)
         strategy = self._strategies[mode]
         graph = strategy.graph
         started = time.perf_counter()
@@ -745,5 +789,5 @@ class ResearchAgent(BaseAgent):
         return ""
 
     async def check_retrieval_health(self) -> dict[str, Any]:
-        """Check that the Legal ai retrieval MCP server is reachable."""
+        """Check that the infra retrieval MCP server is reachable."""
         return await self._retrieval_client.health()

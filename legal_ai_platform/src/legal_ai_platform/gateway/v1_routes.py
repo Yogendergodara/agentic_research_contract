@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
+from collections import defaultdict
 from collections.abc import AsyncGenerator
 from typing import Annotated, Any
 
@@ -20,6 +22,7 @@ from legal_ai_platform.auth.dependencies import (
 )
 from legal_ai_platform.auth.principal import Principal
 from legal_ai_platform.container import PlatformContainer
+from legal_ai_platform.mcp.auth_context import set_outbound_auth_token
 from legal_ai_platform.gateway.sse import (
     sse_done,
     sse_line,
@@ -31,6 +34,10 @@ from legal_ai_platform.models.agent import AgentRequest
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1")
+
+# Serializes read-modify-write edits to a given MEMORY.md index file so
+# concurrent DELETE /memories requests can't race and drop each other's edits.
+_memory_index_locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
 
 
 class V1QueryRequest(BaseModel):
@@ -46,6 +53,7 @@ class V1QueryRequest(BaseModel):
     user_id: str | None = None
     role: str | None = None
     project_id: str | None = None
+    matter_id: str | None = None
     conversation_history: list[dict[str, str]] | None = Field(
         default=None,
         description=(
@@ -82,6 +90,7 @@ async def _stream_v1_query(
     research_type: str,
     tenant_context: dict[str, Any],
     conversation_history: list[dict[str, str]] | None = None,
+    auth_token: str | None = None,
 ) -> AsyncGenerator[str, None]:
     """Yield SSE lines from the intent-based orchestration flow."""
     try:
@@ -93,6 +102,7 @@ async def _stream_v1_query(
             research_type=research_type,
             tenant_context=tenant_context,
             conversation_history=conversation_history,
+            auth_token=auth_token,
         ):
             yield sse_line(event)
         yield sse_done()
@@ -122,7 +132,14 @@ async def handle_query_v1(
     session_id = body.session_id or str(uuid.uuid4())
     tenant_id = _resolve_tenant_id(body, principal)
 
-    agent_request = enrich_agent_request(
+    # Downstream retrieval-mcp/document-mcp/reasoning-mcp calls made while
+    # handling this request reuse this same already-validated token (see
+    # mcp/auth_context.py) — those services also require AUTH_REQUIRED=true now.
+    set_outbound_auth_token(token)
+    # enrich_agent_request does a sync DB call (SessionRegistry.authorize) —
+    # offload so it doesn't stall the event loop for other in-flight requests.
+    agent_request = await asyncio.to_thread(
+        enrich_agent_request,
         AgentRequest(
             query=body.query,
             session_id=session_id,
@@ -130,6 +147,7 @@ async def handle_query_v1(
             user_id=body.user_id,
             role=body.role,
             project_id=body.project_id,
+            matter_id=body.matter_id,
         ),
         principal,
         db,
@@ -159,6 +177,7 @@ async def handle_query_v1(
                 research_type=body.research_type,
                 tenant_context=tenant_context,
                 conversation_history=body.conversation_history,
+                auth_token=token,
             ),
             media_type="text/event-stream",
             headers=sse_response_headers(),
@@ -172,6 +191,7 @@ async def handle_query_v1(
         research_type=body.research_type,
         tenant_context=tenant_context,
         conversation_history=body.conversation_history,
+        auth_token=token,
     )
 
 
@@ -199,23 +219,28 @@ async def get_memories(
     if paths.project_auto_dir:
         dirs_to_scan.append(paths.project_auto_dir)
 
-    entries: list[dict[str, str]] = []
     pointer_re = re.compile(r"^\s*-\s+\[([^\]]+)\]\(([^)]+)\)(?:\s+-\s+(.*))?$")
-    for memory_dir in dirs_to_scan:
-        index_file = memory_dir / ENTRYPOINT_NAME
-        if not index_file.exists():
-            continue
-        scope_label = "project" if memory_dir == paths.project_auto_dir else "user"
-        for line in index_file.read_text(encoding="utf-8").splitlines():
-            m = pointer_re.match(line)
-            if m:
-                entries.append({
-                    "title": m.group(1),
-                    "filename": m.group(2),
-                    "hook": (m.group(3) or "").strip(),
-                    "scope": scope_label,
-                })
-    return entries
+
+    def _read_entries() -> list[dict[str, str]]:
+        # Blocking file I/O — called via asyncio.to_thread below.
+        found: list[dict[str, str]] = []
+        for memory_dir in dirs_to_scan:
+            index_file = memory_dir / ENTRYPOINT_NAME
+            if not index_file.exists():
+                continue
+            scope_label = "project" if memory_dir == paths.project_auto_dir else "user"
+            for line in index_file.read_text(encoding="utf-8").splitlines():
+                m = pointer_re.match(line)
+                if m:
+                    found.append({
+                        "title": m.group(1),
+                        "filename": m.group(2),
+                        "hook": (m.group(3) or "").strip(),
+                        "scope": scope_label,
+                    })
+        return found
+
+    return await asyncio.to_thread(_read_entries)
 
 
 @router.delete("/memories/{filename}")
@@ -247,15 +272,21 @@ async def delete_memory(
     memory_dir = paths.project_auto_dir if project_id and paths.project_auto_dir else paths.auto_dir
 
     target = memory_dir / safe_name
-    if target.exists():
-        target.unlink()
-
-    # Remove pointer from MEMORY.md index
     index_file = memory_dir / ENTRYPOINT_NAME
-    if index_file.exists():
-        lines = index_file.read_text(encoding="utf-8").splitlines(keepends=True)
-        filtered = [l for l in lines if safe_name not in l]
-        index_file.write_text("".join(filtered), encoding="utf-8")
+
+    def _delete() -> None:
+        # Blocking file I/O — called via asyncio.to_thread below.
+        if target.exists():
+            target.unlink()
+        if index_file.exists():
+            lines = index_file.read_text(encoding="utf-8").splitlines(keepends=True)
+            filtered = [l for l in lines if safe_name not in l]
+            index_file.write_text("".join(filtered), encoding="utf-8")
+
+    # Serialize concurrent deletes against the same MEMORY.md index so a
+    # read-filter-rewrite from one request can't clobber another's edit.
+    async with _memory_index_locks[str(index_file)]:
+        await asyncio.to_thread(_delete)
 
     return {"deleted": safe_name}
 

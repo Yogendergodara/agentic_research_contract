@@ -8,13 +8,15 @@ import time
 from collections.abc import AsyncGenerator
 from typing import Any
 
-from legal_ai_platform.context.context_manager import ContextManager
+from legal_ai_platform.context.context_manager import ContextManager, ContextSummary
 from legal_ai_platform.context.query_rewriter import QueryRewriter
 from legal_ai_platform.entity_resolution.service import EntityResolutionService
-from legal_ai_platform.intent_classification.enums import RoutingDecision
+from legal_ai_platform.intent_classification.enums import RoutingDecision, UserIntent
 from legal_ai_platform.intent_classification.intent_classifier import (
     IntentClassifier,
     IntentResult,
+    _looks_like_summarization_request,
+    _looks_like_topic_research_summary,
 )
 from legal_ai_platform.intent_classification.llm_client import LlmClient
 from legal_ai_platform.intent_classification.routing_engine import (
@@ -58,6 +60,131 @@ def _query_has_legal_signal(query: str) -> bool:
     return any(word in lower for word in _LEGAL_SIGNAL_WORDS)
 
 
+_EMPTY_DOCUMENT_TEXT_MESSAGE = (
+    "I couldn't extract readable text from the uploaded file. "
+    "It may be a scanned/image-only PDF, encrypted, or corrupted. "
+    "Please upload a text-based PDF or DOCX, or paste the text you want summarized."
+)
+
+_AGENT_EMPTY_RESPONSE_MESSAGE = (
+    "The request completed without producing a response. Please try again."
+)
+
+
+def _extract_uploaded_text(uploaded_files: list[Any] | None) -> str | None:
+    """Pull plain text from v1 ``files`` payloads when the client embeds content."""
+    if not uploaded_files:
+        return None
+    chunks: list[str] = []
+    for item in uploaded_files:
+        if isinstance(item, str) and item.strip():
+            chunks.append(item.strip())
+            continue
+        if not isinstance(item, dict):
+            continue
+        for key in (
+            "content",
+            "text",
+            "extracted_text",
+            "document_text",
+            "raw_text",
+            "body",
+        ):
+            value = item.get(key)
+            if isinstance(value, str) and value.strip():
+                chunks.append(value.strip())
+                break
+    if not chunks:
+        return None
+    return "\n\n".join(chunks)
+
+
+def _file_upload_missing_text(uploaded_files: list[Any] | None) -> bool:
+    """True when the client sent a file stub but no extractable text body."""
+    if not uploaded_files:
+        return False
+    return _extract_uploaded_text(uploaded_files) is None
+
+
+def _agent_response_content(agent_response: Any) -> str:
+    """Prefer agent output; fall back to error so SSE never goes blank."""
+    output = getattr(agent_response, "output", None)
+    if isinstance(output, str) and output.strip():
+        return output
+    error = getattr(agent_response, "error", None)
+    if isinstance(error, str) and error.strip():
+        return error
+    return _AGENT_EMPTY_RESPONSE_MESSAGE
+
+
+def _apply_summarization_override(
+    query: str,
+    ctx: dict[str, Any],
+    uploaded_files: list[Any] | None,
+    conversation_history: list[dict[str, Any]] | None,
+    intent_result: IntentResult,
+    routing_result: RoutingResult,
+) -> tuple[IntentResult, RoutingResult]:
+    """Force SummaryAgent when query is clearly a summarization request.
+
+    Runs after intent classification and routing, before any agent executes.
+    """
+    has_file = bool(uploaded_files) or bool(_extract_uploaded_text(uploaded_files))
+    has_history = bool(conversation_history)
+    ui_mode = ctx.get("ui_mode")
+
+    wants_summary = _looks_like_summarization_request(
+        query,
+        has_file=has_file,
+        has_history=has_history,
+        ui_mode=ui_mode,
+    )
+    if not wants_summary:
+        return intent_result, routing_result
+
+    if has_file:
+        intent = IntentResult(
+            primary_intent=UserIntent.DOC_PARSING,
+            secondary_intents=[],
+            confidence=0.96,
+            reasoning="Orchestration gate: document summarization",
+            requires_upload=True,
+            requires_web_retrieval=False,
+            agent_required=UserIntent.DOC_PARSING,
+        )
+        route = RoutingResult(
+            decision=RoutingDecision.DOC_PARSING_AGENT,
+            agent_name="summary",
+            web_retrieval_enabled=False,
+            guardrails_level="minimal",
+            timeout_seconds=30,
+            reason="Orchestration gate: document summary",
+        )
+        return intent, route
+
+    if has_history and not _looks_like_topic_research_summary(query):
+        intent = IntentResult(
+            primary_intent=UserIntent.DOC_SUMMARIZATION,
+            secondary_intents=[],
+            confidence=0.94,
+            reasoning="Orchestration gate: chat/conversation summarization",
+            requires_upload=False,
+            requires_web_retrieval=False,
+            agent_required=UserIntent.DOC_SUMMARIZATION,
+        )
+        route = RoutingResult(
+            decision=RoutingDecision.DOC_PARSING_AGENT,
+            agent_name="summary",
+            web_retrieval_enabled=False,
+            guardrails_level="minimal",
+            timeout_seconds=30,
+            reason="Orchestration gate: chat summary",
+        )
+        return intent, route
+
+    return intent_result, routing_result
+
+
 def build_agent_request(
     *,
     query: str,
@@ -72,6 +199,8 @@ def build_agent_request(
     response_required_sections: list[str] | None = None,
     original_query: str | None = None,
     resolved_entity: dict[str, Any] | None = None,
+    uploaded_files: list[Any] | None = None,
+    auth_token: str | None = None,
 ) -> AgentRequest:
     """Bridge routing output to the existing AgentRequest model."""
     mode = (
@@ -79,20 +208,50 @@ def build_agent_request(
         if research_type in ("normal", "deep")
         else ResearchMode.NORMAL
     )
+    context: dict[str, Any] = {
+        "primary_intent": intent_result.primary_intent.name,
+        "confidence": intent_result.confidence,
+        "web_retrieval_enabled": routing_result.web_retrieval_enabled,
+        "guardrails_level": routing_result.guardrails_level,
+        "timeout_seconds": routing_result.timeout_seconds,
+        "original_query": original_query or query,
+        "resolved_entity": resolved_entity,
+        "uploaded_file": bool(uploaded_files),
+    }
+    # Thread the already-validated inbound bearer token into the research agent's
+    # context. retrieval-mcp requires AUTH_REQUIRED=true, and the research graph
+    # authenticates its /tools/search + /tools/fetch calls via
+    # configurable["auth_token"] -> retrieval_bridge.set_request_context (in the
+    # load_memory node). This v1 path builds a fresh AgentRequest and previously
+    # dropped the token, so EVERY research retrieval call 401'd -> zero sources ->
+    # LLM-only answers and the "schedule not retrieved" guardrail.
+    #
+    # Must be passed EXPLICITLY: set_outbound_auth_token()'s contextvar does NOT
+    # survive into the StreamingResponse body iteration (Starlette iterates the
+    # body in a different context than the request handler), so get_outbound_auth_token()
+    # reads None there. get_outbound_auth_token() is only a fallback for the
+    # non-streaming /query call chain where the contextvar is still in scope.
+    from legal_ai_platform.mcp.auth_context import get_outbound_auth_token
+
+    effective_auth_token = auth_token or get_outbound_auth_token()
+    if effective_auth_token:
+        context["auth_token"] = effective_auth_token
+    uploaded_text = _extract_uploaded_text(uploaded_files)
+    if uploaded_text:
+        context["content"] = uploaded_text
+        context["source_type"] = "uploaded_document"
+        # Prefer document_id when the client already indexed the file.
+        for item in uploaded_files or []:
+            if isinstance(item, dict) and item.get("document_id"):
+                context["document_id"] = str(item["document_id"])
+                break
+
     return AgentRequest(
         query=query,
         session_id=session_id,
         tenant_id=tenant_id,
         mode=mode,
-        context={
-            "primary_intent": intent_result.primary_intent.name,
-            "confidence": intent_result.confidence,
-            "web_retrieval_enabled": routing_result.web_retrieval_enabled,
-            "guardrails_level": routing_result.guardrails_level,
-            "timeout_seconds": routing_result.timeout_seconds,
-            "original_query": original_query or query,
-            "resolved_entity": resolved_entity,
-        },
+        context=context,
         conversation_history=conversation_history,
         response_strategy=response_strategy,
         response_max_length=response_max_length,
@@ -141,6 +300,7 @@ class OrchestrationFlow:
         research_type: str = "normal",
         tenant_context: dict[str, Any] | None = None,
         conversation_history: list[dict[str, Any]] | None = None,
+        auth_token: str | None = None,
     ) -> dict[str, Any]:
         """Process a user query through classify → route → execute."""
         start_time = time.time()
@@ -153,18 +313,80 @@ class OrchestrationFlow:
 
         # Context pipeline: aggregate history → rewrite follow-ups
         history = conversation_history or []
-        context_summary = self.context_manager.process(query, history)
-        effective_query = await self.query_rewriter.rewrite(query, context_summary)
+        # A new file upload is a new task — never rewrite "summarize this" into
+        # the previous chat topic (e.g. employment law → PDF summary).
+        if uploaded_files:
+            context_summary = ContextSummary(
+                recent_messages=[],
+                current_topic="",
+                is_follow_up=False,
+                detected_references=[],
+                relevance_scores={},
+                isolate_turn=True,
+            )
+            effective_query = query
+        else:
+            context_summary = self.context_manager.process(query, history)
+            effective_query = await self.query_rewriter.rewrite(query, context_summary)
         ctx["is_follow_up"] = context_summary.is_follow_up
         ctx["original_query"] = query
+        ctx["query"] = effective_query
+        ctx["isolate_turn"] = bool(getattr(context_summary, "isolate_turn", False))
+        ctx["prior_user_query"] = getattr(context_summary, "prior_user_query", "") or ""
+        ctx["conversation_history_available"] = bool(history)
+        # When Track A isolation fires, do not pass full history into classifiers —
+        # that re-anchors intent/entity resolution on the prior topic.
+        classifier_history = (
+            []
+            if getattr(context_summary, "isolate_turn", False)
+            else list(context_summary.recent_messages or history)
+        )
+        ctx["allow_chat_summary"] = (
+            not ctx.get("uploaded_file")
+            and bool(history)
+            and _looks_like_summarization_request(
+                effective_query,
+                has_file=False,
+                has_history=True,
+                ui_mode=ctx.get("ui_mode"),
+            )
+            and not _looks_like_topic_research_summary(effective_query)
+        )
 
         logger.info(
-            "context_pipeline session_id=%s history_received=%d history_used=%d is_follow_up=%s",
+            "context_pipeline session_id=%s history_received=%d history_used=%d "
+            "is_follow_up=%s uploaded_files=%s original_query=%r effective_query=%r",
             session_id,
             len(history),
             len(context_summary.recent_messages),
             context_summary.is_follow_up,
+            bool(uploaded_files),
+            (query or "")[:120],
+            (effective_query or "")[:120],
         )
+        try:
+            from deep_research_from_scratch.context_audit import log_context_before_generation
+            from deep_research_from_scratch.topic_validation import (
+                extract_topic_lock,
+                is_self_contained_new_topic,
+            )
+
+            log_context_before_generation(
+                stage="intent_orchestration",
+                query=effective_query,
+                conversation_id=session_id,
+                conversation_history=context_summary.recent_messages,
+                extra={
+                    "original_query": query,
+                    "is_follow_up": context_summary.is_follow_up,
+                    "self_contained": is_self_contained_new_topic(query),
+                    "topic_lock": extract_topic_lock(query),
+                    "current_topic": context_summary.current_topic,
+                    "isolate_turn": ctx["isolate_turn"],
+                },
+            )
+        except Exception:  # noqa: BLE001
+            pass
 
         # Resolve the entity and classify intent concurrently — intent
         # classification does not depend on the resolved entity, so the parallel
@@ -174,7 +396,7 @@ class OrchestrationFlow:
             self.intent_classifier.classify(
                 query=effective_query,
                 tenant_context=ctx,
-                conversation_history=history,
+                conversation_history=classifier_history,
             ),
         )
         if resolved_entity:
@@ -190,6 +412,15 @@ class OrchestrationFlow:
         )
 
         self._emit_routing_decided(session_id, routing_result, start_time)
+
+        intent_result, routing_result = _apply_summarization_override(
+            effective_query,
+            ctx,
+            uploaded_files,
+            history,
+            intent_result,
+            routing_result,
+        )
 
         # Select response strategy based on intent + context
         response_config = self.strategy_selector.select(
@@ -211,6 +442,7 @@ class OrchestrationFlow:
             response_required_sections=response_config.required_sections,
             original_query=query,
             resolved_entity=resolved_entity,
+            auth_token=auth_token,
         )
 
         self.hooks.emit(
@@ -234,6 +466,7 @@ class OrchestrationFlow:
         research_type: str = "normal",
         tenant_context: dict[str, Any] | None = None,
         conversation_history: list[dict[str, Any]] | None = None,
+        auth_token: str | None = None,
     ) -> AsyncGenerator[dict[str, Any], None]:
         """Stream intent detection → routing → agent response as SSE payload dicts."""
         start_time = time.time()
@@ -259,34 +492,86 @@ class OrchestrationFlow:
 
         # Context pipeline: aggregate history → rewrite follow-ups
         history = conversation_history or []
-        context_summary = self.context_manager.process(query, history)
-        effective_query = await self.query_rewriter.rewrite(query, context_summary)
+        # A new file upload is a new task — never rewrite "summarize this" into
+        # the previous chat topic (e.g. employment law → PDF summary).
+        if uploaded_files:
+            context_summary = ContextSummary(
+                recent_messages=[],
+                current_topic="",
+                is_follow_up=False,
+                detected_references=[],
+                relevance_scores={},
+            )
+            effective_query = query
+        else:
+            context_summary = self.context_manager.process(query, history)
+            effective_query = await self.query_rewriter.rewrite(query, context_summary)
         ctx["is_follow_up"] = context_summary.is_follow_up
         ctx["original_query"] = query
+        ctx["query"] = effective_query
+        ctx["isolate_turn"] = bool(getattr(context_summary, "isolate_turn", False))
+        ctx["prior_user_query"] = getattr(context_summary, "prior_user_query", "") or ""
+        ctx["conversation_history_available"] = bool(history)
+        classifier_history = (
+            []
+            if getattr(context_summary, "isolate_turn", False)
+            else list(context_summary.recent_messages or history)
+        )
+        ctx["allow_chat_summary"] = (
+            not ctx.get("uploaded_file")
+            and bool(history)
+            and _looks_like_summarization_request(
+                effective_query,
+                has_file=False,
+                has_history=True,
+                ui_mode=ctx.get("ui_mode"),
+            )
+            and not _looks_like_topic_research_summary(effective_query)
+        )
 
         logger.info(
-            "context_pipeline session_id=%s history_received=%d history_used=%d is_follow_up=%s",
+            "context_pipeline session_id=%s history_received=%d history_used=%d "
+            "is_follow_up=%s uploaded_files=%s original_query=%r effective_query=%r",
             session_id,
             len(history),
             len(context_summary.recent_messages),
             context_summary.is_follow_up,
+            bool(uploaded_files),
+            (query or "")[:120],
+            (effective_query or "")[:120],
         )
+        try:
+            from deep_research_from_scratch.context_audit import log_context_before_generation
+            from deep_research_from_scratch.topic_validation import (
+                extract_topic_lock,
+                is_self_contained_new_topic,
+            )
+
+            log_context_before_generation(
+                stage="intent_orchestration_stream",
+                query=effective_query,
+                conversation_id=session_id,
+                conversation_history=context_summary.recent_messages,
+                extra={
+                    "original_query": query,
+                    "is_follow_up": context_summary.is_follow_up,
+                    "self_contained": is_self_contained_new_topic(query),
+                    "topic_lock": extract_topic_lock(query),
+                    "current_topic": context_summary.current_topic,
+                },
+            )
+        except Exception:  # noqa: BLE001
+            pass
 
         try:
-            # Stage 1: resolve the entity and classify intent concurrently.
-            # Intent classification does not depend on the resolved entity, so
-            # running them in parallel removes one serial LLM round-trip from the
-            # pre-research window.
-            resolved_entity, intent_result = await asyncio.gather(
-                self._resolve_entity(effective_query),
-                self.intent_classifier.classify(
-                    query=effective_query,
-                    tenant_context=ctx,
-                    conversation_history=history,
-                ),
+            # Stage 1: classify intent first and stream it immediately; entity
+            # resolution runs in parallel but must not block the UI progress step.
+            entity_task = asyncio.create_task(self._resolve_entity(effective_query))
+            intent_result = await self.intent_classifier.classify(
+                query=effective_query,
+                tenant_context=ctx,
+                conversation_history=classifier_history,
             )
-            if resolved_entity:
-                ctx["resolved_entity"] = resolved_entity
             self._emit_intent_classified(session_id, intent_result, start_time)
 
             yield {
@@ -303,6 +588,19 @@ class OrchestrationFlow:
                 "timestamp_ms": int(time.time() * 1000),
             }
 
+            # Entity resolution is best-effort pre-flight — never block routing on
+            # a slow/unreachable LLM entity call (common for statute queries).
+            try:
+                resolved_entity = await asyncio.wait_for(entity_task, timeout=3.0)
+            except TimeoutError:
+                logger.warning(
+                    "entity resolution timed out session_id=%s — continuing without entity",
+                    session_id,
+                )
+                resolved_entity = None
+            if resolved_entity:
+                ctx["resolved_entity"] = resolved_entity
+
             # Stage 2: route
             routing_result = await self.routing_engine.route(
                 intent_result=intent_result,
@@ -311,6 +609,15 @@ class OrchestrationFlow:
                 conversation_history=history,
             )
             self._emit_routing_decided(session_id, routing_result, start_time)
+
+            intent_result, routing_result = _apply_summarization_override(
+                effective_query,
+                ctx,
+                uploaded_files,
+                history,
+                intent_result,
+                routing_result,
+            )
 
             # Select response strategy
             response_config = self.strategy_selector.select(
@@ -374,6 +681,23 @@ class OrchestrationFlow:
                 yield {"content": f"Agent '{agent_name}' is not available."}
                 return
 
+            if (
+                routing_result.decision == RoutingDecision.DOC_PARSING_AGENT
+                and _file_upload_missing_text(uploaded_files)
+            ):
+                status = "error"
+                yield {"content": _EMPTY_DOCUMENT_TEXT_MESSAGE}
+                return
+
+            if routing_result.decision == RoutingDecision.RESEARCH_AGENT:
+                yield {
+                    "event": "group_start",
+                    "group_id": "research",
+                    "group_title": "Researching your question",
+                    "group_icon": "search",
+                    "timestamp_ms": int(time.time() * 1000),
+                }
+
             request = build_agent_request(
                 query=effective_query,
                 session_id=session_id,
@@ -387,6 +711,8 @@ class OrchestrationFlow:
                 response_required_sections=response_config.required_sections,
                 original_query=query,
                 resolved_entity=resolved_entity,
+                uploaded_files=uploaded_files,
+                auth_token=auth_token,
             )
 
             execute_sse = getattr(agent, "execute_sse_stream", None)
@@ -400,8 +726,12 @@ class OrchestrationFlow:
                     yield {"event": "sub_step", "sub_text": "Processing your query…"}
                     await asyncio.sleep(0)
                     agent_response = await agent.execute(request)
-                    if agent_response.output:
-                        yield {"content": agent_response.output}
+                    content = _agent_response_content(agent_response)
+                    if not getattr(agent_response, "success", True) or not (
+                        isinstance(agent_response.output, str) and agent_response.output.strip()
+                    ):
+                        status = "error"
+                    yield {"content": content}
                     if agent_response.artifacts:
                         yield {"artifacts": agent_response.artifacts}
             except Exception as exc:
@@ -447,6 +777,7 @@ class OrchestrationFlow:
         response_required_sections: list[str] | None = None,
         original_query: str | None = None,
         resolved_entity: dict[str, Any] | None = None,
+        auth_token: str | None = None,
     ) -> dict[str, Any]:
         """Execute routing decision and return v1 response dict."""
         elapsed_ms = lambda: int((time.time() - start_time) * 1000)
@@ -500,6 +831,19 @@ class OrchestrationFlow:
                 "execution_time_ms": elapsed_ms(),
             }
 
+        if (
+            routing_result.decision == RoutingDecision.DOC_PARSING_AGENT
+            and _file_upload_missing_text(uploaded_files)
+        ):
+            return {
+                "status": "error",
+                "path": agent_name,
+                "message": _EMPTY_DOCUMENT_TEXT_MESSAGE,
+                "response": _EMPTY_DOCUMENT_TEXT_MESSAGE,
+                "execution_time_ms": elapsed_ms(),
+                "intent": intent_result.primary_intent.name,
+            }
+
         request = build_agent_request(
             query=query,
             session_id=session_id,
@@ -513,6 +857,8 @@ class OrchestrationFlow:
             response_required_sections=response_required_sections,
             original_query=original_query,
             resolved_entity=resolved_entity,
+            uploaded_files=uploaded_files,
+            auth_token=auth_token,
         )
 
         try:
@@ -532,10 +878,21 @@ class OrchestrationFlow:
                 "execution_time_ms": elapsed_ms(),
             }
 
+        content = _agent_response_content(agent_response)
+        if not getattr(agent_response, "success", True):
+            return {
+                "status": "error",
+                "path": agent_name,
+                "message": content,
+                "response": content,
+                "execution_time_ms": elapsed_ms(),
+                "intent": intent_result.primary_intent.name,
+            }
+
         return {
             "status": "success",
             "path": agent_name,
-            "response": agent_response.output,
+            "response": content,
             "execution_time_ms": elapsed_ms(),
             "intent": intent_result.primary_intent.name,
         }
