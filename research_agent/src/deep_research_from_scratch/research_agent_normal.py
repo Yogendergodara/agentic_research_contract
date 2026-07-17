@@ -31,10 +31,17 @@ from langchain_core.messages import AIMessage, HumanMessage, get_buffer_string
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 
+from deep_research_from_scratch.citation_path import build_citation_path_queries
 from deep_research_from_scratch.config import config as app_config
 from deep_research_from_scratch.domain_policy import (
     official_fallback_site_queries,
     primary_trusted_site_queries,
+)
+from deep_research_from_scratch.query_routing import parse_statute_reference
+from deep_research_from_scratch.temporal.law_selector import (
+    extract_event_date,
+    format_law_guidance,
+    select_applicable_law,
 )
 from deep_research_from_scratch.model_config import (
     ainvoke_with_retry,
@@ -676,10 +683,33 @@ TOPIC-SPECIFIC CHECKLIST — CRIMINAL PROCEDURE:
 □ Remand period: §187 BNSS / §167 CrPC — 15/60/90-day limits addressed?
 □ FIR registration obligation: §173 BNSS / §154 CrPC mandatory on cognisable offence?
 □ Charge-sheet deadline: 60 days (non-serious) / 90 days (serious) addressed?""",
+
+    "family": """\
+
+TOPIC-SPECIFIC CHECKLIST — FAMILY LAW:
+□ Identify personal law (HMA / SMA / Muslim / Christian / secular DV Act / G&W Act).
+□ Live-in maintenance: cite Velusamy / Indra Sarma framework — NOT Danial Latifi alone.
+□ Custody/visitation: Guardians and Wards Act §25 / best-interest of the child.
+□ SMA succession: Special Marriage Act §21 + Hindu Succession / Indian Succession Act mechanism.
+□ Never invent automatic grandparent visitation rights.""",
+
+    "dpdp": """\
+
+TOPIC-SPECIFIC CHECKLIST — DPDP ACT 2023:
+□ Consent = Section 6 (never Section 4).
+□ Penalties = Section 33 + Schedule (never cite §8 as the ₹250cr provision).
+□ SDF obligations = Section 10; cross-border = Section 16.
+□ Commencement: Rules notified Nov 2025; phased — do NOT say "2019 Bill only" or "not enacted".
+□ No GDPR "3% of global turnover" language.""",
 }
 
 _TOPIC_KEYWORDS: dict[str, list[str]] = {
-    "bail": ["bail", "anticipatory bail", "custody", "remand", "detention",
+    # Family/DPDP before bail so "custody"/"maintenance" do not mis-route to bail.
+    "family": ["divorce", "maintenance", "custody", "live-in", "live in relationship",
+               "matrimonial", "hindu marriage", "special marriage", "guardians and wards",
+               "domestic violence", "visitation", "grandparent", "family law"],
+    "dpdp": ["dpdp", "digital personal data", "data fiduciary", "personal data protection"],
+    "bail": ["bail", "anticipatory bail", "remand", "detention",
              "480", "437", "438", "439", "482"],
     "murder": ["murder", "culpable homicide", "302", "103 bns", "death", "life imprisonment"],
     "property": ["property", "land", "title", "possession", "transfer", "sale deed",
@@ -1399,6 +1429,8 @@ def _output_contract_from_query(query: str) -> tuple[str, str]:
         return "one_line", query.strip()
     if any(trigger in query_lower for trigger in _YES_NO_TRIGGERS):
         return "yes_no", query.strip()
+    if is_draft_request(query):
+        return _draft_contract_from_query(query), query.strip()
     word_limit = _WORD_LIMIT_RE.search(query or "")
     if word_limit:
         return f"max_words:{word_limit.group(1)}", word_limit.group(0)
@@ -1420,9 +1452,111 @@ def _output_contract_from_query(query: str) -> tuple[str, str]:
     return "default", "none"
 
 
+_DRAFT_CLAUSE_TRIGGERS = (
+    "draft a clause",
+    "draft an ",
+    "draft the clause",
+    "sample wording",
+    "sample clause",
+    "draft language",
+    "write a clause",
+    "prepare a clause",
+    "indemnification clause",
+    "indemnity clause",
+    "force majeure clause",
+    "non-compete clause",
+    "confidentiality clause",
+)
+
+_DRAFT_CHECKLIST_TRIGGERS = (
+    "checklist",
+    "due diligence list",
+    "dd checklist",
+    "diligence checklist",
+    "list of items to check",
+)
+
+
+def is_draft_request(query: str) -> bool:
+    """True when the user asked for a draft artifact (clause/checklist), not analysis."""
+    q = (query or "").lower()
+    if any(t in q for t in _DRAFT_CHECKLIST_TRIGGERS):
+        return True
+    if any(t in q for t in _DRAFT_CLAUSE_TRIGGERS):
+        return True
+    if re.search(r"\bdraft\b.+\b(clause|agreement|checklist|wording)\b", q):
+        return True
+    return False
+
+
+def _draft_contract_from_query(query: str) -> str:
+    q = (query or "").lower()
+    if any(t in q for t in _DRAFT_CHECKLIST_TRIGGERS):
+        return "checklist"
+    return "draft_clause"
+
+
+def validate_draft_deliverable(query: str, content: str) -> bool:
+    """True when the answer contains an actual draft artifact, not a pure memo."""
+    if not is_draft_request(query):
+        return True
+    text = content or ""
+    if not text.strip():
+        return False
+    q = (query or "").lower()
+    if any(t in q for t in _DRAFT_CHECKLIST_TRIGGERS) or "checklist" in q:
+        items = re.findall(r"(?m)^\s*(?:\d+[\.\)]\s+|[-*]\s+)\S+", text)
+        return len(items) >= 5
+    # Clause markers: operative shall-language or quoted draft block
+    clause_markers = (
+        r"\bshall\s+(?:indemnify|pay|notify|provide|not)\b",
+        r"\bparty\s+[ab]\b",
+        r"```",
+        r"(?m)^\"{3,}",
+        r"\bindemnif(?:y|ies|ication)\b.+\bshall\b",
+        r"\bforce\s+majeure\b.+\bshall\b",
+    )
+    return any(re.search(p, text, re.IGNORECASE | re.DOTALL) for p in clause_markers)
+
+
+_DRAFT_ANSWER_PROMPT = """\
+You are Nyaya AI drafting an Indian legal document artifact. You are not a lawyer.
+
+Research brief:
+{brief}
+
+Retrieved sources and findings:
+{findings}
+
+Date: {date}
+
+TASK TYPE: DRAFT — not analysis.
+The user asked for a produceable document (clause text or checklist), NOT a legal memo.
+
+MANDATORY OUTPUT RULES:
+1. Lead with the draft artifact itself (clause wording OR numbered checklist items).
+2. If drafting a clause: produce complete operative clause language a lawyer could paste
+   into an agreement. Use clear "shall" / "Party A / Party B" structure.
+3. If drafting a checklist: produce at least 8 numbered actionable items, each a concrete
+   diligence/compliance step. No memo section headers.
+4. Optionally add at most 2 short notes AFTER the draft (assumptions / verify points).
+5. FORBIDDEN: "## Direct Answer", "## Next Steps", "## Key Authorities", "## Analysis",
+   Topic Snapshot, Table of Authorities, doctrine-only discussion without draft text.
+6. End with: This is AI-assisted legal research — consult a qualified Indian lawyer
+   before using this draft in a real transaction.
+
+If sources are thin, still produce a grounded draft with "[verify against governing law]"
+markers — never refuse by writing only analysis.
+"""
+
+
 def _intent_from_query(query: str) -> str:
     """Best-effort intent label for isolated fallback briefs."""
     query_lower = (query or "").lower()
+    if is_draft_request(query):
+        if any(t in query_lower for t in _DRAFT_CHECKLIST_TRIGGERS):
+            return "draft_checklist"
+        return "draft_clause"
     if any(trigger in query_lower for trigger in _YES_NO_TRIGGERS):
         return "yes_no"
     if any(trigger in query_lower for trigger in ("compare", "difference between", " versus ", " vs ")):
@@ -1550,7 +1684,6 @@ async def _finalize_normal_answer(
 
     content = strip_fabricated_institutions(content)
     content = ensure_quote_honesty_label(query, content)
-    content = guard_citation_scope(brief, query, content)
     content = await _repair_list_if_needed(content)
     content = await _repair_content_gaps_if_needed(content)
 
@@ -1558,7 +1691,16 @@ async def _finalize_normal_answer(
         content = _flag_foreign_law(content, citable)
 
     content = _sanitize_response(content)
-    content = sanitize_output(content)
+    from deep_research_from_scratch.citation_assembly import assemble_citations
+
+    content = assemble_citations(
+        content,
+        citable or [],
+        query=user_query or query,
+        brief=brief,
+        retrieval_mode=1,
+        skip_toa=_has_hard_short_format_override(user_query or query),
+    )
     content = _fix_numbered_list_gaps(content)
     content = _check_numbered_list_content(content)
     content = _apply_truncation_guard(content)
@@ -1865,6 +2007,21 @@ def write_normal_research_brief(state: AgentState, config: RunnableConfig) -> di
         brief_text = _append_persona_to_brief(brief_text, persona)
     retrieval_mode = resolve_retrieval_mode(brief_text, latest_user_text)
 
+    # Temporal applicable-law guidance (IPC/CrPC/IEA ↔ BNS/BNSS/BSA). Appended
+    # after retrieval-mode resolution so the guidance text cannot shift the
+    # parsed mode. Deterministic — no LLM call.
+    applicable_laws = None
+    try:
+        resolved = state.get("resolved_entity")
+        event_date = extract_event_date(brief_text, latest_user_text, resolved)
+        domain = getattr(resolved, "domain", None) or "criminal"
+        applicable_laws = select_applicable_law(event_date, domain)
+        law_guidance = format_law_guidance(applicable_laws, latest_user_text)
+        if law_guidance:
+            brief_text = f"{brief_text}\n\n{law_guidance}"
+    except Exception:  # noqa: BLE001
+        logger.warning("temporal law guidance failed", exc_info=True)
+
     try:
         from deep_research_from_scratch.context_audit import log_context_before_generation
 
@@ -1882,6 +2039,7 @@ def write_normal_research_brief(state: AgentState, config: RunnableConfig) -> di
     return {
         "research_brief": brief_text,
         "retrieval_mode": retrieval_mode,
+        "applicable_laws": applicable_laws,
         "active_persona": persona or state.get("active_persona") or "",
         "supervisor_messages": [HumanMessage(content=f"{brief_text}.")],
         "turn_retrieved_sources": [],
@@ -1933,6 +2091,17 @@ async def normal_researcher(state: AgentState, config: RunnableConfig) -> dict:
         brief=brief,
         max_queries=max_queries,
     )
+
+    # Citation path — when the user cites a specific provision, deterministic
+    # bare-act queries run first and ride on top of the cap so the planner's
+    # queries still get their slots.
+    user_query_text = _latest_user_query(state)
+    statute_ref = parse_statute_reference(user_query_text) or parse_statute_reference(brief)
+    citation_queries = build_citation_path_queries(user_query_text, brief)
+    if citation_queries:
+        lowered = {q.lower() for q in citation_queries}
+        queries = citation_queries + [q for q in queries if q.lower() not in lowered]
+        logger.info("normal_researcher citation path active: %s", citation_queries)
     try:
         from deep_research_from_scratch.context_audit import log_context_before_generation
 
@@ -1971,13 +2140,16 @@ async def normal_researcher(state: AgentState, config: RunnableConfig) -> dict:
     def _fetch_rank(src: RetrievedSource) -> tuple:
         url_lower = (src.url or "").lower()
         is_search = 1 if _is_search_page(src.url) else 0
+        # When the query cites a specific provision, the official bare-act
+        # page is the single most important fetch — rank it first.
+        is_bare_act = 0 if (statute_ref and "indiacode.nic.in" in url_lower) else 1
         is_sc = 0 if any(d in url_lower for d in (
             "digiscr.sci.gov.in", "main.sci.gov.in", "sci.gov.in"
         )) else 1
         tier_rank = {"primary": 0, "secondary": 1, "unknown": 2}.get(
             src.authority_tier, 2
         )
-        return (is_search, is_sc, tier_rank)
+        return (is_search, is_bare_act, is_sc, tier_rank)
 
     def _select_fetch_candidates(
         candidates: list[RetrievedSource], *, limit: int
@@ -1985,7 +2157,11 @@ async def normal_researcher(state: AgentState, config: RunnableConfig) -> dict:
         """Reserve the top-ranked unfetched URLs against the global fetch budget."""
         nonlocal fetch_count, fetch_attempts
         selected: list[RetrievedSource] = []
-        for src in sorted(candidates, key=_fetch_rank)[:limit]:
+        # limit counts NEW picks: already-fetched/blocked candidates must not
+        # consume slots, or duplicate high-ranked URLs starve later waves.
+        for src in sorted(candidates, key=_fetch_rank):
+            if len(selected) >= limit:
+                break
             # fetch_count is refunded when a fetch comes back blocked/thin so a
             # retry wave can try the next candidate; fetch_attempts is the hard
             # ceiling that keeps the refund loop bounded.
@@ -2271,7 +2447,12 @@ async def generate_normal_answer(state: AgentState, config: RunnableConfig) -> d
     user_query_cache = _latest_user_query(state)
     session_id = get_session_id(config)
     if is_rate_or_fee_query(user_query_cache):
-        cached = get_cached_answer(session_id, user_query_cache)
+        turn_corpus = corpus_text_from_sources(
+            list(state.get("turn_retrieved_sources") or [])
+        )
+        cached = get_cached_answer(
+            session_id, user_query_cache, corpus=turn_corpus
+        )
         if cached:
             group_end("analyze", "Cached rate/fee answer")
             group_start("write", "Reusing validated answer", "write")
@@ -2348,8 +2529,7 @@ async def generate_normal_answer(state: AgentState, config: RunnableConfig) -> d
     if not citable:
         from deep_research_from_scratch.numeric_authority import is_rate_or_fee_query
 
-        # Snippet rescue disabled for rate/fee queries — figures must come from
-        # fetched schedule text, not unverified snippets.
+        # For non-rate queries: general snippet rescue from any usable source.
         if not is_rate_or_fee_query(user_query_early or ""):
             relaxed = filter_citable_sources(
                 merged, min_trust_score=0, min_relevance_score=0, require_usable=False
@@ -2365,6 +2545,31 @@ async def generate_normal_answer(state: AgentState, config: RunnableConfig) -> d
                     len(snippet_rescue),
                 )
                 citable = snippet_rescue
+        else:
+            # Rate/fee rescue: ground ONLY on PRIMARY authoritative-domain sources
+            # (eGazette, court sites, indiacode, RBI, Indian Kanoon) even when the
+            # page failed to fully fetch this turn (court PDFs / bot walls make
+            # fetch flaky, so runs oscillate between "2 fetched → cited" and
+            # "1 fetched → citable empty → Schedule not retrieved"). Their snippets
+            # are authoritative enough to cite; enforce_numeric_authority still
+            # validates every figure against the corpus and tags unsupported ones,
+            # so a wrong/absent figure is never stated as fact. General (non-primary)
+            # snippets stay excluded for rate/fee — only trusted schedule domains.
+            primary_rescue = [
+                s
+                for s in merged
+                if s.authority_tier == "primary" and (s.excerpt or "").strip()
+            ]
+            if user_query_early and primary_rescue:
+                primary_rescue = filter_sources_by_citation_domain(
+                    user_query_early, primary_rescue
+                )
+            if primary_rescue:
+                logger.info(
+                    "normal answer: rate/fee primary-domain rescue with %d sources",
+                    len(primary_rescue),
+                )
+                citable = primary_rescue
 
     # Count how many sources have full text fetched (not just snippets)
     fetched_count = sum(1 for s in citable if s.fetched)
@@ -2515,17 +2720,27 @@ async def generate_normal_answer(state: AgentState, config: RunnableConfig) -> d
     # Inject the topic-specific checklist (Point 8) so the writer verifies
     # topic-critical points the generic prompt cannot anticipate.
     topic_checklist = _get_topic_checklist(brief)
+    user_query_for_prompt = _latest_user_query(state)
 
-    prompt = _ANSWER_PROMPT.format(
-        brief=brief,
-        findings=findings,
-        source_registry=source_registry,
-        date=get_today_str(),
-        topic_checklist=topic_checklist,
-    ) + adequacy_warning
+    if is_draft_request(user_query_for_prompt) or "USER_INTENT: draft" in (brief or "").lower():
+        prompt = _DRAFT_ANSWER_PROMPT.format(
+            brief=brief,
+            findings=findings,
+            date=get_today_str(),
+        ) + adequacy_warning
+        write_label = "Writing draft artifact"
+    else:
+        prompt = _ANSWER_PROMPT.format(
+            brief=brief,
+            findings=findings,
+            source_registry=source_registry,
+            date=get_today_str(),
+            topic_checklist=topic_checklist,
+        ) + adequacy_warning
+        write_label = "Writing legal answer"
 
     group_end("analyze", "Analysis complete")
-    group_start("write", "Writing legal answer", "write")
+    group_start("write", write_label, "write")
     emit_think_step("write", f"Structuring answer with {len(citable)} sources")
 
     try:
@@ -2622,7 +2837,31 @@ async def generate_normal_answer(state: AgentState, config: RunnableConfig) -> d
 
     content = strip_fabricated_institutions(content)
     content = ensure_quote_honesty_label(user_query, content)
-    content = guard_citation_scope(brief, user_query, content)
+
+    # Draft-vs-explain: if user asked for a clause/checklist and we got a memo,
+    # regenerate once on the dedicated draft prompt.
+    if is_draft_request(user_query) and not validate_draft_deliverable(user_query, content):
+        logger.warning("draft deliverable missing — regenerating with draft prompt")
+        try:
+            draft_prompt = _DRAFT_ANSWER_PROMPT.format(
+                brief=brief,
+                findings=findings if findings and findings != "No findings." else (
+                    "Produce a grounded draft from established Indian commercial practice; "
+                    "mark unverified statutory references."
+                ),
+                date=get_today_str(),
+            )
+            draft_resp = await ainvoke_with_retry(
+                _get_answer_model(2),
+                [HumanMessage(content=draft_prompt)],
+            )
+            drafted = str(getattr(draft_resp, "content", "") or "").strip()
+            if drafted and validate_draft_deliverable(user_query, drafted):
+                content = drafted
+            elif drafted:
+                content = drafted
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("draft regeneration failed: %s", exc)
 
     # Leading-case post-write: if corpus still lacks the case, disclose; if corpus
     # has it but answer omits it, append retrieval note / fail soft.
@@ -2670,33 +2909,6 @@ async def generate_normal_answer(state: AgentState, config: RunnableConfig) -> d
     # Strip HTML tags, scraper metadata artifacts, and encoding noise before ToA append.
     content = _sanitize_response(content)
 
-    # Append cited sources — skip for hard short-format overrides (one line / yes-no).
-    if not _has_hard_short_format_override(user_query):
-        body_cited = sorted(cited_source_indices(content))
-        pre_toa_citable = list(citable)
-        content = _append_sources_section(
-            content, citable, retrieval_mode, query=user_query
-        )
-        content = linkify_citations(content, citable, query=user_query)
-        # Final ToA titles: re-parse sources section lines after append
-        final_toa: list[RetrievedSource] = []
-        for index, src in enumerate(pre_toa_citable, 1):
-            if index in body_cited:
-                final_toa.append(src)
-        from deep_research_from_scratch.citation_domain import source_passes_citation_domain
-
-        final_toa = [
-            s for s in final_toa if source_passes_citation_domain(user_query, s)
-        ]
-        log_citation_retrieval(
-            query=user_query,
-            conversation_id=str(state.get("conversation_id") or ""),
-            citation_candidates=pre_toa_citable,
-            final_citations_used=final_toa,
-            body_cited_indices=body_cited,
-            extra={"stage": "generate_normal_answer"},
-        )
-
     validation_state = {
         **state,
         "final_report": content,
@@ -2707,18 +2919,31 @@ async def generate_normal_answer(state: AgentState, config: RunnableConfig) -> d
     content = sanitize_validated_report(content, claims, metrics, None)
 
     content = _flag_foreign_law(content, citable)
-    content = sanitize_output(content)
+
+    # Unified citation assembly (guard + domain scrub + ToA + grounding + numeric)
+    from deep_research_from_scratch.citation_assembly import assemble_citations
+
+    content = assemble_citations(
+        content,
+        citable,
+        query=user_query,
+        brief=brief,
+        retrieval_mode=retrieval_mode,
+        conversation_id=str(state.get("conversation_id") or get_session_id(config) or ""),
+        skip_toa=_has_hard_short_format_override(user_query),
+    )
+
     content = _fix_numbered_list_gaps(content)
     content = _check_numbered_list_content(content)
     content = _apply_truncation_guard(content)
     content = enforce_format_instruction(content, user_query)
 
-    # Fail-closed numeric authority for rate/fee answers.
+    # Cache only when figures are corpus-supported (or already UNVERIFIED).
     corpus = corpus_text_from_sources(citable)
     content, numeric_ok = enforce_numeric_authority(
         content, corpus, query=user_query
     )
-    if numeric_ok and is_rate_or_fee_query(user_query):
+    if is_rate_or_fee_query(user_query):
         store_cached_answer(get_session_id(config), user_query, content)
 
     record_transcript(get_session_id(config), "assistant", content, config)
