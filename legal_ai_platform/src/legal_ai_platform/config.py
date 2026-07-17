@@ -26,6 +26,9 @@ class PlatformSettings(BaseSettings):
     document_server_url: str = "http://localhost:8003"
     document_timeout_seconds: float = 60.0
     document_max_retries: int = 3
+    reasoning_server_url: str = "http://localhost:8004"
+    reasoning_timeout_seconds: float = 120.0
+    reasoning_max_retries: int = 2
     legal_search_backend: str = "custom"
     # Upper bound on a single agent run. 45 s enforces the <30 s target with margin.
     agent_timeout_seconds: float = 45.0

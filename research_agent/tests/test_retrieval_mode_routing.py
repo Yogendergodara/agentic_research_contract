@@ -8,19 +8,19 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 
-from deep_research_from_scratch.research_agent_full import route_after_deep_brief
-from deep_research_from_scratch.research_agent_normal import (
+from research_agent.research_agent_full import route_after_deep_brief
+from research_agent.research_agent_normal import (
     _route_after_brief,
     generate_normal_answer,
     normal_researcher,
 )
-from deep_research_from_scratch.retrieval_mode import (
+from research_agent.retrieval_mode import (
     infer_retrieval_mode_fallback,
     parse_retrieval_mode,
     resolve_retrieval_mode,
 )
-from deep_research_from_scratch.source_registry import RetrievedSource
-from deep_research_from_scratch.state_scope import AgentState
+from research_agent.source_registry import RetrievedSource
+from research_agent.state_scope import AgentState
 
 _TEMPLATE_MARKERS = (
     "Topic Snapshot",
@@ -142,11 +142,11 @@ async def test_mode1_generate_normal_answer_no_search():
     )
 
     with patch(
-        "deep_research_from_scratch.research_agent_normal.ainvoke_with_retry",
+        "research_agent.research_agent_normal.ainvoke_with_retry",
         new=AsyncMock(return_value=mock_response),
     ) as mock_llm:
         with patch(
-            "deep_research_from_scratch.research_agent_normal.get_retrieval_client"
+            "research_agent.research_agent_normal.get_retrieval_client"
         ) as mock_client_factory:
             result = await generate_normal_answer(state, config={"configurable": {"thread_id": "t1"}})
 
@@ -176,7 +176,7 @@ async def test_mode1_section_306_no_template():
     )
 
     with patch(
-        "deep_research_from_scratch.research_agent_normal.ainvoke_with_retry",
+        "research_agent.research_agent_normal.ainvoke_with_retry",
         new=AsyncMock(return_value=mock_response),
     ):
         result = await generate_normal_answer(state, config={"configurable": {"thread_id": "t2"}})
@@ -214,11 +214,11 @@ async def test_mode2_caps_search_calls():
     )
 
     with patch(
-        "deep_research_from_scratch.research_agent_normal.get_retrieval_client",
+        "research_agent.research_agent_normal.get_retrieval_client",
         return_value=mock_client,
     ):
         with patch(
-            "deep_research_from_scratch.research_agent_normal.ainvoke_with_retry",
+            "research_agent.research_agent_normal.ainvoke_with_retry",
             new=AsyncMock(return_value=planner_response),
         ):
             await normal_researcher(state, config={"configurable": {"thread_id": "t3"}})
@@ -256,11 +256,11 @@ async def test_mode3_runs_full_search_budget():
     )
 
     with patch(
-        "deep_research_from_scratch.research_agent_normal.get_retrieval_client",
+        "research_agent.research_agent_normal.get_retrieval_client",
         return_value=mock_client,
     ):
         with patch(
-            "deep_research_from_scratch.research_agent_normal.ainvoke_with_retry",
+            "research_agent.research_agent_normal.ainvoke_with_retry",
             new=AsyncMock(return_value=planner_response),
         ):
             await normal_researcher(state, config={"configurable": {"thread_id": "t4"}})
@@ -294,7 +294,7 @@ async def test_mode1_latency_under_threshold():
     mock_response.content = "Short contract definition. Disclaimer follows."
 
     with patch(
-        "deep_research_from_scratch.research_agent_normal.ainvoke_with_retry",
+        "research_agent.research_agent_normal.ainvoke_with_retry",
         new=AsyncMock(return_value=mock_response),
     ):
         start = time.perf_counter()
@@ -346,7 +346,7 @@ async def test_format_isolation_mode1_then_mode3():
             yield chunk
 
     with patch(
-        "deep_research_from_scratch.research_agent_normal.ainvoke_with_retry",
+        "research_agent.research_agent_normal.ainvoke_with_retry",
         new=AsyncMock(return_value=r1),
     ):
         out1 = await generate_normal_answer(mode1_state, config={"configurable": {"thread_id": "t6"}})
@@ -354,16 +354,16 @@ async def test_format_isolation_mode1_then_mode3():
     _assert_no_template(out1["final_report"])
 
     with patch(
-        "deep_research_from_scratch.research_agent_normal.astream_with_retry",
+        "research_agent.research_agent_normal.astream_with_retry",
         new=fake_stream,
     ), patch(
-        "deep_research_from_scratch.research_agent_normal.run_pre_write_validation",
+        "research_agent.research_agent_normal.run_pre_write_validation",
         return_value={"retrieved_sources": [primary], "source_validations": []},
     ), patch(
-        "deep_research_from_scratch.research_agent_normal.run_post_write_validation",
+        "research_agent.research_agent_normal.run_post_write_validation",
         return_value=([], None, None),
     ), patch(
-        "deep_research_from_scratch.research_agent_normal._normal_deterministic_checks",
+        "research_agent.research_agent_normal._normal_deterministic_checks",
         return_value={"passed": True},
     ):
         out3 = await generate_normal_answer(
@@ -400,11 +400,11 @@ async def test_normal_researcher_reports_one_round_on_successful_search():
     planner_response.content = "foreign award enforcement India section 48"
 
     with patch(
-        "deep_research_from_scratch.research_agent_normal.get_retrieval_client",
+        "research_agent.research_agent_normal.get_retrieval_client",
         return_value=mock_client,
     ):
         with patch(
-            "deep_research_from_scratch.research_agent_normal.ainvoke_with_retry",
+            "research_agent.research_agent_normal.ainvoke_with_retry",
             new=AsyncMock(return_value=planner_response),
         ):
             result = await normal_researcher(
@@ -430,11 +430,11 @@ async def test_normal_researcher_counts_fallback_rounds_when_searches_empty():
     planner_response.content = "obscure legal topic"
 
     with patch(
-        "deep_research_from_scratch.research_agent_normal.get_retrieval_client",
+        "research_agent.research_agent_normal.get_retrieval_client",
         return_value=mock_client,
     ):
         with patch(
-            "deep_research_from_scratch.research_agent_normal.ainvoke_with_retry",
+            "research_agent.research_agent_normal.ainvoke_with_retry",
             new=AsyncMock(return_value=planner_response),
         ):
             result = await normal_researcher(
@@ -477,11 +477,11 @@ async def test_site_restricted_search_broadens_when_empty():
     planner_response.content = 'site:indiacode.nic.in "Negotiable Instruments Act" Section 138'
 
     with patch(
-        "deep_research_from_scratch.research_agent_normal.get_retrieval_client",
+        "research_agent.research_agent_normal.get_retrieval_client",
         return_value=mock_client,
     ):
         with patch(
-            "deep_research_from_scratch.research_agent_normal.ainvoke_with_retry",
+            "research_agent.research_agent_normal.ainvoke_with_retry",
             new=AsyncMock(return_value=planner_response),
         ):
             result = await normal_researcher(
@@ -552,11 +552,11 @@ async def test_second_fetch_wave_routes_around_blocked_host():
     planner_response.content = "Negotiable Instruments Act Section 138 text"
 
     with patch(
-        "deep_research_from_scratch.research_agent_normal.get_retrieval_client",
+        "research_agent.research_agent_normal.get_retrieval_client",
         return_value=mock_client,
     ):
         with patch(
-            "deep_research_from_scratch.research_agent_normal.ainvoke_with_retry",
+            "research_agent.research_agent_normal.ainvoke_with_retry",
             new=AsyncMock(return_value=planner_response),
         ):
             result = await normal_researcher(
@@ -613,11 +613,11 @@ async def test_snippet_sources_ground_answer_instead_of_knowledge_fallback():
         yield mock_response
 
     with patch(
-        "deep_research_from_scratch.research_agent_normal.ainvoke_with_retry",
+        "research_agent.research_agent_normal.ainvoke_with_retry",
         new=AsyncMock(return_value=mock_response),
     ):
         with patch(
-            "deep_research_from_scratch.research_agent_normal.astream_with_retry",
+            "research_agent.research_agent_normal.astream_with_retry",
             new=_fake_stream,
         ):
             result = await generate_normal_answer(

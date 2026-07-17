@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any, Protocol
 
 from legal_ai_platform.session.memory_postgres import PostgresMemoryStore
@@ -148,7 +149,10 @@ class MemoryBridge:
             matter=matter,
         )
         if self._postgres_store is not None:
-            batch = self._postgres_store.search(tenant_id, queries, limit=self._max_hits)
+            # Sync SQLAlchemy call — offload so it doesn't block the event loop.
+            batch = await asyncio.to_thread(
+                self._postgres_store.search, tenant_id, queries, limit=self._max_hits
+            )
             for item in batch:
                 key = item.get("name") or (item.get("content", "")[:80])
                 if key in seen:
@@ -191,7 +195,9 @@ class MemoryBridge:
         title, body, hook = payload
         try:
             if self._postgres_store is not None:
-                result = self._postgres_store.save(
+                # Sync SQLAlchemy call — offload so it doesn't block the event loop.
+                result = await asyncio.to_thread(
+                    self._postgres_store.save,
                     title=title,
                     content=body,
                     hook=hook,

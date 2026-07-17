@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from langchain_core.messages import AIMessage, HumanMessage
 
-from deep_research_from_scratch.brief_isolation import append_topic_isolation_to_brief
-from deep_research_from_scratch.citation_guard import guard_citation_scope
-from deep_research_from_scratch.topic_validation import (
+from research_agent.brief_isolation import append_topic_isolation_to_brief
+from research_agent.citation_guard import guard_citation_scope
+from research_agent.topic_validation import (
     enforce_new_topic_brief,
     extract_topic_lock,
     is_self_contained_new_topic,

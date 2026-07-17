@@ -15,6 +15,8 @@ public interface ResearchSessionRepository extends JpaRepository<ResearchSession
 
     Page<ResearchSession> findAllByUserOrderByCreatedAtDesc(User user, Pageable pageable);
 
+    Page<ResearchSession> findAllByUserAndArchivedOrderByPinnedDescCreatedAtDesc(User user, boolean archived, Pageable pageable);
+
     Page<ResearchSession> findAllByTenantIdOrderByCreatedAtDesc(String tenantId, Pageable pageable);
 
     Optional<ResearchSession> findByIdAndUser(String id, User user);

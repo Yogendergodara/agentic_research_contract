@@ -6,8 +6,8 @@ import argparse
 import shutil
 from pathlib import Path
 
-from deep_research_from_scratch.memory_namespace import MemoryNamespace, resolve_memory_paths
-from deep_research_from_scratch.memory_tools import get_memory_root
+from research_agent.memory_namespace import MemoryNamespace, resolve_memory_paths
+from research_agent.memory_tools import get_memory_root
 
 
 def migrate_memory_root(memory_root: Path) -> int:

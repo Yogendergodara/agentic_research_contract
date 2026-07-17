@@ -266,7 +266,7 @@ export function AgentProgress({
       <div className="mt-3 overflow-hidden rounded-lg border border-blue-500/30 bg-blue-500/5">
         <div className="flex items-center gap-2 px-3 py-2.5 text-[13px]">
           <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" />
-          <span className="font-medium text-foreground">Starting research…</span>
+          <span className="font-medium text-foreground">Preparing your request…</span>
         </div>
       </div>
     );

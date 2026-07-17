@@ -93,7 +93,9 @@ class DocumentMCPClient(BaseMCPClient):
         payload["metadata"] = {**(payload.get("metadata") or {}), "categories": []}
         async with self._acquire_client() as client:
             response = await client.post(
-                f"{self.base_url}/tools/search_policy_by_categories", json=payload
+                f"{self.base_url}/tools/search_policy_by_categories",
+                json=payload,
+                headers=self._request_headers(),
             )
         if response.status_code >= 400:
             body = (response.text or "").lower()
@@ -124,7 +126,9 @@ class DocumentMCPClient(BaseMCPClient):
     async def get_section(self, request: GetSectionRequest) -> IndexedChunk | None:
         url = f"{self.base_url}/tools/get_section"
         async with self._acquire_client() as client:
-            response = await client.post(url, json=request.model_dump(mode="json"))
+            response = await client.post(
+                url, json=request.model_dump(mode="json"), headers=self._request_headers()
+            )
             if response.status_code == 404:
                 return None
             response.raise_for_status()

@@ -13,15 +13,17 @@ import {
   Sparkles,
   Activity,
   Workflow,
+  MessageSquare,
   ArrowRight,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { listSessions, type SessionSummary } from "@/lib/api/sessions";
 
 type Action = {
   id: string;
   label: string;
   hint?: string;
-  group: "Research" | "Draft" | "Review" | "Matters" | "Tools";
+  group: "Chats" | "Research" | "Draft" | "Review" | "Matters" | "Tools";
   icon: typeof Search;
   run: (nav: ReturnType<typeof useNavigate>) => void;
 };
@@ -50,10 +52,18 @@ const ACTIONS: Action[] = [
   { id: "deep", label: "Deep Research mode", group: "Tools", icon: Sparkles, run: (n) => n({ to: "/research", search: { q: "Run a deep research brief on cross-border data transfer obligations", deep: 1 } as never }) },
 ];
 
+function formatChatDate(iso: string | null): string | undefined {
+  if (!iso) return undefined;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return undefined;
+  return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
 export function CommandPalette() {
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState("");
   const [active, setActive] = useState(0);
+  const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const navigate = useNavigate();
 
   useEffect(() => {
@@ -71,13 +81,35 @@ export function CommandPalette() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  // Refresh the searchable chat list each time the palette opens.
+  useEffect(() => {
+    if (!open) return;
+    void listSessions(0, 100).then(setSessions);
+  }, [open]);
+
+  const chatActions = useMemo<Action[]>(
+    () =>
+      sessions.map((s) => ({
+        id: `chat:${s.id}`,
+        label: s.title,
+        hint: formatChatDate(s.createdAt),
+        group: "Chats",
+        icon: MessageSquare,
+        run: (n) => n({ to: "/research", search: { sessionId: s.id } as never }),
+      })),
+    [sessions],
+  );
+
   const filtered = useMemo(() => {
     const s = q.trim().toLowerCase();
-    if (!s) return ACTIONS;
-    return ACTIONS.filter(
-      (a) => a.label.toLowerCase().includes(s) || a.group.toLowerCase().includes(s) || (a.hint ?? "").toLowerCase().includes(s),
-    );
-  }, [q]);
+    // No query: quick actions plus a few recent chats for discoverability.
+    if (!s) return [...chatActions.slice(0, 5), ...ACTIONS];
+    const match = (a: Action) =>
+      a.label.toLowerCase().includes(s) ||
+      a.group.toLowerCase().includes(s) ||
+      (a.hint ?? "").toLowerCase().includes(s);
+    return [...chatActions.filter(match), ...ACTIONS.filter(match)];
+  }, [q, chatActions]);
 
   const grouped = useMemo(() => {
     const map = new Map<string, Action[]>();
@@ -123,7 +155,7 @@ export function CommandPalette() {
               else if (e.key === "ArrowUp") { e.preventDefault(); move(-1); }
               else if (e.key === "Enter") { e.preventDefault(); execute(); }
             }}
-            placeholder="Type a command or search… (research, draft, review, agents)"
+            placeholder="Search chats or type a command… (research, draft, review)"
             className="flex-1 bg-transparent py-3.5 text-[14px] text-foreground placeholder:text-muted-foreground/70 focus:outline-none"
           />
           <kbd className="rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">ESC</kbd>

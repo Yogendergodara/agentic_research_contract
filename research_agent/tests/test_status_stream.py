@@ -9,8 +9,8 @@ from langgraph.config import get_stream_writer
 from langgraph.graph import END, START, StateGraph
 from typing_extensions import TypedDict
 
-import deep_research_from_scratch.status_stream as status_stream
-from deep_research_from_scratch.status_stream import astream_with_progress
+import research_agent.status_stream as status_stream
+from research_agent.status_stream import astream_with_progress
 
 
 class _State(TypedDict):

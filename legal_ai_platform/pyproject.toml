@@ -16,8 +16,8 @@ dependencies = [
     "bcrypt>=4.0.0",
     "sqlalchemy>=2.0.0",
     "email-validator>=2.0.0",
-    # deep_research_from_scratch, document-core, review-agent: sibling packages,
-    # installed editable by Legal ai/scripts/start_legal_ai_platform.ps1.
+    # research_agent, document-core, review-agent: sibling packages,
+    # installed editable by infra/scripts/start_legal_ai_platform.ps1.
     # Not listed here — pip resolves file:../ paths incorrectly when installing from repo root.
 ]
 

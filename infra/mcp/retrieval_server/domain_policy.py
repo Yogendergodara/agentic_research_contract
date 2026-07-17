@@ -1,7 +1,7 @@
 """Trusted / restricted / official-fallback domain policy for legal retrieval.
 
 Keep in sync with
-research_agent/src/deep_research_from_scratch/domain_policy.py
+research_agent/src/research_agent/domain_policy.py
 """
 
 from __future__ import annotations

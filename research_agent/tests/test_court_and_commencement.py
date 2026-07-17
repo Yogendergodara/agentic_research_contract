@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from deep_research_from_scratch.source_registry import RetrievedSource
-from deep_research_from_scratch.validation.commencement import (
+from research_agent.source_registry import RetrievedSource
+from research_agent.validation.commencement import (
     annotate_commencement_status,
     check_commencement_claims,
     extract_source_commencement_date,
 )
-from deep_research_from_scratch.validation.court_consistency import (
+from research_agent.validation.court_consistency import (
     annotate_court_levels,
     court_level_by_index,
     detect_court_contradictions,

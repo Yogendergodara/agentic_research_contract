@@ -10,7 +10,7 @@ from langchain_core.messages import (
     ToolMessage,
 )
 
-from deep_research_from_scratch.memory_tools import (
+from research_agent.memory_tools import (
     RecencyWeightedMemoryIndex,
     _safe_compaction_cut,
     build_session_context,
@@ -189,7 +189,7 @@ def test_retrieve_recent_turns_only(configure_test_memory_dir):
             config={"configurable": {"thread_id": session_id}},
         )
 
-    from deep_research_from_scratch.memory_tools import load_transcript
+    from research_agent.memory_tools import load_transcript
 
     transcript = load_transcript(session_id)
     recent = retrieve_recent_turns_only(transcript, k_recent=3)

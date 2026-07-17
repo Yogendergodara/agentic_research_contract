@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from deep_research_from_scratch.temporal.law_selector import (
+from research_agent.temporal.law_selector import (
     extract_event_date,
     select_applicable_law,
 )
-from deep_research_from_scratch.validation.models import ResolvedEntity
+from research_agent.validation.models import ResolvedEntity
 
 
 def test_pune_porsche_applies_ipc_not_bns():

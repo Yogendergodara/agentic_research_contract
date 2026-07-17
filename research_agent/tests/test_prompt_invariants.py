@@ -8,14 +8,14 @@ prompts that reach the writer and researcher models.
 
 import re
 
-from deep_research_from_scratch.prompts import (
+from research_agent.prompts import (
     CITATION_SCOPE_BLOCK,
     FORMAT_SELF_CHECK_BLOCK,
     RESPONSE_FORMAT_PROMPT_BLOCK,
     final_report_generation_prompt,
     research_agent_prompt,
 )
-from deep_research_from_scratch.research_agent_normal import (
+from research_agent.research_agent_normal import (
     _ANSWER_PROMPT,
     _MODE1_ANSWER_PROMPT,
     _log_normal_caveats,

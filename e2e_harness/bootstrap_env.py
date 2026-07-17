@@ -143,10 +143,6 @@ def apply_golden_llm_profile_defaults() -> None:
         os.environ["LLM_RATE_LIMIT_PROFILE"] = "mistral_conservative"
     else:
         os.environ.setdefault("LLM_RATE_LIMIT_PROFILE", "mistral_conservative")
-    if provider in {"mistralai", "mistral"}:
-        os.environ.setdefault("MISTRAL_RATE_LIMIT_ENABLED", "true")
-        os.environ.setdefault("MISTRAL_RATE_LIMIT_PER_SECOND", "1")
-        os.environ.setdefault("MISTRAL_RATE_LIMIT_PER_MINUTE", "15")
 
 
 def apply_golden_review_defaults() -> None:
@@ -208,7 +204,6 @@ def setup_pythonpath() -> None:
         str(legal / "review" / "review_agent"),
         str(legal / "infra"),
         str(legal / "e2e_harness"),
-        str(legal / "mistral_rate_limit"),
     ]
     existing = os.environ.get("PYTHONPATH", "")
     parts = [p for p in paths + ([existing] if existing else []) if p]

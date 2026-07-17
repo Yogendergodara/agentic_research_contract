@@ -4,15 +4,15 @@ from __future__ import annotations
 
 import pytest
 
-from deep_research_from_scratch.entity_resolution.knowledge_base import get_knowledge_base
+from research_agent.entity_resolution.knowledge_base import get_knowledge_base
 import asyncio
 from types import SimpleNamespace
 
-from deep_research_from_scratch.entity_resolution.resolver import (
+from research_agent.entity_resolution.resolver import (
     _verify_via_retrieval,
     resolve_entity_sync,
 )
-from deep_research_from_scratch.validation.models import ResolvedEntity
+from research_agent.validation.models import ResolvedEntity
 
 
 def test_kb_ram_rahim():

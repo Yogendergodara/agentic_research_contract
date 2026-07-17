@@ -140,6 +140,8 @@ export function streamChat(
             if (parsed["event"] === "intent_detected") {
               onProgress?.({
                 event: "sub_step",
+                group_id: "prepare",
+                sub_icon: "think",
                 sub_text: `Intent: ${String(parsed["intent"] ?? "unknown")}`,
               });
               continue;
@@ -148,6 +150,8 @@ export function streamChat(
               const agent = parsed["agent"] ?? parsed["decision"];
               onProgress?.({
                 event: "sub_step",
+                group_id: "prepare",
+                sub_icon: "think",
                 sub_text: `Routing to ${String(agent ?? "agent")}`,
               });
               continue;

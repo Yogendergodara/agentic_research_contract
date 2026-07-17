@@ -19,6 +19,7 @@ import {
 } from "@/lib/mock-data";
 import { cn } from "@/lib/utils";
 import { ProjectMenu } from "@/components/project-menu";
+import { ShortcutHint } from "@/components/shortcut-hint";
 import { streamChat, type Source, type ResearchArtifacts, type AgentProgressEvent } from "@/lib/api/chat";
 import { AgentProgress } from "@/components/AgentProgress";
 import { listSessions, getSessionMessages, exportSession, updateTitle, deleteMessagesFrom, type SessionSummary } from "@/lib/api/sessions";
@@ -1242,11 +1243,14 @@ function Research() {
           return;
         }
         progressBufferRef.current.push(event);
+        // Show the first progress group immediately — waiting 800ms leaves the
+        // generic "Starting research…" spinner visible during pre-flight.
+        if (event.event === "group_start" || progressBufferRef.current.length >= 3) {
+          flushProgressBuffer(aiId);
+          return;
+        }
         if (progressFlushRef.current === null) {
-          // 500ms batching window — deep mode can emit 50+ sub_step events in a
-          // short burst; flushing every 300ms was causing back-to-back AgentProgress
-          // re-renders while the markdown renderer was also active.
-          progressFlushRef.current = window.setTimeout(() => flushProgressBuffer(aiId), 800);
+          progressFlushRef.current = window.setTimeout(() => flushProgressBuffer(aiId), 200);
         }
       },
       attachedFile ? [attachedFile] : undefined,
@@ -1490,7 +1494,7 @@ function Research() {
           )}
 
           <p className="mt-8 text-center text-[11px] text-muted-foreground">
-            Press <kbd className="rounded border border-border bg-card px-1 py-px font-mono text-[10px]">⌘K</kbd> for commands · Outputs may be inaccurate. Verify citations before reliance.
+            Press <ShortcutHint className="rounded border border-border bg-card px-1 py-px font-mono text-[10px]" /> for commands · Outputs may be inaccurate. Verify citations before reliance.
           </p>
         </div>
       </div>

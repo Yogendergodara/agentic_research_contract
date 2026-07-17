@@ -60,6 +60,13 @@ class AgentRequest(BaseModel):
         default=None,
         description="Optional project/matter scope for project-specific memory loading.",
     )
+    matter_id: str | None = Field(
+        default=None,
+        description=(
+            "Optional legal matter identifier. When set, episodic recall and semantic "
+            "facts are scoped to this matter across sessions."
+        ),
+    )
     conversation_history: list[dict[str, str]] | None = Field(
         default=None,
         description=(

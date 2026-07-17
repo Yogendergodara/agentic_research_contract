@@ -10,9 +10,9 @@ Covers:
 - Prior-round regression guards on prompt content
 """
 
-from deep_research_from_scratch.config import config as app_config
-from deep_research_from_scratch.output_sanitizer import sanitize_output
-from deep_research_from_scratch.prompts import (
+from research_agent.config import config as app_config
+from research_agent.output_sanitizer import sanitize_output
+from research_agent.prompts import (
     FORMAT_SELF_CHECK_BLOCK,
     RESPONSE_COMPLETENESS_BLOCK,
     RESPONSE_FORMAT_PROMPT_BLOCK,
@@ -21,7 +21,7 @@ from deep_research_from_scratch.prompts import (
     transform_messages_into_normal_research_topic_prompt,
     transform_messages_into_research_topic_prompt,
 )
-from deep_research_from_scratch.research_agent_normal import (
+from research_agent.research_agent_normal import (
     _ANSWER_PROMPT,
     _REFORMAT_PROMPT,
     _answer_max_tokens,
@@ -30,7 +30,7 @@ from deep_research_from_scratch.research_agent_normal import (
     _is_truncated,
     _route_after_brief,
 )
-from deep_research_from_scratch.source_registry import RetrievedSource
+from research_agent.source_registry import RetrievedSource
 
 
 # ── Truncation detection ────────────────────────────────────────────────────────

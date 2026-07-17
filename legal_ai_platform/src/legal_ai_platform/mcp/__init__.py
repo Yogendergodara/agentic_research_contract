@@ -1,7 +1,7 @@
 """MCP client layer.
 
 Current:
-    RetrievalMCPClient  — HTTP client to the Legal ai retrieval server
+    RetrievalMCPClient  — HTTP client to the infra retrieval server
 
 Future extension points (not implemented):
     DocumentMCPClient     — OCR, redlining, redaction

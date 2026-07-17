@@ -28,15 +28,16 @@ GROQ_API_KEY=your-key
 # VLLM_BASE_URL=http://localhost:8005/v1
 ```
 
-`clients/vllm_client.py` is fully implemented and ready once a GPU-hosted model is available.
+`legal_ai_reasoning/clients/vllm_client.py` is fully implemented and ready once a GPU-hosted model is available.
 
 ## Quick start
 
 ```bash
 cd legal_ai_reasoning
 cp .env.example .env
-pip install -r requirements.txt
-uvicorn main:app --host 0.0.0.0 --port 8004
+pip install -e ".[dev]"
+# or: pip install -r requirements.txt
+uvicorn legal_ai_reasoning.main:app --host 0.0.0.0 --port 8004
 ```
 
 Health check:

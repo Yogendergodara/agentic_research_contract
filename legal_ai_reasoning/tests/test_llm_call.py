@@ -2,8 +2,8 @@ import json
 
 import pytest
 
-from clients.base_llm_client import LLMProviderError
-from model_router import resolve_model_name
+from legal_ai_reasoning.clients.base_llm_client import LLMProviderError
+from legal_ai_reasoning.model_router import resolve_model_name
 
 
 def test_resolve_model_name_mistral_fast():
@@ -11,7 +11,7 @@ def test_resolve_model_name_mistral_fast():
 
 
 def test_resolve_model_name_vllm_complex():
-    assert resolve_model_name("complex", "vllm_selfhosted") == "mistral-large-instruct"
+    assert resolve_model_name("complex", "vllm_selfhosted") == "nvidia/nemotron-3-nano"
 
 
 def test_unknown_tier_raises():

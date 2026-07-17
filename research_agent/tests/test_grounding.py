@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from deep_research_from_scratch.source_registry import RetrievedSource
-from deep_research_from_scratch.validation.domain_relevance import (
+from research_agent.source_registry import RetrievedSource
+from research_agent.validation.domain_relevance import (
     filter_domain_irrelevant_sources,
 )
-from deep_research_from_scratch.validation.grounding import (
+from research_agent.validation.grounding import (
     apply_delivery_grounding_gate,
     build_cited_authorities_section,
     cited_source_indices,

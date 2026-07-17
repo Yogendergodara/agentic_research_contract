@@ -2,13 +2,13 @@
 
 from unittest.mock import patch
 
-from deep_research_from_scratch.report_verification import screen_findings_pre_llm
-from deep_research_from_scratch.source_registry import RetrievedSource
+from research_agent.report_verification import screen_findings_pre_llm
+from research_agent.source_registry import RetrievedSource
 
 
 def test_screen_findings_flags_ungrounded_case(monkeypatch):
     monkeypatch.setattr(
-        "deep_research_from_scratch.report_verification.app_config.ENABLE_EARLY_VERIFICATION",
+        "research_agent.report_verification.app_config.ENABLE_EARLY_VERIFICATION",
         True,
     )
     findings = "As held in Fake Party v State of Nowhere, bail must be granted."
@@ -29,7 +29,7 @@ def test_screen_findings_flags_ungrounded_case(monkeypatch):
 
 def test_screen_findings_passes_grounded_content(monkeypatch):
     monkeypatch.setattr(
-        "deep_research_from_scratch.report_verification.app_config.ENABLE_EARLY_VERIFICATION",
+        "research_agent.report_verification.app_config.ENABLE_EARLY_VERIFICATION",
         True,
     )
     findings = "Section 438 provides anticipatory bail under BNS."
@@ -49,7 +49,7 @@ def test_screen_findings_passes_grounded_content(monkeypatch):
 
 def test_screen_findings_disabled(monkeypatch):
     monkeypatch.setattr(
-        "deep_research_from_scratch.report_verification.app_config.ENABLE_EARLY_VERIFICATION",
+        "research_agent.report_verification.app_config.ENABLE_EARLY_VERIFICATION",
         False,
     )
     result = screen_findings_pre_llm("anything", [])

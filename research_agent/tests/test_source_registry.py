@@ -1,7 +1,7 @@
 """Tests for structured source registry helpers."""
 
-from deep_research_from_scratch.retrieval_bridge import format_retrieval_results
-from deep_research_from_scratch.source_registry import (
+from research_agent.retrieval_bridge import format_retrieval_results
+from research_agent.source_registry import (
     RetrievedSource,
     build_verification_corpus,
     canonicalize_legal_url,
@@ -349,7 +349,7 @@ def test_format_writer_source_registry():
 
 
 def test_redact_fabricated_citations():
-    from deep_research_from_scratch.source_registry import redact_fabricated_citations
+    from research_agent.source_registry import redact_fabricated_citations
 
     report = "See AIR 1973 SC 1461 for the rule."
     redacted = redact_fabricated_citations(report, ["AIR 1973 SC 1461"])

@@ -22,10 +22,10 @@ def _test_env(monkeypatch):
     get_settings.cache_clear()
 
 
-# "Legal ai/" hosts the mcp.document_server package imported by
+# "infra/" hosts the mcp.document_server package imported by
 # test_review_gateway.py; it is not installed, so expose it via sys.path.
 # NOTE: this shadows the PyPI `mcp` SDK inside the test process (unused here).
-_LEGAL_AI_DIR = Path(__file__).resolve().parents[2] / "Legal ai"
+_LEGAL_AI_DIR = Path(__file__).resolve().parents[2] / "infra"
 if _LEGAL_AI_DIR.is_dir() and str(_LEGAL_AI_DIR) not in sys.path:
     sys.path.insert(0, str(_LEGAL_AI_DIR))
 
@@ -35,19 +35,27 @@ from document_core.store.pgvector_store import PgVectorDocumentStore
 
 _PLATFORM_MIGRATION = (
     Path(__file__).resolve().parents[2]
-    / "Legal ai"
+    / "infra"
     / "db"
     / "migrations"
     / "003_platform_session.sql"
 )
+_PLATFORM_MIGRATION_004 = (
+    Path(__file__).resolve().parents[2]
+    / "infra"
+    / "db"
+    / "migrations"
+    / "004_matter_episodic_semantic.sql"
+)
 
 
 def _apply_platform_migrations(engine) -> None:
-    if not _PLATFORM_MIGRATION.is_file():
-        pytest.skip(f"Platform migration missing: {_PLATFORM_MIGRATION}")
-    sql = _PLATFORM_MIGRATION.read_text(encoding="utf-8")
-    with engine.begin() as conn:
-        conn.execute(text(sql))
+    for migration_path in (_PLATFORM_MIGRATION, _PLATFORM_MIGRATION_004):
+        if not migration_path.is_file():
+            pytest.skip(f"Platform migration missing: {migration_path}")
+        sql = migration_path.read_text(encoding="utf-8")
+        with engine.begin() as conn:
+            conn.execute(text(sql))
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -86,7 +94,8 @@ def platform_tables(pg_engine):
     with pg_engine.begin() as conn:
         conn.execute(
             text(
-                "TRUNCATE platform_session_turns, platform_sessions, platform_memory CASCADE"
+                "TRUNCATE platform_session_turns, platform_sessions, platform_memory, "
+                "semantic_facts CASCADE"
             )
         )
     yield

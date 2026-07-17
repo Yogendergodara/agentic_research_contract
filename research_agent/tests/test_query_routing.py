@@ -1,12 +1,12 @@
 """Tests for query-type routing."""
 
-from deep_research_from_scratch.query_routing import (
+from research_agent.query_routing import (
     QueryClass,
     classify_query_class,
     parse_statute_reference,
 )
-from deep_research_from_scratch.research_classification import ResearchType
-from deep_research_from_scratch.validation.models import ResolvedEntity
+from research_agent.research_classification import ResearchType
+from research_agent.validation.models import ResolvedEntity
 
 
 def test_parse_statute_reference_bns():
@@ -18,11 +18,11 @@ def test_parse_statute_reference_bns():
 
 def test_classify_statute_lookup(monkeypatch):
     monkeypatch.setattr(
-        "deep_research_from_scratch.query_routing.app_config.ENABLE_QUERY_ROUTING",
+        "research_agent.query_routing.app_config.ENABLE_QUERY_ROUTING",
         True,
     )
     monkeypatch.setattr(
-        "deep_research_from_scratch.query_routing.app_config.ENABLE_STATUTE_FAST_PATH",
+        "research_agent.query_routing.app_config.ENABLE_STATUTE_FAST_PATH",
         True,
     )
     decision = classify_query_class(
@@ -38,7 +38,7 @@ def test_classify_statute_lookup(monkeypatch):
 
 def test_classify_definition_query(monkeypatch):
     monkeypatch.setattr(
-        "deep_research_from_scratch.query_routing.app_config.ENABLE_QUERY_ROUTING",
+        "research_agent.query_routing.app_config.ENABLE_QUERY_ROUTING",
         True,
     )
     decision = classify_query_class(
@@ -52,7 +52,7 @@ def test_classify_definition_query(monkeypatch):
 
 def test_classify_single_case(monkeypatch):
     monkeypatch.setattr(
-        "deep_research_from_scratch.query_routing.app_config.ENABLE_QUERY_ROUTING",
+        "research_agent.query_routing.app_config.ENABLE_QUERY_ROUTING",
         True,
     )
     resolved = ResolvedEntity(
@@ -71,7 +71,7 @@ def test_classify_single_case(monkeypatch):
 
 def test_classify_comparative(monkeypatch):
     monkeypatch.setattr(
-        "deep_research_from_scratch.query_routing.app_config.ENABLE_QUERY_ROUTING",
+        "research_agent.query_routing.app_config.ENABLE_QUERY_ROUTING",
         True,
     )
     decision = classify_query_class(
@@ -85,7 +85,7 @@ def test_classify_comparative(monkeypatch):
 
 def test_routing_disabled_returns_defaults(monkeypatch):
     monkeypatch.setattr(
-        "deep_research_from_scratch.query_routing.app_config.ENABLE_QUERY_ROUTING",
+        "research_agent.query_routing.app_config.ENABLE_QUERY_ROUTING",
         False,
     )
     decision = classify_query_class(user_query="Section 302 IPC")
@@ -97,11 +97,11 @@ def test_routing_disabled_returns_defaults(monkeypatch):
 def test_analytical_section_query_skips_statute_fastpath(monkeypatch):
     """Grounds/challenge queries citing a section need full research, not statute-only."""
     monkeypatch.setattr(
-        "deep_research_from_scratch.query_routing.app_config.ENABLE_QUERY_ROUTING",
+        "research_agent.query_routing.app_config.ENABLE_QUERY_ROUTING",
         True,
     )
     monkeypatch.setattr(
-        "deep_research_from_scratch.query_routing.app_config.ENABLE_STATUTE_FAST_PATH",
+        "research_agent.query_routing.app_config.ENABLE_STATUTE_FAST_PATH",
         True,
     )
     decision = classify_query_class(
@@ -119,11 +119,11 @@ def test_analytical_section_query_skips_statute_fastpath(monkeypatch):
 
 def test_pure_section_lookup_still_uses_fastpath(monkeypatch):
     monkeypatch.setattr(
-        "deep_research_from_scratch.query_routing.app_config.ENABLE_QUERY_ROUTING",
+        "research_agent.query_routing.app_config.ENABLE_QUERY_ROUTING",
         True,
     )
     monkeypatch.setattr(
-        "deep_research_from_scratch.query_routing.app_config.ENABLE_STATUTE_FAST_PATH",
+        "research_agent.query_routing.app_config.ENABLE_STATUTE_FAST_PATH",
         True,
     )
     decision = classify_query_class(

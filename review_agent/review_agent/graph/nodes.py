@@ -315,9 +315,6 @@ async def report_node(state: ReviewState, client: DocumentMCPClient) -> dict[str
     stats = dict(state.get("compliance_stats") or {})
     limiter_stats = get_llm_limiter_stats()
     stats["llm_rate_limit_events"] = limiter_stats.get("rate_limit_events", 0)
-    for key, value in limiter_stats.items():
-        if key.startswith("mistral_rate_limit_"):
-            stats[key] = value
     from review_agent.services.mcp_search_cache import cache_stats
 
     stats.update(cache_stats())

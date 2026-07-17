@@ -2,12 +2,12 @@
 
 from unittest.mock import patch
 
-from deep_research_from_scratch.research_bootstrap import bootstrap_legal_research
-from deep_research_from_scratch.source_registry import RetrievedSource
+from research_agent.research_bootstrap import bootstrap_legal_research
+from research_agent.source_registry import RetrievedSource
 
 
 def test_expand_search_queries_for_bank_freeze():
-    from deep_research_from_scratch.research_bootstrap import _expand_search_queries
+    from research_agent.research_bootstrap import _expand_search_queries
 
     queries = _expand_search_queries(
         "Find cases where courts held that bank accounts cannot be frozen indefinitely"
@@ -18,7 +18,7 @@ def test_expand_search_queries_for_bank_freeze():
 
 
 def test_expand_search_queries_for_crypto():
-    from deep_research_from_scratch.research_bootstrap import _expand_search_queries
+    from research_agent.research_bootstrap import _expand_search_queries
 
     queries = _expand_search_queries("cryptocurrency regulation India PMLA")
     # Landmark queries must appear early (not cut off by bootstrap query limit)
@@ -29,7 +29,7 @@ def test_expand_search_queries_for_crypto():
 
 
 def test_bootstrap_disabled_returns_empty():
-    with patch("deep_research_from_scratch.research_bootstrap.config") as mock_cfg:
+    with patch("research_agent.research_bootstrap.config") as mock_cfg:
         mock_cfg.ENABLE_RESEARCH_BOOTSTRAP = False
         note, raw, sources = bootstrap_legal_research("bank account freeze", "bank account freeze")
     assert note == ""
@@ -53,17 +53,17 @@ def test_bootstrap_merges_search_and_fetch():
         excerpt="Full judgment text about bank freeze.",
     )
 
-    with patch("deep_research_from_scratch.research_bootstrap.config") as mock_cfg:
+    with patch("research_agent.research_bootstrap.config") as mock_cfg:
         mock_cfg.ENABLE_RESEARCH_BOOTSTRAP = True
         mock_cfg.DEEP_BOOTSTRAP_SEARCH_QUERIES = 3
         mock_cfg.DEEP_BOOTSTRAP_MAX_FETCHES = 3
         mock_cfg.DEEP_BOOTSTRAP_RESULTS_PER_QUERY = 5
         mock_cfg.DEEP_BOOTSTRAP_MIN_TARGET_FETCHES = 3
         with patch(
-            "deep_research_from_scratch.research_bootstrap.run_searches_batch",
+            "research_agent.research_bootstrap.run_searches_batch",
             side_effect=lambda queries: [("search results", [search_src]) for _ in queries],
         ), patch(
-            "deep_research_from_scratch.research_bootstrap.run_fetches_batch",
+            "research_agent.research_bootstrap.run_fetches_batch",
             side_effect=lambda urls: [("fetch body", fetched_src) for _ in urls],
         ):
             note, raw, sources = bootstrap_legal_research(

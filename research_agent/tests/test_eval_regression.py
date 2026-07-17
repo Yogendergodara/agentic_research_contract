@@ -9,20 +9,20 @@ import pytest
 
 from langchain_core.messages import HumanMessage
 
-from deep_research_from_scratch.output_sanitizer import (
+from research_agent.output_sanitizer import (
     GRACEFUL_ERROR_MESSAGE,
     is_infrastructure_error,
     remove_fabricated_citations,
     sanitize_output,
 )
-from deep_research_from_scratch.report_sources import resolve_delivery_sources
-from deep_research_from_scratch.research_agent_normal import (
+from research_agent.report_sources import resolve_delivery_sources
+from research_agent.research_agent_normal import (
     _append_sources_section,
     _collect_turn_sources,
     write_normal_research_brief,
 )
-from deep_research_from_scratch.research_agent_scope import reset_turn_context
-from deep_research_from_scratch.source_registry import RetrievedSource
+from research_agent.research_agent_scope import reset_turn_context
+from research_agent.source_registry import RetrievedSource
 
 
 ERROR_PATTERNS = [
@@ -94,12 +94,12 @@ def test_graceful_fallback_on_none_brief():
 
     with (
         patch(
-            "deep_research_from_scratch.research_agent_normal.invoke_with_retry",
+            "research_agent.research_agent_normal.invoke_with_retry",
             return_value=None,
         ),
-        patch("deep_research_from_scratch.research_agent_normal.group_end"),
-        patch("deep_research_from_scratch.research_agent_normal.emit_think_step"),
-        patch("deep_research_from_scratch.research_agent_normal._get_brief_model"),
+        patch("research_agent.research_agent_normal.group_end"),
+        patch("research_agent.research_agent_normal.emit_think_step"),
+        patch("research_agent.research_agent_normal._get_brief_model"),
     ):
         result = write_normal_research_brief(state, config)
 

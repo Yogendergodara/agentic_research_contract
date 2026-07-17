@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from deep_research_from_scratch.source_registry import RetrievedSource
-from deep_research_from_scratch.validation.alignment import filter_aligned_sources, score_alignment
-from deep_research_from_scratch.validation.models import ResolvedEntity
+from research_agent.source_registry import RetrievedSource
+from research_agent.validation.alignment import filter_aligned_sources, score_alignment
+from research_agent.validation.models import ResolvedEntity
 
 
 def test_alignment_rejects_unrelated_source():

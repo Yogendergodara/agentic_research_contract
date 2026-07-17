@@ -1,18 +1,18 @@
 """Tests for memorandum source post-processing."""
 
-from deep_research_from_scratch.output_sanitizer import sanitize_output
-from deep_research_from_scratch.report_sources import (
+from research_agent.output_sanitizer import sanitize_output
+from research_agent.report_sources import (
     build_case_digest,
     ensure_sources_section,
     format_key_authorities,
     linkify_citations,
     strip_status_tags,
 )
-from deep_research_from_scratch.research_agent_normal import (
+from research_agent.research_agent_normal import (
     _append_sources_section,
     _missing_normal_sections,
 )
-from deep_research_from_scratch.source_registry import RetrievedSource
+from research_agent.source_registry import RetrievedSource
 
 
 def _sample_source() -> RetrievedSource:

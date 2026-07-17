@@ -21,6 +21,7 @@ def llm_api_key_available() -> bool:
     return bool(
         os.environ.get("SYNC_LLM_API_KEY")
         or os.environ.get("LLM_API_KEY")
+        or os.environ.get("GROQ_API_KEY")
         or os.environ.get("MISTRAL_API_KEY")
     )
 
@@ -29,18 +30,22 @@ def _api_key() -> str:
     key = (
         os.environ.get("SYNC_LLM_API_KEY")
         or os.environ.get("LLM_API_KEY")
+        or os.environ.get("GROQ_API_KEY")
         or os.environ.get("MISTRAL_API_KEY")
         or ""
     )
     if not key:
         raise RuntimeError(
-            "SYNC_LLM_API_KEY, LLM_API_KEY, or MISTRAL_API_KEY is required for ingest LLM mode"
+            "SYNC_LLM_API_KEY, LLM_API_KEY, GROQ_API_KEY, or MISTRAL_API_KEY "
+            "is required for ingest LLM mode"
         )
     return key
 
 
 def _base_url() -> str:
-    return (os.environ.get("LLM_BASE_URL") or "https://api.mistral.ai/v1").rstrip("/")
+    return (
+        os.environ.get("LLM_BASE_URL") or "https://api.groq.com/openai/v1"
+    ).rstrip("/")
 
 
 def _rate_limit_settings() -> tuple[int, float, float]:

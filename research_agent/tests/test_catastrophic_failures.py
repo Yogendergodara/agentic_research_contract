@@ -6,24 +6,24 @@ import re
 
 from langchain_core.messages import AIMessage, HumanMessage
 
-from deep_research_from_scratch.brief_isolation import (
+from research_agent.brief_isolation import (
     append_persona_to_brief,
     append_topic_isolation_to_brief,
     extract_prior_topics,
     is_follow_up_brief,
 )
-from deep_research_from_scratch.citation_guard import guard_citation_scope
-from deep_research_from_scratch.content_gaps import detect_content_gaps
-from deep_research_from_scratch.list_safety import (
+from research_agent.citation_guard import guard_citation_scope
+from research_agent.content_gaps import detect_content_gaps
+from research_agent.list_safety import (
     numbered_list_has_problems,
     strip_blank_list_items,
 )
-from deep_research_from_scratch.output_sanitizer import (
+from research_agent.output_sanitizer import (
     block_fabricated_dpdp_sections,
     guard_fema_reporting_forms,
     sanitize_output,
 )
-from deep_research_from_scratch.prompts import (
+from research_agent.prompts import (
     BNSS_TRANSITION_BLOCK,
     CITATION_SCOPE_BLOCK,
     FEMA_FDI_REPORTING_FORMS_BLOCK,
@@ -38,7 +38,7 @@ from deep_research_from_scratch.prompts import (
     transform_messages_into_normal_research_topic_prompt,
     transform_messages_into_research_topic_prompt,
 )
-from deep_research_from_scratch.research_agent_normal import (
+from research_agent.research_agent_normal import (
     _MODE1_ANSWER_PROMPT,
     _ANSWER_PROMPT,
     _continuation_is_coherent,
@@ -49,7 +49,7 @@ from deep_research_from_scratch.research_agent_normal import (
     enforce_format_instruction,
     should_attempt_continuation,
 )
-from deep_research_from_scratch.topic_validation import (
+from research_agent.topic_validation import (
     enforce_new_topic_brief,
     extract_core_subject,
     is_self_contained_new_topic,

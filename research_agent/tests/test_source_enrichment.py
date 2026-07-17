@@ -2,13 +2,13 @@
 
 from unittest.mock import patch
 
-from deep_research_from_scratch.report_sources import (
+from research_agent.report_sources import (
     build_procedural_timeline_digest,
     ensure_sources_section,
     linkify_citations,
 )
-from deep_research_from_scratch.source_enrichment import refetch_snippet_sources
-from deep_research_from_scratch.source_registry import RetrievedSource
+from research_agent.source_enrichment import refetch_snippet_sources
+from research_agent.source_registry import RetrievedSource
 
 
 def test_linkify_citations_makes_inline_tokens_clickable():
@@ -70,7 +70,7 @@ def test_refetch_snippet_sources_upgrades_registry():
         excerpt="Full judgment text about culpable homicide.",
         source_type="indiankanoon",
     )
-    with patch("deep_research_from_scratch.source_enrichment.run_fetches_batch") as mock_fetch:
+    with patch("research_agent.source_enrichment.run_fetches_batch") as mock_fetch:
         mock_fetch.return_value = [("fetch body", fetched)]
         merged, note = refetch_snippet_sources(sources, max_refetches=5)
     assert any(s.fetched for s in merged)
@@ -78,7 +78,7 @@ def test_refetch_snippet_sources_upgrades_registry():
 
 
 def test_enrich_skips_supplement_when_fetch_minimums_met():
-    from deep_research_from_scratch.source_enrichment import enrich_retrieved_sources
+    from research_agent.source_enrichment import enrich_retrieved_sources
 
     sources = [
         RetrievedSource(
@@ -90,7 +90,7 @@ def test_enrich_skips_supplement_when_fetch_minimums_met():
         )
         for i in range(8)
     ]
-    with patch("deep_research_from_scratch.source_enrichment.config") as mock_cfg:
+    with patch("research_agent.source_enrichment.config") as mock_cfg:
         mock_cfg.ENABLE_SNIPPET_REFETCH = True
         mock_cfg.DEEP_BOOTSTRAP_MIN_TARGET_FETCHES = 5
         mock_cfg.DEEP_SNIPPET_REFETCH_MAX = 3
@@ -98,7 +98,7 @@ def test_enrich_skips_supplement_when_fetch_minimums_met():
         mock_cfg.DEEP_MIN_PRIMARY_FETCHES = 3
         mock_cfg.ENABLE_TARGETED_SOURCE_SUPPLEMENT = True
         with patch(
-            "deep_research_from_scratch.source_enrichment.supplement_targeted_sources"
+            "research_agent.source_enrichment.supplement_targeted_sources"
         ) as mock_supplement:
             merged, note = enrich_retrieved_sources(
                 sources, research_brief="murder chargesheet FIR"

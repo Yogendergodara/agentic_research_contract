@@ -39,7 +39,7 @@ class DeepResearchStrategy(BaseResearchStrategy):
     mode_name = "deep"
 
     def __init__(self) -> None:
-        from deep_research_from_scratch.research_agent_full import deep_researcher_builder
+        from research_agent.research_agent_full import deep_researcher_builder
 
         self._graph = deep_researcher_builder.compile(checkpointer=MemorySaver())
 
@@ -58,7 +58,7 @@ class NormalResearchStrategy(BaseResearchStrategy):
     mode_name = "normal"
 
     def __init__(self) -> None:
-        from deep_research_from_scratch.research_agent_normal import normal_researcher_builder
+        from research_agent.research_agent_normal import normal_researcher_builder
 
         self._graph = normal_researcher_builder.compile(checkpointer=MemorySaver())
 

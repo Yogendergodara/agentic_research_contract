@@ -1,11 +1,11 @@
 """Unit tests for coverage checker (Phase 6)."""
 
-from deep_research_from_scratch.source_registry import RetrievedSource
-from deep_research_from_scratch.validation.coverage_checker import (
+from research_agent.source_registry import RetrievedSource
+from research_agent.validation.coverage_checker import (
     build_gap_queries,
     check_coverage,
 )
-from deep_research_from_scratch.validation.models import SourceValidation
+from research_agent.validation.models import SourceValidation
 
 
 def test_coverage_detects_gaps():

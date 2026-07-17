@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from deep_research_from_scratch.memory_store import (
+from research_agent.memory_store import (
     ENTRYPOINT_NAME,
     save_memory_file,
     search_memory_files,

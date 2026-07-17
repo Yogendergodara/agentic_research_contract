@@ -1,8 +1,0 @@
-Data Privacy & Protection Policy (Mini)
-Document ID: DPP-MINI-001
-
-3. Minimum Necessary Access
-Vendors processing Personal Data on behalf of the Company shall limit such processing strictly to what is necessary to perform the contracted service, and shall not retain Personal Data beyond the period necessary to complete that service.
-
-4. Deletion
-Vendors shall delete or return Personal Data promptly upon completion of the relevant service, and shall confirm deletion in writing if requested by the Company.

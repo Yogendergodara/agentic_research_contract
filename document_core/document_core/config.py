@@ -37,7 +37,7 @@ class DocumentCoreSettings(BaseSettings):
     policy_stale_days: int = 0
     category_tagger_enabled: bool = True
     category_tagger_mode: Literal["auto", "llm", "keyword"] = "llm"
-    category_tagger_model: str = "mistral-small-latest"
+    category_tagger_model: str = "llama-3.1-8b-instant"
     # Min sections per LLM call when a policy must be split; smaller policies use one call.
     category_tagger_batch_size: int = 10
     category_tagger_whole_policy_enabled: bool = True
@@ -51,7 +51,7 @@ class DocumentCoreSettings(BaseSettings):
     category_search_boost: float = 0.15
     policy_profiler_enabled: bool = True
     policy_profiler_mode: Literal["auto", "llm", "keyword", "off"] = "llm"
-    policy_profiler_model: str = "mistral-small-latest"
+    policy_profiler_model: str = "llama-3.1-8b-instant"
     policy_profiler_max_body_chars: int = 4000
     policy_profiler_sample_mode: Literal["head", "representative"] = "representative"
     policy_profiler_intro_chars: int = 800

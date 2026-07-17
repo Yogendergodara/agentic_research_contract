@@ -51,6 +51,14 @@ public class ResearchSession {
     @Column(unique = true)
     private String shareToken;
 
+    /** Pinned chats sort to the top of the sidebar list. */
+    @Column(nullable = false)
+    private boolean pinned = false;
+
+    /** Archived chats are hidden from the default list but not deleted. */
+    @Column(nullable = false)
+    private boolean archived = false;
+
     @CreatedDate
     @Column(updatable = false)
     private LocalDateTime createdAt;

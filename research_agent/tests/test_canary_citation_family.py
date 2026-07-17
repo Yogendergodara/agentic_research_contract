@@ -6,19 +6,19 @@ Cat 9–11 must remain green alongside these extensions.
 
 from __future__ import annotations
 
-from deep_research_from_scratch.citation_domain import (
+from research_agent.citation_domain import (
     extract_citation_domain_keywords,
     filter_sources_by_citation_domain,
     response_has_domain_mismatched_citations,
     source_passes_citation_domain,
 )
-from deep_research_from_scratch.citation_guard import guard_citation_scope
-from deep_research_from_scratch.report_sources import (
+from research_agent.citation_guard import guard_citation_scope
+from research_agent.report_sources import (
     ensure_sources_section,
     linkify_citations,
 )
-from deep_research_from_scratch.source_registry import RetrievedSource
-from deep_research_from_scratch.statute_knowledge import (
+from research_agent.source_registry import RetrievedSource
+from research_agent.statute_knowledge import (
     grandparent_visitation_ok,
     has_arbitration_contamination,
     live_in_danial_latifi_ban_ok,
@@ -29,7 +29,7 @@ from deep_research_from_scratch.statute_knowledge import (
     validate_statute_knowledge,
     whistleblower_statute_ok,
 )
-from deep_research_from_scratch.topic_validation import validate_response_matches_query
+from research_agent.topic_validation import validate_response_matches_query
 
 
 # ── Locked P0 queries ─────────────────────────────────────────────────────────

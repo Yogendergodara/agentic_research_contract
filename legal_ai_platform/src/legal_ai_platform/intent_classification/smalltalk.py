@@ -134,3 +134,36 @@ def is_smalltalk(query: str) -> bool:
         return has_ack
 
     return False
+
+
+def smalltalk_direct_reply(query: str) -> str | None:
+    """Return an instant canned reply for pure small talk, or None if not applicable."""
+    if not is_smalltalk(query):
+        return None
+    normalized = _normalize(query)
+    if not normalized:
+        return None
+
+    thanks_tokens = {
+        "thanks", "thank", "thankyou", "thx", "ty", "tysm", "appreciate", "appreciated",
+    }
+    tokens = normalized.split()
+    if any(t in thanks_tokens or _collapse_elongation(t) in thanks_tokens for t in tokens):
+        return (
+            "You're welcome! If you have another legal question on Indian law, "
+            "I'm here to help."
+        )
+
+    if normalized in {"bye", "goodbye", "see you", "good night", "tata"}:
+        return "Goodbye! Feel free to come back anytime you need legal research help."
+
+    if normalized in {"who are you", "what are you", "what can you do", "what do you do", "help", "help me"}:
+        return (
+            "I'm Nyaya AI — a legal research assistant focused on Indian law. "
+            "Ask me about statutes, case law, contracts, compliance, or upload a document for review."
+        )
+
+    return (
+        "Hello! I'm Nyaya AI, your legal research assistant for Indian law. "
+        "How can I help you today?"
+    )

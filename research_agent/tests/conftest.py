@@ -50,7 +50,7 @@ _initial_temp_dir = tempfile.mkdtemp()
 os.environ["DEEP_RESEARCH_MEMORY_DIR"] = _initial_temp_dir
 
 # Start the mock patch for init_chat_model immediately before importing project code
-_patcher = patch("deep_research_from_scratch.model_config.init_chat_model")
+_patcher = patch("research_agent.model_config.init_chat_model")
 mock_init_chat_model = _patcher.start()
 
 def pytest_unconfigure(config):
@@ -60,8 +60,8 @@ def pytest_unconfigure(config):
 # ===== 2. LOCAL MODULE IMPORTS =====
 from langchain_core.messages import AIMessage, HumanMessage
 
-from deep_research_from_scratch.state_multi_agent_supervisor import SupervisorState
-from deep_research_from_scratch.state_scope import AgentState
+from research_agent.state_multi_agent_supervisor import SupervisorState
+from research_agent.state_scope import AgentState
 
 # ===== 3. MOCK CHAT MODEL WRAPPER =====
 

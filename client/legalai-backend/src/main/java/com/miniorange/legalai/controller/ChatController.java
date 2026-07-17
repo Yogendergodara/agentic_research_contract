@@ -270,26 +270,60 @@ public class ChatController {
         }
     }
 
-    /** List the authenticated user's research sessions, newest first. */
+    /** List the authenticated user's research sessions, pinned first then newest. */
     @GetMapping("/sessions")
     public ResponseEntity<List<SessionSummaryDto>> listSessions(
             Authentication authentication,
             @RequestParam(defaultValue = "0") int page,
-            @RequestParam(defaultValue = "20") int size) {
+            @RequestParam(defaultValue = "20") int size,
+            @RequestParam(defaultValue = "false") boolean archived) {
 
         if (authentication == null || !authentication.isAuthenticated()
                 || "anonymousUser".equals(authentication.getPrincipal())) {
             return ResponseEntity.status(401).build();
         }
         User user = (User) authentication.getPrincipal();
-        List<SessionSummaryDto> dtos = sessionService.listForUser(user, page, size)
+        List<SessionSummaryDto> dtos = sessionService.listForUser(user, page, size, archived)
                 .getContent()
                 .stream()
                 .map(s -> new SessionSummaryDto(
                         s.getId(), s.getTitle(), s.getMode(),
-                        s.getCreatedAt() != null ? s.getCreatedAt().toString() : null))
+                        s.getCreatedAt() != null ? s.getCreatedAt().toString() : null,
+                        s.isPinned(), s.isArchived()))
                 .toList();
         return ResponseEntity.ok(dtos);
+    }
+
+    /** Pin or unpin a session owned by the authenticated user. */
+    @PatchMapping("/sessions/{id}/pin")
+    public ResponseEntity<Void> setPinned(
+            @PathVariable String id,
+            @RequestBody PinRequest body,
+            Authentication authentication) {
+
+        if (authentication == null || !authentication.isAuthenticated()
+                || "anonymousUser".equals(authentication.getPrincipal())) {
+            return ResponseEntity.status(401).build();
+        }
+        User user = (User) authentication.getPrincipal();
+        boolean updated = sessionService.setPinned(id, body.pinned(), user);
+        return updated ? ResponseEntity.noContent().build() : ResponseEntity.notFound().build();
+    }
+
+    /** Archive or restore a session owned by the authenticated user. */
+    @PatchMapping("/sessions/{id}/archive")
+    public ResponseEntity<Void> setArchived(
+            @PathVariable String id,
+            @RequestBody ArchiveRequest body,
+            Authentication authentication) {
+
+        if (authentication == null || !authentication.isAuthenticated()
+                || "anonymousUser".equals(authentication.getPrincipal())) {
+            return ResponseEntity.status(401).build();
+        }
+        User user = (User) authentication.getPrincipal();
+        boolean updated = sessionService.setArchived(id, body.archived(), user);
+        return updated ? ResponseEntity.noContent().build() : ResponseEntity.notFound().build();
     }
 
     /** Delete a single session owned by the authenticated user. */
@@ -466,10 +500,13 @@ public class ChatController {
         return ok ? ResponseEntity.noContent().build() : ResponseEntity.notFound().build();
     }
 
-    public record SessionSummaryDto(String id, String title, String mode, String createdAt) {}
+    public record SessionSummaryDto(String id, String title, String mode, String createdAt,
+                                    boolean pinned, boolean archived) {}
     public record MessageDto(String id, String role, String content, String citations, String createdAt) {}
     public record TitleRequest(String title) {}
     public record FeedbackRequest(int rating) {}
+    public record PinRequest(boolean pinned) {}
+    public record ArchiveRequest(boolean archived) {}
 
     private static String resolveClientIp(HttpServletRequest request) {
         String forwarded = request.getHeader("X-Forwarded-For");

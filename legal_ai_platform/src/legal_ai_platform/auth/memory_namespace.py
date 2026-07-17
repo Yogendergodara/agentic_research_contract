@@ -1,6 +1,6 @@
 """Re-export memory namespace types from the research agent package."""
 
-from deep_research_from_scratch.memory_namespace import (
+from research_agent.memory_namespace import (
     MemoryNamespace,
     MemoryPaths,
     UserRole as MemoryUserRole,

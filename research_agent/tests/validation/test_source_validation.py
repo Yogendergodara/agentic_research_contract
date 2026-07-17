@@ -1,7 +1,7 @@
 """Unit tests for source validation (Phase 1)."""
 
-from deep_research_from_scratch.source_registry import RetrievedSource
-from deep_research_from_scratch.validation.source_validation import (
+from research_agent.source_registry import RetrievedSource
+from research_agent.validation.source_validation import (
     compute_trust_score,
     validate_source,
     validate_sources,

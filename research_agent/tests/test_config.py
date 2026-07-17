@@ -2,10 +2,10 @@
 
 import importlib
 
-import deep_research_from_scratch.config
-import deep_research_from_scratch.memory_tools
-import deep_research_from_scratch.multi_agent_supervisor
-import deep_research_from_scratch.report_verification
+import research_agent.config
+import research_agent.memory_tools
+import research_agent.multi_agent_supervisor
+import research_agent.report_verification
 
 _PLATFORM_ENV_KEYS = (
     "MAX_RESEARCHER_ITERATIONS",
@@ -39,8 +39,8 @@ def test_config_defaults(monkeypatch):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr("dotenv.load_dotenv", lambda *args, **kwargs: False)
 
-    importlib.reload(deep_research_from_scratch.config)
-    config = deep_research_from_scratch.config.config
+    importlib.reload(research_agent.config)
+    config = research_agent.config.config
 
     assert config.MAX_ENTRYPOINT_LINES == 200
     assert config.MAX_ENTRYPOINT_BYTES == 25000
@@ -80,21 +80,21 @@ def test_config_env_overrides(monkeypatch):
 
     try:
         # Reload modules in cascade order
-        importlib.reload(deep_research_from_scratch.config)
-        importlib.reload(deep_research_from_scratch.memory_tools)
-        importlib.reload(deep_research_from_scratch.report_verification)
-        importlib.reload(deep_research_from_scratch.multi_agent_supervisor)
+        importlib.reload(research_agent.config)
+        importlib.reload(research_agent.memory_tools)
+        importlib.reload(research_agent.report_verification)
+        importlib.reload(research_agent.multi_agent_supervisor)
 
         # Assert config itself updated
-        assert deep_research_from_scratch.config.config.COMPACT_THRESHOLD == 42
-        assert deep_research_from_scratch.config.config.RETRIEVAL_SERVER_URL == "http://custom:9000"
-        assert deep_research_from_scratch.config.config.MAX_REVIEWER_RETRIES == 5
-        assert deep_research_from_scratch.config.config.MAX_RESEARCHER_ITERATIONS == 10
+        assert research_agent.config.config.COMPACT_THRESHOLD == 42
+        assert research_agent.config.config.RETRIEVAL_SERVER_URL == "http://custom:9000"
+        assert research_agent.config.config.MAX_REVIEWER_RETRIES == 5
+        assert research_agent.config.config.MAX_RESEARCHER_ITERATIONS == 10
 
         # Assert copied constants updated in dependent modules
-        assert deep_research_from_scratch.memory_tools.COMPACT_THRESHOLD == 42
-        assert deep_research_from_scratch.report_verification.MAX_REVIEWER_RETRIES == 5
-        assert deep_research_from_scratch.multi_agent_supervisor.max_researcher_iterations == 10
+        assert research_agent.memory_tools.COMPACT_THRESHOLD == 42
+        assert research_agent.report_verification.MAX_REVIEWER_RETRIES == 5
+        assert research_agent.multi_agent_supervisor.max_researcher_iterations == 10
 
     finally:
         # Revert changes to prevent test pollution
@@ -104,10 +104,10 @@ def test_config_env_overrides(monkeypatch):
         monkeypatch.delenv("MAX_RESEARCHER_ITERATIONS", raising=False)
         monkeypatch.delenv("DEEP_MAX_RESEARCHER_ITERATIONS", raising=False)
 
-        importlib.reload(deep_research_from_scratch.config)
-        importlib.reload(deep_research_from_scratch.memory_tools)
-        importlib.reload(deep_research_from_scratch.report_verification)
-        importlib.reload(deep_research_from_scratch.multi_agent_supervisor)
+        importlib.reload(research_agent.config)
+        importlib.reload(research_agent.memory_tools)
+        importlib.reload(research_agent.report_verification)
+        importlib.reload(research_agent.multi_agent_supervisor)
 
 
 def test_fast_mode_honors_explicit_min_fetches(monkeypatch):
@@ -119,8 +119,8 @@ def test_fast_mode_honors_explicit_min_fetches(monkeypatch):
     monkeypatch.setenv("MIN_FETCHES", "7")
     monkeypatch.setenv("MIN_PRIMARY_FETCHES", "5")
 
-    importlib.reload(deep_research_from_scratch.config)
-    config = deep_research_from_scratch.config.config
+    importlib.reload(research_agent.config)
+    config = research_agent.config.config
 
     assert config.MIN_FETCHES == 7
     assert config.MIN_PRIMARY_FETCHES == 5

@@ -365,8 +365,8 @@ class OrchestrationFlow:
             (effective_query or "")[:120],
         )
         try:
-            from deep_research_from_scratch.context_audit import log_context_before_generation
-            from deep_research_from_scratch.topic_validation import (
+            from research_agent.context_audit import log_context_before_generation
+            from research_agent.topic_validation import (
                 extract_topic_lock,
                 is_self_contained_new_topic,
             )
@@ -541,8 +541,8 @@ class OrchestrationFlow:
             (effective_query or "")[:120],
         )
         try:
-            from deep_research_from_scratch.context_audit import log_context_before_generation
-            from deep_research_from_scratch.topic_validation import (
+            from research_agent.context_audit import log_context_before_generation
+            from research_agent.topic_validation import (
                 extract_topic_lock,
                 is_self_contained_new_topic,
             )
@@ -744,7 +744,7 @@ class OrchestrationFlow:
                     )
                 )
                 logger.exception("agent stream failed agent=%s", agent_name)
-                from deep_research_from_scratch.output_sanitizer import GRACEFUL_ERROR_MESSAGE
+                from research_agent.output_sanitizer import GRACEFUL_ERROR_MESSAGE
 
                 yield {"content": GRACEFUL_ERROR_MESSAGE}
         finally:

@@ -169,6 +169,8 @@ class RoutingEngine:
             )
 
         if decision == RoutingDecision.DOC_PARSING_AGENT and not has_file:
+            if tenant_context.get("allow_chat_summary"):
+                return (decision, "")
             return (
                 RoutingDecision.CLARIFY_USER,
                 "Please upload the document you want me to analyze.",
@@ -222,7 +224,14 @@ class RoutingEngine:
         conversation_history: list[dict[str, str]] | None = None,
     ) -> str:
         """For DIRECT_LLM, generate a response that fits the user's message."""
-        from legal_ai_platform.intent_classification.smalltalk import is_smalltalk
+        from legal_ai_platform.intent_classification.smalltalk import (
+            is_smalltalk,
+            smalltalk_direct_reply,
+        )
+
+        canned = smalltalk_direct_reply(query)
+        if canned is not None:
+            return canned
 
         # Pure greetings/acknowledgments get NO prior context — including it
         # tempts the model back into the previous legal topic. Everything else
@@ -272,4 +281,9 @@ Critical: never invent or assume a legal question that the user did not actually
         if self.llm is None:
             return "Unable to generate a direct response: LLM client not configured."
 
-        return await self.llm.call(prompt, model="summarizer")
+        raw = await self.llm.call(prompt, model="summarizer")
+        # Research-graph answers are sanitized inside the graph; direct LLM
+        # replies bypass the graph entirely, so scrub them here.
+        from research_agent.output_sanitizer import sanitize_output
+
+        return sanitize_output(raw)

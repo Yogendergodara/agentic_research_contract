@@ -6,7 +6,7 @@ wrong-section mappings (169/213, IT 17(2)(vi), Arb 34(2)(a)(iii)).
 
 from __future__ import annotations
 
-from deep_research_from_scratch.statute_knowledge import (
+from research_agent.statute_knowledge import (
     ensure_quote_honesty_label,
     esop_tax_section_ok,
     has_arbitration_contamination,
@@ -17,7 +17,7 @@ from deep_research_from_scratch.statute_knowledge import (
     section_34_2a_iii_ok,
     validate_statute_knowledge,
 )
-from deep_research_from_scratch.topic_validation import (
+from research_agent.topic_validation import (
     is_self_contained_new_topic,
     validate_response_matches_query,
 )

@@ -8,10 +8,10 @@ from unittest.mock import patch
 import pytest
 from langchain_core.messages import HumanMessage, SystemMessage
 
-from deep_research_from_scratch.memory_backend import FileMemoryBackend, MemoryHit
-from deep_research_from_scratch.memory_tools import build_session_context
-from deep_research_from_scratch.postgres_memory_reader import format_matter_history_for_prompt
-from deep_research_from_scratch.research_agent_scope import MEMORY_BLOCK_PREFIX, load_memory
+from research_agent.memory_backend import FileMemoryBackend, MemoryHit
+from research_agent.memory_tools import build_session_context
+from research_agent.postgres_memory_reader import format_matter_history_for_prompt
+from research_agent.research_agent_scope import MEMORY_BLOCK_PREFIX, load_memory
 
 
 def test_search_matter_returns_empty_when_no_matter_id():
@@ -44,7 +44,7 @@ def test_search_matter_excludes_current_session():
 
     with patch.dict("os.environ", {"DATABASE_URL": "postgresql://x"}):
         with patch(
-            "deep_research_from_scratch.memory_backend.fetch_matter_turns",
+            "research_agent.memory_backend.fetch_matter_turns",
             return_value=rows,
         ):
             hits = backend.search_matter(
@@ -83,7 +83,7 @@ def test_search_matter_returns_recency_weighted_results():
 
     with patch.dict("os.environ", {"DATABASE_URL": "postgresql://x"}):
         with patch(
-            "deep_research_from_scratch.memory_backend.fetch_matter_turns",
+            "research_agent.memory_backend.fetch_matter_turns",
             return_value=rows,
         ):
             hits = backend.search_matter(
@@ -120,11 +120,11 @@ def test_load_memory_includes_matter_history_section(configure_test_memory_dir):
 
     with patch.dict("os.environ", {"DATABASE_URL": "postgresql://x"}):
         with patch(
-            "deep_research_from_scratch.memory_backend.fetch_matter_turns",
+            "research_agent.memory_backend.fetch_matter_turns",
             return_value=rows,
         ):
             with patch(
-                "deep_research_from_scratch.research_agent_scope.fetch_semantic_facts_sync",
+                "research_agent.research_agent_scope.fetch_semantic_facts_sync",
                 return_value=[],
             ):
                 state = {"messages": [HumanMessage(content="What is the limitation period?")]}
@@ -147,7 +147,7 @@ def test_load_memory_includes_matter_history_section(configure_test_memory_dir):
 def test_load_memory_omits_matter_section_when_empty(configure_test_memory_dir):
     with patch.dict("os.environ", {"DATABASE_URL": "postgresql://x"}):
         with patch(
-            "deep_research_from_scratch.research_agent_scope.fetch_semantic_facts_sync",
+            "research_agent.research_agent_scope.fetch_semantic_facts_sync",
             return_value=[],
         ):
             state = {"messages": [HumanMessage(content="Hello")]}

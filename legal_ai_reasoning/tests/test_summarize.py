@@ -1,6 +1,6 @@
 import json
 
-from tools.summarize import CHUNK_THRESHOLD_CHARS
+from legal_ai_reasoning.tools.summarize import CHUNK_THRESHOLD_CHARS
 
 
 def test_summarize_short_text_single_pass(client, mock_client):

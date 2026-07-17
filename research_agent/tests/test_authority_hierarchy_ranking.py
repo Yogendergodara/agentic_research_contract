@@ -1,11 +1,11 @@
 """Tests for 9-tier authority hierarchy ranking."""
 
-from deep_research_from_scratch.authority_hierarchy import (
+from research_agent.authority_hierarchy import (
     AuthorityTier,
     classify_authority_tier,
     rank_sources_by_authority,
 )
-from deep_research_from_scratch.source_registry import RetrievedSource
+from research_agent.source_registry import RetrievedSource
 
 
 def test_constitution_bench_ranks_above_ordinary_sc():

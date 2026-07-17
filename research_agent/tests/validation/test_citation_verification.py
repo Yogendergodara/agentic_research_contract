@@ -1,8 +1,8 @@
 """Unit tests for citation verification (Phase 5)."""
 
-from deep_research_from_scratch.source_registry import RetrievedSource
-from deep_research_from_scratch.validation.citation_verification import verify_citations
-from deep_research_from_scratch.validation.models import ValidatedClaim
+from research_agent.source_registry import RetrievedSource
+from research_agent.validation.citation_verification import verify_citations
+from research_agent.validation.models import ValidatedClaim
 
 
 def test_citation_coverage_with_supported_claims():

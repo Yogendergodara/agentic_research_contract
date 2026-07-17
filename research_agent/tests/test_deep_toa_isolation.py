@@ -1,12 +1,12 @@
 """Deep pipeline ToA isolation — body-citation filter and turn-scoped delivery."""
 
-from deep_research_from_scratch.report_sources import (
+from research_agent.report_sources import (
     ensure_sources_section,
     is_universal_toa_exclusion,
     resolve_delivery_sources,
 )
-from deep_research_from_scratch.research_agent_full import _delivery_sources
-from deep_research_from_scratch.source_registry import RetrievedSource
+from research_agent.research_agent_full import _delivery_sources
+from research_agent.source_registry import RetrievedSource
 
 
 def _src(url: str, title: str = "Source", source_type: str = "web") -> RetrievedSource:

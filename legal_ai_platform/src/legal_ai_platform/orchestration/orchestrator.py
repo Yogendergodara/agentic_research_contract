@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
+from collections import OrderedDict
 from typing import NoReturn
 
 from legal_ai_platform.agents.base.base_agent import BaseAgent
@@ -25,6 +27,49 @@ class ReviewPayloadError(ValueError):
     """Raised when a review request is missing required fields."""
 
 
+class _NullAsyncLock:
+    """No-op async context manager used when there is nothing to serialize."""
+
+    async def __aenter__(self) -> None:
+        return None
+
+    async def __aexit__(self, *exc_info: object) -> bool:
+        return False
+
+
+_NULL_LOCK = _NullAsyncLock()
+
+
+class _SessionLockRegistry:
+    """Bounded pool of per-session asyncio locks.
+
+    Two concurrent requests for the *same* thread_id would otherwise race on
+    load -> mutate -> persist (lost updates / duplicated turns). Locks are
+    keyed by tenant+thread so unrelated sessions stay fully concurrent.
+    Bounded + LRU-evicted (unlocked entries only) so long-running processes
+    don't accumulate one Lock per session forever.
+    """
+
+    def __init__(self, max_size: int = 10_000) -> None:
+        self._locks: OrderedDict[str, asyncio.Lock] = OrderedDict()
+        self._max_size = max_size
+
+    def get(self, key: str) -> asyncio.Lock:
+        lock = self._locks.get(key)
+        if lock is not None:
+            self._locks.move_to_end(key)
+            return lock
+        if len(self._locks) >= self._max_size:
+            for existing_key, existing_lock in list(self._locks.items()):
+                if not existing_lock.locked():
+                    del self._locks[existing_key]
+                if len(self._locks) < self._max_size:
+                    break
+        lock = asyncio.Lock()
+        self._locks[key] = lock
+        return lock
+
+
 class QueryOrchestrator:
     """Receive user queries, classify, select agent, invoke, and return response."""
 
@@ -39,6 +84,7 @@ class QueryOrchestrator:
         self.classifier = classifier or TaskClassifier()
         self.hooks = hooks or HookRegistry()
         self.session_service = session_service
+        self._session_locks = _SessionLockRegistry()
 
     def resolve(self, request: AgentRequest) -> tuple[str, BaseAgent]:
         """Classify and select the agent for a request (no session/memory handling — see ``handle``)."""
@@ -75,73 +121,94 @@ class QueryOrchestrator:
         )
         tenant_id = request.tenant_id or "default"
 
-        session = None
-        if session_svc is not None:
-            session = session_svc.load_or_create(session_id, tenant_id)
-            session_svc.append_user_turn(session, request.query)
-            session_svc.capture_matter_from_request(session, request)
+        # Serialize concurrent requests for the *same* session (load -> mutate
+        # -> persist would otherwise race and lose/duplicate turns); unrelated
+        # sessions are unaffected and remain fully concurrent.
+        lock = (
+            self._session_locks.get(f"{tenant_id}:{session_id}")
+            if session_svc is not None
+            else None
+        )
+        async with (lock or _NULL_LOCK):
+            session = None
+            if session_svc is not None:
+                # Blocking DB/file I/O — offload so it doesn't stall the event
+                # loop for other in-flight requests.
+                session = await asyncio.to_thread(
+                    session_svc.load_or_create, session_id, tenant_id
+                )
+                session_svc.stamp_matter_id(session, request.matter_id)
+                session_svc.append_user_turn(
+                    session, request.query, matter_id=request.matter_id
+                )
+                session_svc.capture_matter_from_request(session, request)
 
-            effective_context = request.effective_context()
-            task_type_preview = self.classifier.classify(
-                request.query,
-                request.task_type,
+                effective_context = request.effective_context()
+                task_type_preview = self.classifier.classify(
+                    request.query,
+                    request.task_type,
+                    effective_context,
+                )
+                memory_snippets, memory_hits = await session_svc.prefetch_long_term_memory(
+                    session, request.query, task_type_preview
+                )
+                agent_request = session_svc.enrich_request(
+                    request,
+                    session,
+                    memory_snippets=memory_snippets,
+                    memory_hits=memory_hits,
+                )
+            else:
+                agent_request = request.model_copy(update={"session_id": session_id or request.session_id})
+
+            effective_context = agent_request.effective_context()
+            task_type = self.classifier.classify(
+                agent_request.query,
+                agent_request.task_type,
                 effective_context,
             )
-            memory_snippets, memory_hits = await session_svc.prefetch_long_term_memory(
-                session, request.query, task_type_preview
+
+            self.hooks.emit(
+                QueryReceived(query=agent_request.query, task_type=task_type)
             )
-            agent_request = session_svc.enrich_request(
-                request,
-                session,
-                memory_snippets=memory_snippets,
-                memory_hits=memory_hits,
+
+            if task_type == "review":
+                effective_context = agent_request.effective_context()
+                self._validate_review_payload(agent_request, effective_context)
+
+            agent = self.registry.get(task_type)
+            if agent is None:
+                self._raise_agent_not_found(task_type)
+
+            self.hooks.emit(
+                AgentSelected(task_type=task_type, agent_type=agent.agent_type)
             )
-        else:
-            agent_request = request.model_copy(update={"session_id": session_id or request.session_id})
 
-        effective_context = agent_request.effective_context()
-        task_type = self.classifier.classify(
-            agent_request.query,
-            agent_request.task_type,
-            effective_context,
-        )
+            response = await agent.execute(agent_request)
+            response.task_type = task_type
+            response.session_id = session_id or response.session_id
 
-        self.hooks.emit(
-            QueryReceived(query=agent_request.query, task_type=task_type)
-        )
-
-        if task_type == "review":
-            effective_context = agent_request.effective_context()
-            self._validate_review_payload(agent_request, effective_context)
-
-        agent = self.registry.get(task_type)
-        if agent is None:
-            self._raise_agent_not_found(task_type)
-
-        self.hooks.emit(
-            AgentSelected(task_type=task_type, agent_type=agent.agent_type)
-        )
-
-        response = await agent.execute(agent_request)
-        response.task_type = task_type
-        response.session_id = session_id or response.session_id
-
-        if session_svc is not None and session is not None:
-            session_svc.append_assistant_turn(
-                session,
-                content=response.output,
-                agent=response.agent,
-                task_type=task_type,
-            )
-            session_svc.capture_matter_from_response(session, response)
-            session_svc.capture_matter_from_request(session, agent_request)
-            memory_artifacts = await session_svc.maybe_persist_long_term_memory(
-                session, response, task_type
-            )
-            if memory_artifacts:
-                response.artifacts = {**response.artifacts, **memory_artifacts}
-            session_svc.update_summary(session)
-            session_svc.persist(session)
+            if session_svc is not None and session is not None:
+                session_svc.append_assistant_turn(
+                    session,
+                    content=response.output,
+                    agent=response.agent,
+                    task_type=task_type,
+                    matter_id=session.matter.matter_id,
+                )
+                session_svc.capture_matter_from_response(session, response)
+                session_svc.capture_matter_from_request(session, agent_request)
+                memory_artifacts = await session_svc.maybe_persist_long_term_memory(
+                    session, response, task_type
+                )
+                if memory_artifacts:
+                    response.artifacts = {**response.artifacts, **memory_artifacts}
+                session_svc.schedule_fact_extraction(
+                    session, task_type=task_type, response=response
+                )
+                session_svc.update_summary(session)
+                # Blocking DB/file I/O — offload (see load_or_create above).
+                await asyncio.to_thread(session_svc.persist, session)
 
         latency_ms = (time.perf_counter() - started) * 1000
         logger.info(

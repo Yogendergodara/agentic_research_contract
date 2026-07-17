@@ -2,7 +2,7 @@
 
 import re
 
-from deep_research_from_scratch.output_sanitizer import sanitize_output
+from research_agent.output_sanitizer import sanitize_output
 
 METADATA_PATTERNS = [
     "RETRIEVAL_MODE:",

@@ -9,9 +9,9 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-import config
-from clients.base_llm_client import BaseLLMClient, LLMProviderError, LLMResponse
-from main import app
+from legal_ai_reasoning import config
+from legal_ai_reasoning.clients.base_llm_client import BaseLLMClient, LLMProviderError, LLMResponse
+from legal_ai_reasoning.main import app
 
 
 class MockLLMClient(BaseLLMClient):

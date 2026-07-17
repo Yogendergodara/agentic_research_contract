@@ -1,7 +1,7 @@
 """Unit tests for confidence scoring (Phase 9)."""
 
-from deep_research_from_scratch.validation.confidence_scorer import compute_confidence
-from deep_research_from_scratch.validation.models import (
+from research_agent.validation.confidence_scorer import compute_confidence
+from research_agent.validation.models import (
     CitationCoverageReport,
     CoverageReport,
     SourceValidation,

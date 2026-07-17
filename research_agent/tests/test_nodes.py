@@ -11,23 +11,23 @@ from langchain_core.messages import (
 )
 from langgraph.types import Command
 
-from deep_research_from_scratch.legal_think_tool import think_tool
-from deep_research_from_scratch.multi_agent_supervisor import (
+from research_agent.legal_think_tool import think_tool
+from research_agent.multi_agent_supervisor import (
     compact_supervisor_context,
     supervisor,
     supervisor_tools,
 )
-from deep_research_from_scratch.prompts import compress_research_human_message
-from deep_research_from_scratch.research_agent import compact_research_context, llm_call
-from deep_research_from_scratch.research_agent_full import final_report_generation
+from research_agent.prompts import compress_research_human_message
+from research_agent.research_agent import compact_research_context, llm_call
+from research_agent.research_agent_full import final_report_generation
 
 # Import nodes to test
-from deep_research_from_scratch.research_agent_scope import (
+from research_agent.research_agent_scope import (
     clarify_with_user,
     load_memory,
 )
-from deep_research_from_scratch.state_multi_agent_supervisor import SupervisorState
-from deep_research_from_scratch.state_scope import AgentState, SuggestDirections
+from research_agent.state_multi_agent_supervisor import SupervisorState
+from research_agent.state_scope import AgentState, SuggestDirections
 
 # ===== 1. GRACEFUL DEGRADATION TESTS =====
 
@@ -35,8 +35,8 @@ def test_llm_call_degrades_gracefully():
     """Verify llm_call node handles model exception and returns warning message."""
     state = {"researcher_messages": [HumanMessage(content="test")]}
     
-    with patch("deep_research_from_scratch.research_agent.cap_max_tokens_for_prompt", return_value=None):
-        with patch("deep_research_from_scratch.research_agent.invoke_with_retry") as mock_invoke:
+    with patch("research_agent.research_agent.cap_max_tokens_for_prompt", return_value=None):
+        with patch("research_agent.research_agent.invoke_with_retry") as mock_invoke:
             mock_invoke.side_effect = Exception("LLM connection refused")
 
             update = llm_call(state)
@@ -56,8 +56,8 @@ async def test_supervisor_degrades_gracefully():
         research_iterations=0,
     )
     
-    with patch("deep_research_from_scratch.multi_agent_supervisor.cap_max_tokens_for_prompt", return_value=None):
-        with patch("deep_research_from_scratch.multi_agent_supervisor.ainvoke_with_retry") as mock_ainvoke:
+    with patch("research_agent.multi_agent_supervisor.cap_max_tokens_for_prompt", return_value=None):
+        with patch("research_agent.multi_agent_supervisor.ainvoke_with_retry") as mock_ainvoke:
             mock_ainvoke.side_effect = Exception("Anthropic API rate limit")
 
             cmd = await supervisor(state)
@@ -79,7 +79,7 @@ async def test_final_report_generation_degrades_gracefully():
     )
     
     with patch(
-        "deep_research_from_scratch.research_agent_full._invoke_writer",
+        "research_agent.research_agent_full._invoke_writer",
         new=AsyncMock(side_effect=Exception("Context window exceeded")),
     ):
         update = await final_report_generation(state, config={"configurable": {"thread_id": "sess_writer"}})
@@ -100,10 +100,10 @@ def test_load_memory_hybrid_recall(configure_test_memory_dir):
     )
     
     # Mock search_longterm to return hits
-    from deep_research_from_scratch.memory_backend import MemoryHit
+    from research_agent.memory_backend import MemoryHit
     mock_hit = MemoryHit(text="Section 27 is void", source="contract_act.md")
     
-    with patch("deep_research_from_scratch.research_agent_scope.get_memory_backend") as mock_get_backend:
+    with patch("research_agent.research_agent_scope.get_memory_backend") as mock_get_backend:
         mock_backend = MagicMock()
         mock_backend.search_longterm.return_value = [mock_hit]
         mock_backend.search_session.return_value = []
@@ -130,7 +130,7 @@ def test_clarify_with_user_bypass_when_disabled():
     """When ALLOW_CLARIFICATION is false, skip LLM and proceed to write_research_brief."""
     state = AgentState(messages=[HumanMessage(content="help")])
 
-    with patch("deep_research_from_scratch.research_agent_scope.app_config.ALLOW_CLARIFICATION", False):
+    with patch("research_agent.research_agent_scope.app_config.ALLOW_CLARIFICATION", False):
         cmd = clarify_with_user(state, config={"configurable": {"thread_id": "s1"}})
         # Clarification bypass now hands off to the entity-resolution chain
         # (resolve_entities -> resolve_temporal_law -> ... -> write_research_brief).
@@ -143,7 +143,7 @@ def test_clarify_with_user_bypass_for_deep_mode():
     """Deep research should start immediately without direction selection."""
     state = AgentState(messages=[HumanMessage(content="Section 302 IPC")])
 
-    with patch("deep_research_from_scratch.research_agent_scope.app_config.ALLOW_CLARIFICATION", True):
+    with patch("research_agent.research_agent_scope.app_config.ALLOW_CLARIFICATION", True):
         cmd = clarify_with_user(
             state,
             config={"configurable": {"thread_id": "s1", "research_mode": "deep"}},
@@ -156,13 +156,13 @@ def test_clarify_with_user_greeting_fast_path():
     """Greetings should get a direct reply and stop — no research, even in deep mode."""
     state = AgentState(messages=[HumanMessage(content="hi")])
 
-    with patch("deep_research_from_scratch.research_agent_scope.app_config.ALLOW_CLARIFICATION", False):
+    with patch("research_agent.research_agent_scope.app_config.ALLOW_CLARIFICATION", False):
         cmd = clarify_with_user(state, config={"configurable": {"thread_id": "s1"}})
         assert cmd.goto == "__end__"
         assert "legal research assistant" in cmd.update["messages"][0].content.lower()
         assert cmd.update["final_report"]
 
-    with patch("deep_research_from_scratch.research_agent_scope.app_config.ALLOW_CLARIFICATION", True):
+    with patch("research_agent.research_agent_scope.app_config.ALLOW_CLARIFICATION", True):
         cmd = clarify_with_user(
             state,
             config={"configurable": {"thread_id": "s1", "research_mode": "deep"}},
@@ -175,7 +175,7 @@ def test_clarify_with_user_legal_question_not_greeting():
     """Legal questions must still proceed to research in deep mode."""
     state = AgentState(messages=[HumanMessage(content="Section 302 IPC")])
 
-    with patch("deep_research_from_scratch.research_agent_scope.app_config.ALLOW_CLARIFICATION", True):
+    with patch("research_agent.research_agent_scope.app_config.ALLOW_CLARIFICATION", True):
         cmd = clarify_with_user(
             state,
             config={"configurable": {"thread_id": "s1", "research_mode": "deep"}},
@@ -199,8 +199,8 @@ def test_clarify_with_user_routing():
         verification="",
     )
 
-    with patch("deep_research_from_scratch.research_agent_scope.app_config.ALLOW_CLARIFICATION", True):
-        with patch("deep_research_from_scratch.research_agent_scope._get_model") as mock_get_model:
+    with patch("research_agent.research_agent_scope.app_config.ALLOW_CLARIFICATION", True):
+        with patch("research_agent.research_agent_scope._get_model") as mock_get_model:
             mock_get_model.return_value.with_structured_output.return_value.invoke.return_value = mock_directions
 
             cmd = clarify_with_user(state, config={"configurable": {"thread_id": "s1"}})
@@ -216,8 +216,8 @@ def test_clarify_with_user_routing():
         clarification_question="What was the date of the alleged offence?",
         verification="",
     )
-    with patch("deep_research_from_scratch.research_agent_scope.app_config.ALLOW_CLARIFICATION", True):
-        with patch("deep_research_from_scratch.research_agent_scope._get_model") as mock_get_model:
+    with patch("research_agent.research_agent_scope.app_config.ALLOW_CLARIFICATION", True):
+        with patch("research_agent.research_agent_scope._get_model") as mock_get_model:
             mock_get_model.return_value.with_structured_output.return_value.invoke.return_value = mock_ask
 
             cmd = clarify_with_user(state, config={"configurable": {"thread_id": "s1"}})
@@ -232,8 +232,8 @@ def test_clarify_with_user_routing():
         clarification_question="",
         verification="Proceeding under Supreme Court rules.",
     )
-    with patch("deep_research_from_scratch.research_agent_scope.app_config.ALLOW_CLARIFICATION", True):
-        with patch("deep_research_from_scratch.research_agent_scope._get_model") as mock_get_model:
+    with patch("research_agent.research_agent_scope.app_config.ALLOW_CLARIFICATION", True):
+        with patch("research_agent.research_agent_scope._get_model") as mock_get_model:
             mock_get_model.return_value.with_structured_output.return_value.invoke.return_value = mock_proceed
 
             cmd = clarify_with_user(state, config={"configurable": {"thread_id": "s1"}})
@@ -250,8 +250,8 @@ def test_clarify_with_user_routing():
         clarification_question="",
         verification="",
     )
-    with patch("deep_research_from_scratch.research_agent_scope.app_config.ALLOW_CLARIFICATION", True):
-        with patch("deep_research_from_scratch.research_agent_scope._get_model") as mock_get_model:
+    with patch("research_agent.research_agent_scope.app_config.ALLOW_CLARIFICATION", True):
+        with patch("research_agent.research_agent_scope._get_model") as mock_get_model:
             mock_get_model.return_value.with_structured_output.return_value.invoke.return_value = mock_direct
 
             cmd = clarify_with_user(state_hi, config={"configurable": {"thread_id": "s1"}})
@@ -265,7 +265,7 @@ def test_graph_compaction_nodes():
     """Verify graph context compaction nodes return correct updates."""
     # Researcher compaction
     state_res = {"researcher_messages": [HumanMessage(content="msg", id="1")] * 20}
-    with patch("deep_research_from_scratch.research_agent.compact_message_list") as mock_compact:
+    with patch("research_agent.research_agent.compact_message_list") as mock_compact:
         mock_compact.return_value = [RemoveMessage(id="1"), SystemMessage(content="summary")]
         update = compact_research_context(state_res)
         assert "researcher_messages" in update
@@ -279,7 +279,7 @@ def test_graph_compaction_nodes():
         raw_notes=[],
         research_iterations=1,
     )
-    with patch("deep_research_from_scratch.multi_agent_supervisor.compact_message_list") as mock_compact:
+    with patch("research_agent.multi_agent_supervisor.compact_message_list") as mock_compact:
         mock_compact.return_value = [RemoveMessage(id="2"), SystemMessage(content="summary")]
         update = compact_supervisor_context(state_sup)
         assert "supervisor_messages" in update
@@ -316,7 +316,7 @@ async def test_supervisor_tools_gather_failure():
         raise ValueError("Sub-agent process timeout")
 
     with patch(
-        "deep_research_from_scratch.multi_agent_supervisor.astream_with_progress",
+        "research_agent.multi_agent_supervisor.astream_with_progress",
         new=_failing_research,
     ):
         cmd = await supervisor_tools(state, config={"configurable": {"thread_id": "sup_tools_test"}})
@@ -349,8 +349,8 @@ def test_think_tool_execution():
 async def test_run_supervisor_subgraph_maps_iterations_to_retrieval_rounds():
     """The supervisor reports research_iterations; the platform reads
     retrieval_round_count — the subgraph wrapper must map one to the other."""
-    from deep_research_from_scratch.research_agent_full import run_supervisor_subgraph
-    from deep_research_from_scratch.state_scope import AgentState
+    from research_agent.research_agent_full import run_supervisor_subgraph
+    from research_agent.state_scope import AgentState
 
     state = AgentState(
         messages=[],
@@ -363,11 +363,11 @@ async def test_run_supervisor_subgraph_maps_iterations_to_retrieval_rounds():
         return {"research_iterations": 2, "notes": ["found things"]}
 
     with patch(
-        "deep_research_from_scratch.research_agent_full.get_supervisor_graph",
+        "research_agent.research_agent_full.get_supervisor_graph",
         return_value=MagicMock(),
     ):
         with patch(
-            "deep_research_from_scratch.research_agent_full.astream_with_progress",
+            "research_agent.research_agent_full.astream_with_progress",
             new=_fake_supervisor,
         ):
             update = await run_supervisor_subgraph(

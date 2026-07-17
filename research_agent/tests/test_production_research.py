@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from deep_research_from_scratch.failure_mode import build_failure_report, make_failure
-from deep_research_from_scratch.research_planner import generate_research_plan
-from deep_research_from_scratch.validation.models import ResolvedEntity
+from research_agent.failure_mode import build_failure_report, make_failure
+from research_agent.research_planner import generate_research_plan
+from research_agent.validation.models import ResolvedEntity
 
 
 def test_research_plan_criminal_case():

@@ -108,7 +108,7 @@ async def _stream_v1_query(
         yield sse_done()
     except Exception as exc:
         logger.exception("v1 stream error session_id=%s", session_id)
-        from deep_research_from_scratch.output_sanitizer import GRACEFUL_ERROR_MESSAGE
+        from research_agent.output_sanitizer import GRACEFUL_ERROR_MESSAGE
 
         yield sse_line({"content": GRACEFUL_ERROR_MESSAGE})
         yield sse_done()
@@ -201,12 +201,12 @@ async def get_memories(
     project_id: str | None = None,
 ) -> list[dict[str, str]]:
     """Return the MEMORY.md index entries for the requesting user (and optionally a project)."""
-    from deep_research_from_scratch.memory_namespace import (
+    from research_agent.memory_namespace import (
         MemoryNamespace,
         resolve_memory_paths,
     )
-    from deep_research_from_scratch.memory_tools import get_memory_root
-    from deep_research_from_scratch.memory_store import ENTRYPOINT_NAME
+    from research_agent.memory_tools import get_memory_root
+    from research_agent.memory_store import ENTRYPOINT_NAME
     import re
 
     ns = MemoryNamespace(
@@ -251,12 +251,12 @@ async def delete_memory(
 ) -> dict[str, str]:
     """Delete a named memory file and remove its pointer from MEMORY.md."""
     import re as _re
-    from deep_research_from_scratch.memory_namespace import (
+    from research_agent.memory_namespace import (
         MemoryNamespace,
         resolve_memory_paths,
     )
-    from deep_research_from_scratch.memory_tools import get_memory_root
-    from deep_research_from_scratch.memory_store import ENTRYPOINT_NAME
+    from research_agent.memory_tools import get_memory_root
+    from research_agent.memory_store import ENTRYPOINT_NAME
 
     # Sanitize filename — allow only safe characters
     safe_name = _re.sub(r"[^a-zA-Z0-9_\-\.]", "", filename)

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import uuid
 from pathlib import Path
 
 from legal_ai_platform.session.models import SessionState
@@ -32,10 +34,15 @@ class SessionFileStore:
     def save(self, state: SessionState) -> None:
         path = self._path(state.tenant_id, state.thread_id)
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(
+        # Write to a temp file then atomically rename, so a concurrent reader
+        # never observes a partially-written file and a crash mid-write can't
+        # corrupt the existing state.json.
+        tmp_path = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+        tmp_path.write_text(
             state.model_dump_json(indent=2),
             encoding="utf-8",
         )
+        os.replace(tmp_path, path)
 
     def delete(self, tenant_id: str, thread_id: str) -> bool:
         path = self._path(tenant_id, thread_id)

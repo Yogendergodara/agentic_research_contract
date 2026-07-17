@@ -6,6 +6,8 @@ export interface SessionSummary {
   title: string;
   mode: string;
   createdAt: string | null;
+  pinned: boolean;
+  archived: boolean;
 }
 
 export interface SessionMessage {
@@ -15,11 +17,37 @@ export interface SessionMessage {
   createdAt: string | null;
 }
 
-export async function listSessions(page = 0, size = 20): Promise<SessionSummary[]> {
+export async function listSessions(page = 0, size = 20, archived = false): Promise<SessionSummary[]> {
   try {
-    return await apiFetch<SessionSummary[]>(`/chat/sessions?page=${page}&size=${size}`);
+    return await apiFetch<SessionSummary[]>(`/chat/sessions?page=${page}&size=${size}&archived=${archived}`);
   } catch {
     return [];
+  }
+}
+
+export async function setSessionPinned(id: string, pinned: boolean): Promise<boolean> {
+  try {
+    await apiFetch<void>(`/chat/sessions/${id}/pin`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pinned }),
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function setSessionArchived(id: string, archived: boolean): Promise<boolean> {
+  try {
+    await apiFetch<void>(`/chat/sessions/${id}/archive`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ archived }),
+    });
+    return true;
+  } catch {
+    return false;
   }
 }
 

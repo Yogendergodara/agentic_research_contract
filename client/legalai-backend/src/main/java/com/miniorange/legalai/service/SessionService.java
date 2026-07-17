@@ -100,6 +100,32 @@ public class SessionService {
         return sessionRepo.findAllByUserOrderByCreatedAtDesc(user, PageRequest.of(page, size));
     }
 
+    /** List sessions filtered by archived state, pinned chats first. */
+    public Page<ResearchSession> listForUser(User user, int page, int size, boolean archived) {
+        return sessionRepo.findAllByUserAndArchivedOrderByPinnedDescCreatedAtDesc(
+                user, archived, PageRequest.of(page, size));
+    }
+
+    @Transactional
+    public boolean setPinned(String sessionId, boolean pinned, User user) {
+        return sessionRepo.findByIdAndUser(sessionId, user).map(s -> {
+            s.setPinned(pinned);
+            sessionRepo.save(s);
+            return true;
+        }).orElse(false);
+    }
+
+    @Transactional
+    public boolean setArchived(String sessionId, boolean archived, User user) {
+        return sessionRepo.findByIdAndUser(sessionId, user).map(s -> {
+            s.setArchived(archived);
+            // Archiving a pinned chat unpins it so it doesn't jump to the top on restore.
+            if (archived) s.setPinned(false);
+            sessionRepo.save(s);
+            return true;
+        }).orElse(false);
+    }
+
     public Optional<ResearchSession> findSession(String sessionId, User user) {
         return sessionRepo.findByIdAndUser(sessionId, user);
     }

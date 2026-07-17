@@ -1,11 +1,11 @@
-"""Typed HTTP client for the Legal ai Retrieval MCP Server."""
+"""Typed HTTP client for the infra Retrieval MCP Server."""
 
 from __future__ import annotations
 
 import logging
 from typing import Any, Literal
 
-from deep_research_from_scratch.mcp_client import (
+from research_agent.mcp_client import (
     CitationDirection,
     RetrievalMCPClient as _RawRetrievalMCPClient,
     SearchType,

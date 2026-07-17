@@ -13,7 +13,7 @@ from typing import Any
 
 from langchain_core.messages import HumanMessage
 
-from deep_research_from_scratch.platform_session_bridge import (
+from research_agent.platform_session_bridge import (
     activate_platform_session,
     clear_platform_session,
 )
@@ -191,7 +191,7 @@ def _seed_retrieval_context(run_config: dict[str, Any]) -> None:
     """
     configurable = run_config.get("configurable") or {}
     try:
-        from deep_research_from_scratch.retrieval_bridge import set_request_context
+        from research_agent.retrieval_bridge import set_request_context
 
         set_request_context(
             tenant_id=configurable.get("tenant_id"),
@@ -203,8 +203,8 @@ def _seed_retrieval_context(run_config: dict[str, Any]) -> None:
         logger.warning("failed to seed retrieval bridge context", exc_info=True)
 
 
-from deep_research_from_scratch.output_sanitizer import GRACEFUL_ERROR_MESSAGE
-from deep_research_from_scratch.report_sources import strip_status_tags
+from research_agent.output_sanitizer import GRACEFUL_ERROR_MESSAGE
+from research_agent.report_sources import strip_status_tags
 
 
 def _strip_confidence_markers(text: str) -> str:

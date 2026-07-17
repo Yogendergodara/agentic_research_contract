@@ -26,18 +26,31 @@ class TaskClassifier:
     Structured for future LLM-based classification without changing the orchestrator.
     """
 
+    # Strong review-intent signals: explicit "review/redline this contract"-style
+    # phrasing, or compliance-check language. These route to "review" regardless
+    # of whether a contract is already attached — if none is, the orchestrator's
+    # payload validation asks the user to upload one, which is correct behaviour.
+    _STRONG_REVIEW_RULE: re.Pattern[str] = re.compile(
+        r"\b("
+        r"review\s+(?:this|the|my|our)?\s*(?:contract|agreement|nda|msa|document|clause)"
+        r"|(?:contract|agreement|nda|msa)\s+review"
+        r"|redline"
+        r"|compliance\s+check|check\s+compliance|compare.+policy"
+        r"|against\s+(?:our\s+|the\s+)?policy|policy\s+compliance|non[- ]compliant"
+        r")\b",
+        re.I,
+    )
+
+    # Weak signals: bare nouns like "agreement" or "clause" show up constantly in
+    # ordinary legal-research questions too (e.g. "stamp duty on a sale agreement",
+    # "regulatory requirements for X"). Only treat these as review-intent when a
+    # contract is already attached to the request — never from wording alone.
+    _WEAK_REVIEW_NOUNS_RULE: re.Pattern[str] = re.compile(
+        r"\b(contract|agreement|clause|NDA|MSA|regulatory|regulation)\b", re.I
+    )
+
     _RULES: list[tuple[str, re.Pattern[str]]] = [
-        (
-            "review",
-            re.compile(
-                r"\b("
-                r"review|compliance check|check compliance|compare.+policy|"
-                r"against (our |the )?policy|policy compliance|non[- ]compliant|"
-                r"contract|agreement|clause|NDA|MSA|regulatory|regulation"
-                r")\b",
-                re.I,
-            ),
-        ),
+        ("review", _STRONG_REVIEW_RULE),
         ("drafting", re.compile(r"\b(draft|write|prepare|generate)\b.*\b(notice|petition|letter|memo)\b", re.I)),
         ("summary", re.compile(r"\b(summarize|summary|summarise)\b", re.I)),
         ("litigation", re.compile(r"\b(litigation|lawsuit|comparable cases|risk)\b", re.I)),
@@ -63,10 +76,8 @@ class TaskClassifier:
             return "review"
 
         has_contract = bool(ctx.get("contract_text") or ctx.get("contract_document_id"))
-        if has_contract:
-            for task_type, pattern in self._RULES:
-                if task_type == "review" and pattern.search(query):
-                    return "review"
+        if has_contract and self._WEAK_REVIEW_NOUNS_RULE.search(query):
+            return "review"
 
         for task_type, pattern in self._RULES:
             if pattern.search(query):

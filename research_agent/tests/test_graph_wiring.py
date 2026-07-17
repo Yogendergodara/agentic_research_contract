@@ -1,10 +1,10 @@
 """Tests to verify LangGraph workflow architectures, node registrations, and transitions."""
 
-from deep_research_from_scratch.multi_agent_supervisor import get_supervisor_graph
-from deep_research_from_scratch.research_agent import researcher_agent
-from deep_research_from_scratch.research_agent_full import deep_researcher_builder
-from deep_research_from_scratch.research_agent_normal import normal_researcher_builder
-from deep_research_from_scratch.research_agent_scope import get_scope_graph
+from research_agent.multi_agent_supervisor import get_supervisor_graph
+from research_agent.research_agent import researcher_agent
+from research_agent.research_agent_full import deep_researcher_builder
+from research_agent.research_agent_normal import normal_researcher_builder
+from research_agent.research_agent_scope import get_scope_graph
 
 agent = deep_researcher_builder.compile()
 normal_agent = normal_researcher_builder.compile()

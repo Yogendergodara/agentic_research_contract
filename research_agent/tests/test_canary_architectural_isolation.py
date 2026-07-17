@@ -2,15 +2,15 @@
 
 from __future__ import annotations
 
-from deep_research_from_scratch.leading_case_validation import (
+from research_agent.leading_case_validation import (
     corpus_has_leading_case,
     gapfill_search_queries,
     leading_case_present_ok,
     needs_leading_case_gapfill,
     required_leading_case_names,
 )
-from deep_research_from_scratch.myth_validation import validate_myth_structure
-from deep_research_from_scratch.numeric_authority import (
+from research_agent.myth_validation import validate_myth_structure
+from research_agent.numeric_authority import (
     clear_answer_cache,
     enforce_numeric_authority,
     figures_supported_by_corpus,
@@ -19,9 +19,9 @@ from deep_research_from_scratch.numeric_authority import (
     schedule_first_search_queries,
     store_cached_answer,
 )
-from deep_research_from_scratch.source_registry import RetrievedSource
-from deep_research_from_scratch.state_scope import NOTES_CLEAR_SENTINEL, merge_clearable_notes
-from deep_research_from_scratch.topic_validation import (
+from research_agent.source_registry import RetrievedSource
+from research_agent.state_scope import NOTES_CLEAR_SENTINEL, merge_clearable_notes
+from research_agent.topic_validation import (
     prior_user_topic_from_messages,
     should_isolate_turn,
     topics_are_disjoint,

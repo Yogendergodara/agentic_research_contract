@@ -53,12 +53,6 @@ def reset_llm_limiter() -> None:
     from review_agent.models.llm_key_pool import reset_llm_key_pool
 
     reset_llm_key_pool()
-    try:
-        from mistral_rate_limit import reset as reset_mistral_rate_limit
-
-        reset_mistral_rate_limit()
-    except ImportError:
-        pass
 
 
 def reset_limiter_rate_limit_events() -> None:
@@ -75,37 +69,7 @@ def get_llm_limiter_stats() -> dict[str, int]:
     base: dict[str, int] = {"rate_limit_events": 0, **stats}
     if _limiter is not None:
         base["rate_limit_events"] = _limiter.rate_limit_events
-    base.update(_external_rate_limit_stats())
     return base
-
-
-def _external_rate_limit_stats() -> dict[str, int | float]:
-    """Optional Mistral proactive limiter (Legal/mistral_rate_limit/)."""
-    if _env("MISTRAL_RATE_LIMIT_ENABLED", "").lower() not in ("1", "true", "yes"):
-        return {}
-    try:
-        from mistral_rate_limit import get_stats
-
-        return get_stats()
-    except ImportError:
-        return {}
-
-
-async def _acquire_provider_rate_slot() -> None:
-    """Proactive Mistral pacing — external module, removable via env flag."""
-    if _env("MISTRAL_RATE_LIMIT_ENABLED", "").lower() not in ("1", "true", "yes"):
-        return
-    provider = _env("LLM_PROVIDER", "").lower()
-    if provider not in ("mistralai", "mistral"):
-        return
-    try:
-        from mistral_rate_limit import acquire_slot
-    except ImportError:
-        logger.debug("mistral_rate_limit not on PYTHONPATH; proactive throttle skipped")
-        return
-    wait = await acquire_slot()
-    if wait > 0.5:
-        logger.debug("Mistral rate slot acquired after %.2fs wait", wait)
 
 
 def _get_limiter() -> _ReviewLLMLimiter:
@@ -246,7 +210,6 @@ def _extract_json_object(text: str) -> dict[str, Any]:
 
 
 async def _ainvoke_with_rate_slot(model: BaseChatModel, messages: list[Any]) -> Any:
-    await _acquire_provider_rate_slot()
     return await model.ainvoke(messages)
 
 

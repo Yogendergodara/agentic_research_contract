@@ -8,6 +8,7 @@ Research and contract review both use this gateway only (no separate public revi
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from contextlib import asynccontextmanager
@@ -28,6 +29,7 @@ from legal_ai_platform.auth.dependencies import (
 )
 from legal_ai_platform.auth.principal import Principal
 from legal_ai_platform.container import PlatformContainer, get_container
+from legal_ai_platform.mcp.auth_context import set_outbound_auth_token
 from legal_ai_platform.db.session import init_db
 from legal_ai_platform.gateway.auth_routes import router as auth_router
 from legal_ai_platform.gateway.v1_routes import router as v1_router
@@ -94,6 +96,16 @@ async def health() -> dict[str, Any]:
         checks["document_mcp"] = f"error: {exc}"
         checks["status"] = "degraded"
 
+    try:
+        reasoning = await container.reasoning_client.health()
+        checks["reasoning_mcp"] = reasoning.get("status", "unknown")
+        checks["reasoning_provider"] = reasoning.get("provider")
+        if reasoning.get("status") not in (None, "ok"):
+            checks["status"] = "degraded"
+    except Exception as exc:  # noqa: BLE001
+        checks["reasoning_mcp"] = f"error: {exc}"
+        checks["status"] = "degraded"
+
     return checks
 
 
@@ -107,11 +119,19 @@ async def list_agents() -> dict[str, Any]:
     }
 
 
+@app.get("/metrics")
+async def metrics() -> dict[str, Any]:
+    """In-memory counters aggregated from observability events (reset on restart)."""
+    container: PlatformContainer = app.state.container
+    return container.metrics.snapshot()
+
+
 @app.get("/sessions/{thread_id}")
 async def get_session(thread_id: str, tenant_id: str = "default") -> dict[str, Any]:
     """Read unified session state (transcript, matter, summary)."""
     container: PlatformContainer = app.state.container
-    state = container.session_service.get_session(tenant_id, thread_id)
+    # Blocking DB/file I/O — offload so it doesn't stall the event loop.
+    state = await asyncio.to_thread(container.session_service.get_session, tenant_id, thread_id)
     if state is None:
         raise HTTPException(status_code=404, detail=f"Session not found: {thread_id}")
     return state.model_dump(mode="json")
@@ -125,7 +145,9 @@ async def delete_session(
 ) -> dict[str, Any]:
     """Delete unified session state for a thread."""
     container: PlatformContainer = app.state.container
-    result = container.session_service.delete_session(
+    # Blocking DB/file I/O — offload so it doesn't stall the event loop.
+    result = await asyncio.to_thread(
+        container.session_service.delete_session,
         tenant_id,
         thread_id,
         cleanup_legacy_research=cleanup_legacy_research,
@@ -148,7 +170,13 @@ async def query(
     Returns SSE (``text/event-stream``) when the client sends
     ``Accept: text/event-stream``; otherwise returns plain JSON (Format A).
     """
-    body = enrich_agent_request(body, principal, db, auth_token=token)
+    # Downstream retrieval-mcp/document-mcp/reasoning-mcp calls made while
+    # handling this request reuse this same already-validated token (see
+    # mcp/auth_context.py) — those services also require AUTH_REQUIRED=true now.
+    set_outbound_auth_token(token)
+    # enrich_agent_request does a sync DB call (SessionRegistry.authorize) —
+    # offload so it doesn't stall the event loop for other in-flight requests.
+    body = await asyncio.to_thread(enrich_agent_request, body, principal, db, auth_token=token)
     container: PlatformContainer = app.state.container
     started = time.perf_counter()
     logger.info(
@@ -197,7 +225,7 @@ async def generate_title(
 ) -> _TitleResponse:
     """Generate a short (4-7 word) chat title from the first user query."""
     try:
-        from deep_research_from_scratch.model_config import get_chat_model
+        from research_agent.model_config import get_chat_model
         from langchain_core.messages import HumanMessage, SystemMessage
 
         model = get_chat_model("summarizer")

@@ -92,6 +92,9 @@ class ContextSummary:
     is_follow_up: bool = False
     detected_references: list[str] = field(default_factory=list)
     relevance_scores: dict[int, float] = field(default_factory=dict)
+    # Set when Track A isolation fires — research graph should respect this.
+    isolate_turn: bool = False
+    prior_user_query: str = ""
 
 
 class ContextManager:
@@ -115,6 +118,42 @@ class ContextManager:
         """
         if not history:
             return ContextSummary()
+
+        # Track A: self-contained / topic-change / disjoint prior topic must never
+        # be treated as follow-ups — that causes the rewriter to inject prior topics.
+        try:
+            from research_agent.topic_validation import (
+                is_self_contained_new_topic,
+                is_topic_change_signal,
+                should_isolate_turn,
+                topics_are_disjoint,
+            )
+
+            prior_user = ""
+            for msg in reversed(history or []):
+                if msg.get("role") == "user":
+                    c = str(msg.get("content") or "").strip()
+                    if c and c != (query or "").strip():
+                        prior_user = c
+                        break
+
+            if (
+                is_self_contained_new_topic(query)
+                or is_topic_change_signal(query)
+                or should_isolate_turn(query, prior_user=prior_user)
+                or (prior_user and topics_are_disjoint(query, prior_user))
+            ):
+                return ContextSummary(
+                    recent_messages=[],
+                    current_topic="",
+                    is_follow_up=False,
+                    detected_references=[],
+                    relevance_scores={},
+                    isolate_turn=True,
+                    prior_user_query=prior_user,
+                )
+        except Exception:  # noqa: BLE001
+            pass
 
         detected_refs = self._detect_reference_terms(query)
         scores = self._score_messages(query, history)

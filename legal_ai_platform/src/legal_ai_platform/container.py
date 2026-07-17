@@ -13,16 +13,21 @@ import os
 
 from pathlib import Path
 
+import httpx
+
 from legal_ai_platform.agents.research.research_agent import ResearchAgent
 from legal_ai_platform.agents.review.review_agent import ReviewAgent
+from legal_ai_platform.agents.summary.summary_agent import SummaryAgent
 from legal_ai_platform.config import PlatformSettings, get_settings
 from legal_ai_platform.context.context_manager import ContextManager
 from legal_ai_platform.context.query_rewriter import QueryRewriter
 from legal_ai_platform.entity_resolution.service import EntityResolutionService
 from legal_ai_platform.intent_classification.llm_client import LangChainLlmClient
 from legal_ai_platform.mcp.document_client import DocumentMCPClient
+from legal_ai_platform.mcp.reasoning_client import ReasoningMCPClient
 from legal_ai_platform.mcp.retrieval_client import RetrievalMCPClient
 from legal_ai_platform.observability.hooks import HookRegistry
+from legal_ai_platform.observability.metrics import MetricsHook
 from legal_ai_platform.orchestration.classifier import TaskClassifier
 from legal_ai_platform.orchestration.intent_orchestration import OrchestrationFlow
 from legal_ai_platform.orchestration.orchestrator import QueryOrchestrator
@@ -31,9 +36,11 @@ from legal_ai_platform.response.strategy_selector import ResponseStrategySelecto
 from legal_ai_platform.session import SessionFileStore, SessionPostgresStore, SessionService
 from legal_ai_platform.session.memory_bridge import MemoryBridge
 from legal_ai_platform.session.memory_postgres import PostgresMemoryStore
+from legal_ai_platform.session.fact_extraction import BackgroundFactExtractionScheduler
+from legal_ai_platform.session.semantic_facts import SemanticFactsStore
 from legal_ai_platform.session.store import SessionStore
 
-from deep_research_from_scratch.mcp_client import (
+from research_agent.mcp_client import (
     RetrievalMCPClient as ResearchRetrievalClient,
     set_retrieval_client,
 )
@@ -50,9 +57,17 @@ class PlatformContainer:
         self.settings = settings or get_settings()
         os.environ.setdefault("RETRIEVAL_SERVER_URL", self.settings.retrieval_server_url)
         os.environ.setdefault("DOCUMENT_SERVER_URL", self.settings.document_server_url)
+        os.environ.setdefault("REASONING_SERVER_URL", self.settings.reasoning_server_url)
         self.hooks = HookRegistry()
-        retrieval_timeout = max(60.0, float(self.settings.retrieval_timeout_seconds))
+        self.metrics = MetricsHook()
+        self.hooks.register(self.metrics)
+        # Configured timeout is respected as-is (previously floored to 60s,
+        # which silently overrode a shorter admin-configured timeout).
+        retrieval_timeout = float(self.settings.retrieval_timeout_seconds)
         # Raw client for the research graph (returns dict hits from /tools/search).
+        # Pools its own httpx.AsyncClient internally, keyed by event loop —
+        # safe across both the uvicorn request loop and the research
+        # retrieval bridge's background loop.
         research_retrieval_client = ResearchRetrievalClient(
             base_url=self.settings.retrieval_server_url,
             timeout_seconds=retrieval_timeout,
@@ -61,27 +76,50 @@ class PlatformContainer:
         self._research_retrieval_client = research_retrieval_client
         set_retrieval_client(research_retrieval_client)
         # Platform wrapper normalizes hits to RetrievalResult for gateway/intent flows.
+        # Also self-pools (same base class as research_retrieval_client).
         self.retrieval_client = RetrievalMCPClient(
             base_url=self.settings.retrieval_server_url,
             timeout_seconds=retrieval_timeout,
             max_retries=self.settings.retrieval_max_retries,
             hooks=self.hooks,
         )
+        # document_client / reasoning_client only ever run on the single,
+        # stable uvicorn event loop (no background bridge), so each gets one
+        # long-lived pooled httpx.AsyncClient instead of paying a fresh
+        # TCP/TLS handshake per MCP call.
+        self._document_http_client = httpx.AsyncClient(
+            timeout=httpx.Timeout(self.settings.document_timeout_seconds),
+            limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
+        )
         self.document_client = DocumentMCPClient(
             base_url=self.settings.document_server_url,
             timeout_seconds=self.settings.document_timeout_seconds,
             max_retries=self.settings.document_max_retries,
             hooks=self.hooks,
+            http_client=self._document_http_client,
+        )
+        self._reasoning_http_client = httpx.AsyncClient(
+            timeout=httpx.Timeout(self.settings.reasoning_timeout_seconds),
+            limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
+        )
+        self.reasoning_client = ReasoningMCPClient(
+            base_url=self.settings.reasoning_server_url,
+            timeout_seconds=self.settings.reasoning_timeout_seconds,
+            max_retries=self.settings.reasoning_max_retries,
+            hooks=self.hooks,
+            http_client=self._reasoning_http_client,
         )
         self.registry = AgentRegistry()
         session_store = self._build_session_store()
         memory_bridge = self._build_memory_bridge()
+        fact_extraction = self._build_fact_extraction()
         self.session_service = SessionService(
             session_store,
             memory_bridge=memory_bridge,
             transcript_limit=self.settings.session_transcript_max_turns,
             platform_owns_session=self.settings.platform_owns_session,
             delete_legacy_research_files=self.settings.session_delete_legacy_research_files,
+            fact_extraction=fact_extraction,
         )
         self._register_agents()
         self.classifier = TaskClassifier()
@@ -92,9 +130,10 @@ class PlatformContainer:
             session_service=self.session_service,
         )
         logger.info(
-            "registered agents=%s retrieval_url=%s",
+            "registered agents=%s retrieval_url=%s reasoning_url=%s",
             self.registry.list_task_types(),
             self.settings.retrieval_server_url,
+            self.settings.reasoning_server_url,
         )
         self.llm_client = LangChainLlmClient()
         self.context_manager = ContextManager()
@@ -126,6 +165,12 @@ class PlatformContainer:
             hooks=self.hooks,
         )
         self.registry.register("review", review_agent)
+        summary_agent = SummaryAgent(
+            reasoning_client=self.reasoning_client,
+            document_client=self.document_client,
+            hooks=self.hooks,
+        )
+        self.registry.register("summary", summary_agent)
 
     def _require_database_url(self) -> str:
         database_url = self.settings.database_url
@@ -153,12 +198,30 @@ class PlatformContainer:
             )
         return MemoryBridge(self.retrieval_client, max_hits=max_hits)
 
+    def _build_fact_extraction(self) -> BackgroundFactExtractionScheduler | None:
+        if self.settings.session_store_backend != "postgres":
+            return None
+        try:
+            database_url = self._require_database_url()
+        except ValueError:
+            return None
+        return BackgroundFactExtractionScheduler(
+            self.reasoning_client,
+            SemanticFactsStore(database_url),
+        )
+
     async def shutdown(self) -> None:
         """Clean up resources on application shutdown."""
         logger.info("shutting down platform container")
         await self.retrieval_client.close()
         await self._research_retrieval_client.close()
         await self.document_client.close()
+        await self.reasoning_client.close()
+        # document_client/reasoning_client treat an injected http_client as
+        # caller-owned (see BaseMCPClient.close docstring) — the container
+        # built them, so the container closes them.
+        await self._document_http_client.aclose()
+        await self._reasoning_http_client.aclose()
 
 
 _container: PlatformContainer | None = None
@@ -175,7 +238,7 @@ def get_container() -> PlatformContainer:
 def reset_container() -> None:
     """Reset the singleton container (for testing)."""
     global _container  # noqa: PLW0603
-    from deep_research_from_scratch.mcp_client import reset_retrieval_client
+    from research_agent.mcp_client import reset_retrieval_client
 
     _container = None
     reset_retrieval_client()

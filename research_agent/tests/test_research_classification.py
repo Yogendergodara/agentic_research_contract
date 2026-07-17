@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from deep_research_from_scratch.research_classification import (
+from research_agent.research_classification import (
     ResearchType,
     classify_research_type,
     coerce_research_type,

@@ -10,12 +10,20 @@ from typing import Any, AsyncIterator
 
 import httpx
 
+from legal_ai_platform.mcp.auth_context import get_outbound_auth_token
 from legal_ai_platform.observability.events import Failure, ToolCalled
 from legal_ai_platform.observability.hooks import HookRegistry
 
 
 class MCPClientError(Exception):
     """Raised when an MCP tool call fails after retries."""
+
+
+# 4xx (other than 408/429) means the request itself is malformed/rejected —
+# retrying it just wastes latency and, for non-idempotent writes (save,
+# ingest, register), risks duplicate side effects if a retry ever succeeded
+# after an ambiguous failure. Only genuinely transient conditions retry.
+_RETRYABLE_STATUS_CODES = frozenset({408, 429, 500, 502, 503, 504})
 
 
 class BaseMCPClient(ABC):
@@ -54,7 +62,10 @@ class BaseMCPClient(ABC):
         if self._injected_client is not None:
             yield self._injected_client
             return
-        async with httpx.AsyncClient(timeout=httpx.Timeout(self.timeout_seconds)) as client:
+        limits = httpx.Limits(max_connections=20, max_keepalive_connections=10)
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(self.timeout_seconds), limits=limits
+        ) as client:
             yield client
 
     async def close(self) -> None:
@@ -65,17 +76,29 @@ class BaseMCPClient(ABC):
         """
         return None
 
+    def _request_headers(self) -> dict[str, str]:
+        """Reuse the current request's already-validated inbound Bearer token.
+
+        retrieval-mcp/document-mcp/reasoning-mcp all require AUTH_REQUIRED=true
+        and trust the same shared JWT_SECRET, so the token the Java gateway
+        minted for THIS request is equally valid here — no separate service
+        token needs to be minted. See mcp/auth_context.py.
+        """
+        token = get_outbound_auth_token()
+        return {"Authorization": f"Bearer {token}"} if token else {}
+
     async def _post(self, tool_path: str, payload: dict[str, Any]) -> dict[str, Any]:
         """POST to a tool endpoint with retries and observability."""
         url = f"{self.base_url}{tool_path}"
         tool_name = tool_path.rsplit("/", 1)[-1]
         last_error: Exception | None = None
+        headers = self._request_headers()
 
         for attempt in range(1, self.max_retries + 1):
             started = time.perf_counter()
             try:
                 async with self._acquire_client() as client:
-                    response = await client.post(url, json=payload)
+                    response = await client.post(url, json=payload, headers=headers)
                     response.raise_for_status()
                     data = response.json()
                 latency_ms = (time.perf_counter() - started) * 1000
@@ -89,7 +112,26 @@ class BaseMCPClient(ABC):
                     )
                 )
                 return data
-            except Exception as exc:  # noqa: BLE001
+            except httpx.HTTPStatusError as exc:
+                latency_ms = (time.perf_counter() - started) * 1000
+                last_error = exc
+                status_code = exc.response.status_code
+                self.hooks.emit(
+                    ToolCalled(
+                        tool_name=tool_name,
+                        server=self.server_name,
+                        latency_ms=latency_ms,
+                        success=False,
+                        metadata={"attempt": attempt, "error": str(exc), "status_code": status_code},
+                    )
+                )
+                # Non-retryable 4xx: the server rejected this exact request —
+                # retrying wastes latency and can duplicate non-idempotent writes.
+                if status_code not in _RETRYABLE_STATUS_CODES:
+                    break
+                if attempt < self.max_retries:
+                    await asyncio.sleep(min(0.5 * attempt, 2.0))
+            except httpx.TransportError as exc:
                 latency_ms = (time.perf_counter() - started) * 1000
                 last_error = exc
                 self.hooks.emit(

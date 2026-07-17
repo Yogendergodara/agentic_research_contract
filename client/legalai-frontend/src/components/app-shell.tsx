@@ -1,18 +1,28 @@
 import { Link, useRouterState, useRouter } from "@tanstack/react-router";
-import { useState, useEffect, Fragment, type ReactNode } from "react";
+import { useState, useEffect, useCallback, useRef, Fragment, type ReactNode } from "react";
 import {
   Sparkles, Clock, BookOpen, FileText, Briefcase, FileSignature,
   Building2, Settings, CreditCard, Search, PanelLeftClose, PanelLeftOpen,
-  Scale, Bot, Activity, Workflow, BarChart3, Command, Network, Lock,
+  Scale, Bot, Activity, Workflow, BarChart3, Network, Lock,
   Folder, Plus, LayoutDashboard, KeyRound, Users, Cpu,
   Server, ScrollText, LogOut, MessageSquare,
+  Pin, PinOff, MoreHorizontal, Pencil, Upload, Archive, Trash2,
 } from "lucide-react";
+import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { CommandPalette } from "@/components/command-palette";
+import { ShortcutHint } from "@/components/shortcut-hint";
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem,
+  DropdownMenuSeparator, DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { useRole, can, type Feature, type Role } from "@/lib/rbac";
 import { useAuth } from "@/lib/auth";
 import { logout } from "@/lib/api/auth";
-import { listSessions, type SessionSummary } from "@/lib/api/sessions";
+import {
+  listSessions, deleteSession, shareSession, updateTitle,
+  setSessionPinned, setSessionArchived, type SessionSummary,
+} from "@/lib/api/sessions";
 
 type NavItem = { to: string; label: string; icon: typeof Search; badge?: string; feature?: Feature; hideForRoles?: Role[] };
 
@@ -153,7 +163,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               className="flex w-full items-center justify-between rounded-md border border-sidebar-border/80 bg-sidebar-accent/40 px-2.5 py-1.5 text-xs text-sidebar-foreground/70 hover:text-sidebar-foreground"
             >
               <span className="flex items-center gap-2"><Search className="h-3.5 w-3.5" /> Search · Commands</span>
-              <kbd className="rounded border border-sidebar-border bg-sidebar px-1 py-px font-mono text-[9px]">⌘K</kbd>
+              <ShortcutHint className="rounded border border-sidebar-border bg-sidebar px-1 py-px font-mono text-[9px]" />
             </button>
           </div>
         )}
@@ -280,7 +290,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             <Scale className="h-4 w-4 text-gold" /> Nyaya AI
           </Link>
           <button onClick={openPalette} className="flex items-center gap-1.5 rounded-md border border-border bg-card px-2 py-1 text-[11px] text-muted-foreground">
-            <Command className="h-3 w-3" /> ⌘K
+            <Search className="h-3 w-3" /> <ShortcutHint className="font-mono" />
           </button>
         </div>
         <div className="flex-1">{children}</div>
@@ -296,15 +306,82 @@ function RecentChatsNav({ collapsed, isAuthenticated, currentSessionId }: {
   currentSessionId: string | null;
 }) {
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
+  const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [draftTitle, setDraftTitle] = useState("");
+  const renameCancelled = useRef(false);
+  const router = useRouter();
+
+  const refresh = useCallback(() => { void listSessions(0, 5).then(setSessions); }, []);
 
   useEffect(() => {
     if (!isAuthenticated) { setSessions([]); return; }
-    listSessions(0, 5).then(setSessions);
+    refresh();
+    window.addEventListener("session:created", refresh);
+    return () => window.removeEventListener("session:created", refresh);
+  }, [isAuthenticated, refresh]);
 
-    function onCreated() { listSessions(0, 5).then(setSessions); }
-    window.addEventListener("session:created", onCreated);
-    return () => window.removeEventListener("session:created", onCreated);
-  }, [isAuthenticated]);
+  /** Leave a chat that was just deleted/archived while open. */
+  function startNewChat() {
+    if (window.location.pathname === "/research") {
+      window.dispatchEvent(new CustomEvent("research:new"));
+    } else {
+      sessionStorage.setItem("wantNewSession", "1");
+      void router.navigate({ to: "/research" });
+    }
+  }
+
+  async function handleShare(s: SessionSummary) {
+    const token = await shareSession(s.id);
+    if (!token) { toast.error("Could not create share link"); return; }
+    const url = `${window.location.origin}/share/${token}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      toast.success("Share link copied to clipboard");
+    } catch {
+      toast.message("Share link", { description: url });
+    }
+  }
+
+  function beginRename(s: SessionSummary) {
+    renameCancelled.current = false;
+    setDraftTitle(s.title);
+    setRenamingId(s.id);
+  }
+
+  async function commitRename() {
+    const id = renamingId;
+    const title = draftTitle.trim();
+    setRenamingId(null);
+    if (!id) return;
+    const current = sessions.find((x) => x.id === id);
+    if (!title || !current || title === current.title) return;
+    setSessions((prev) => prev.map((x) => (x.id === id ? { ...x, title } : x)));
+    const ok = await updateTitle(id, title);
+    if (!ok) { toast.error("Could not rename chat"); refresh(); }
+  }
+
+  async function handlePinToggle(s: SessionSummary) {
+    const ok = await setSessionPinned(s.id, !s.pinned);
+    if (!ok) { toast.error("Could not update pin"); return; }
+    refresh();
+  }
+
+  async function handleArchive(s: SessionSummary) {
+    const ok = await setSessionArchived(s.id, true);
+    if (!ok) { toast.error("Could not archive chat"); return; }
+    if (currentSessionId === s.id) startNewChat();
+    refresh();
+    toast.success("Chat archived");
+  }
+
+  async function handleDelete(s: SessionSummary) {
+    const ok = await deleteSession(s.id);
+    if (!ok) { toast.error("Could not delete chat"); return; }
+    if (currentSessionId === s.id) startNewChat();
+    refresh();
+    toast.success("Chat deleted");
+  }
 
   if (sessions.length === 0) return null;
 
@@ -312,27 +389,118 @@ function RecentChatsNav({ collapsed, isAuthenticated, currentSessionId }: {
     <>
       {sessions.map((s) => {
         const active = currentSessionId === s.id;
+        const menuOpen = menuOpenId === s.id;
+
+        if (renamingId === s.id && !collapsed) {
+          return (
+            <li key={s.id}>
+              <div className="flex items-center rounded-md py-1 pl-9 pr-3">
+                <input
+                  autoFocus
+                  value={draftTitle}
+                  onChange={(e) => setDraftTitle(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") e.currentTarget.blur();
+                    if (e.key === "Escape") {
+                      renameCancelled.current = true;
+                      setRenamingId(null);
+                    }
+                  }}
+                  onBlur={() => {
+                    if (renameCancelled.current) { renameCancelled.current = false; return; }
+                    void commitRename();
+                  }}
+                  onFocus={(e) => e.target.select()}
+                  className="w-full rounded border border-sidebar-border bg-sidebar-accent/60 px-1.5 py-0.5 text-[12.5px] text-sidebar-foreground focus:outline-none focus:ring-1 focus:ring-gold/50"
+                />
+              </div>
+            </li>
+          );
+        }
+
         return (
           <li key={s.id}>
-            <Link
-              to="/research"
-              search={{ sessionId: s.id }}
+            <div
               className={cn(
-                "group flex items-center gap-2.5 rounded-md py-1.5 text-[12.5px] transition-colors",
-                collapsed ? "justify-center px-3" : "pl-9 pr-3",
+                "group/chat flex items-center rounded-md transition-colors",
                 active
                   ? "bg-sidebar-accent text-sidebar-foreground"
                   : "text-sidebar-foreground/60 hover:bg-sidebar-accent/60 hover:text-sidebar-foreground"
               )}
-              title={collapsed ? s.title : undefined}
             >
-              <MessageSquare className={cn(
-                "shrink-0",
-                collapsed ? "h-4 w-4" : "h-3 w-3",
-                active ? "text-gold/80" : "text-sidebar-foreground/40 group-hover:text-gold/70"
-              )} />
-              {!collapsed && <span className="flex-1 truncate">{s.title}</span>}
-            </Link>
+              <Link
+                to="/research"
+                search={{ sessionId: s.id }}
+                className={cn(
+                  "flex min-w-0 flex-1 items-center gap-2.5 py-1.5 text-[12.5px]",
+                  collapsed ? "justify-center px-3" : "pl-9"
+                )}
+                title={collapsed ? s.title : undefined}
+              >
+                <MessageSquare className={cn(
+                  "shrink-0",
+                  collapsed ? "h-4 w-4" : "h-3 w-3",
+                  active ? "text-gold/80" : "text-sidebar-foreground/40 group-hover/chat:text-gold/70"
+                )} />
+                {!collapsed && <span className="flex-1 truncate">{s.title}</span>}
+              </Link>
+              {!collapsed && (
+                <div className="flex shrink-0 items-center gap-0.5 pr-1.5">
+                  <button
+                    onClick={() => void handlePinToggle(s)}
+                    className={cn(
+                      "grid h-5 w-5 place-items-center rounded text-sidebar-foreground/50 transition hover:bg-sidebar-accent hover:text-sidebar-foreground",
+                      s.pinned || menuOpen ? "opacity-100" : "opacity-0 group-hover/chat:opacity-100"
+                    )}
+                    aria-label={s.pinned ? "Unpin chat" : "Pin chat"}
+                    title={s.pinned ? "Unpin chat" : "Pin chat"}
+                  >
+                    <Pin className={cn("h-3 w-3", s.pinned && "fill-gold/80 text-gold")} />
+                  </button>
+                  <DropdownMenu open={menuOpen} onOpenChange={(o) => setMenuOpenId(o ? s.id : null)}>
+                    <DropdownMenuTrigger asChild>
+                      <button
+                        className={cn(
+                          "grid h-5 w-5 place-items-center rounded text-sidebar-foreground/50 transition hover:bg-sidebar-accent hover:text-sidebar-foreground",
+                          menuOpen ? "opacity-100" : "opacity-0 group-hover/chat:opacity-100"
+                        )}
+                        aria-label="Chat options"
+                        title="Chat options"
+                      >
+                        <MoreHorizontal className="h-3.5 w-3.5" />
+                      </button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent
+                      side="right"
+                      align="start"
+                      className="w-44"
+                      onCloseAutoFocus={(e) => e.preventDefault()}
+                    >
+                      <DropdownMenuItem onSelect={() => void handleShare(s)}>
+                        <Upload /> Share
+                      </DropdownMenuItem>
+                      <DropdownMenuItem onSelect={() => beginRename(s)}>
+                        <Pencil /> Rename
+                      </DropdownMenuItem>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem onSelect={() => void handlePinToggle(s)}>
+                        {s.pinned ? <PinOff /> : <Pin />} {s.pinned ? "Unpin chat" : "Pin chat"}
+                      </DropdownMenuItem>
+                      <DropdownMenuItem onSelect={() => void handleArchive(s)}>
+                        <Archive /> Archive
+                      </DropdownMenuItem>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem
+                        onSelect={() => void handleDelete(s)}
+                        className="text-destructive focus:bg-destructive/10 focus:text-destructive"
+                      >
+                        <Trash2 /> Delete
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </div>
+              )}
+            </div>
           </li>
         );
       })}

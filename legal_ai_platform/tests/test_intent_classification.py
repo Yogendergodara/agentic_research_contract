@@ -21,10 +21,19 @@ from legal_ai_platform.intent_classification import (
     IntentResult,
     RoutingEngine,
 )
+from legal_ai_platform.intent_classification.intent_classifier import (
+    _looks_like_chat_summary,
+    _looks_like_summarization_request,
+    _looks_like_topic_research_summary,
+)
 from legal_ai_platform.intent_classification.enums import RoutingDecision, UserIntent
+from legal_ai_platform.intent_classification.routing_engine import RoutingResult
 from legal_ai_platform.models.agent import AgentRequest, AgentResponse
 from legal_ai_platform.observability.hooks import HookRegistry
-from legal_ai_platform.orchestration.intent_orchestration import OrchestrationFlow
+from legal_ai_platform.orchestration.intent_orchestration import (
+    OrchestrationFlow,
+    _apply_summarization_override,
+)
 from legal_ai_platform.orchestration.registry import AgentRegistry
 from legal_ai_platform.response.strategy_selector import ResponseStrategy, ResponseStrategySelector
 
@@ -130,6 +139,89 @@ class TestIntentClassifier:
         assert result.primary_intent == UserIntent.LEGAL_RESEARCH
         assert result.requires_web_retrieval is True
 
+    @pytest.mark.asyncio
+    async def test_summary_of_pdf_with_upload_is_doc_parsing(self) -> None:
+        """UI bug: 'give me summary of this pdf' + attachment was routed to research."""
+        result = await self.classifier.classify(
+            "give me summary of this pdf",
+            tenant_context={"uploaded_file": True},
+        )
+        assert result.primary_intent == UserIntent.DOC_PARSING
+        assert result.requires_web_retrieval is False
+        assert result.requires_upload is True
+
+    def test_keyword_match_summary_of_this_pdf(self) -> None:
+        result = self.classifier._keyword_match("give me summary of this pdf")
+        assert result is not None
+        assert result.primary_intent == UserIntent.DOC_PARSING
+
+    @pytest.mark.asyncio
+    async def test_summary_of_case_without_file_stays_research(self) -> None:
+        """Bare 'summary of <topic>' without a file must not force DOC_PARSING."""
+        research_llm = MockLlmClient(
+            response=(
+                '{"primary_intent": "LEGAL_RESEARCH", "confidence": 0.9, '
+                '"reasoning": "case summary request", "requires_upload": false, '
+                '"requires_web_retrieval": true, "agent_required": "LEGAL_RESEARCH"}'
+            )
+        )
+        classifier = IntentClassifier(llm_client=research_llm)
+        result = await classifier.classify("summary of the Sanjay Dutt case")
+        assert result.primary_intent == UserIntent.LEGAL_RESEARCH
+
+
+class TestSummarizationDetection:
+    """Shared summarization phrase and guard helpers."""
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "give me summary of this pdf",
+            "tl;dr",
+            "brief me on this document",
+            "key points from the attached file",
+            "gist of this contract",
+            "summerize this",
+            "sumarize this",
+            "this",
+            "the pdf",
+            "i am talking about the pdf uploaded",
+        ],
+    )
+    def test_document_summary_phrases_with_file(self, query: str) -> None:
+        assert _looks_like_summarization_request(query, has_file=True) is True
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "summarize our conversation",
+            "recap our discussion",
+            "what did we discuss",
+            "summary of our conversation",
+        ],
+    )
+    def test_chat_summary_phrases(self, query: str) -> None:
+        assert _looks_like_chat_summary(query) is True
+        assert _looks_like_summarization_request(query, has_history=True) is True
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "summary of the Sanjay Dutt case",
+            "summarize the Taj hotel attack case",
+            "give me a summary of contract law in India",
+        ],
+    )
+    def test_topic_research_summary_guard(self, query: str) -> None:
+        assert _looks_like_topic_research_summary(query) is True
+        assert _looks_like_summarization_request(query, has_file=False) is False
+
+    def test_ui_mode_summary_flag(self) -> None:
+        assert _looks_like_summarization_request(
+            "hello",
+            ui_mode="summary",
+        ) is True
+
 
 class TestRoutingEngine:
     """Test routing decisions."""
@@ -208,6 +300,28 @@ class TestRoutingEngine:
         assert "upload" in result.reason.lower()
 
     @pytest.mark.asyncio
+    async def test_doc_parsing_with_file_routes_to_summary_agent(self) -> None:
+        intent = self._intent(UserIntent.DOC_PARSING, requires_upload=True)
+        result = await self.router.route(
+            intent,
+            "give me summary of this pdf",
+            {"uploaded_file": True},
+        )
+        assert result.decision == RoutingDecision.DOC_PARSING_AGENT
+        assert result.agent_name == "summary"
+
+    @pytest.mark.asyncio
+    async def test_doc_parsing_chat_summary_without_file_when_allowed(self) -> None:
+        intent = self._intent(UserIntent.DOC_SUMMARIZATION, requires_upload=False)
+        result = await self.router.route(
+            intent,
+            "summarize our conversation",
+            {"allow_chat_summary": True, "conversation_history_available": True},
+        )
+        assert result.decision == RoutingDecision.DOC_PARSING_AGENT
+        assert result.agent_name == "summary"
+
+    @pytest.mark.asyncio
     async def test_conflict_check_without_parties(self) -> None:
         intent = self._intent(UserIntent.CONFLICT_CHECK)
         result = await self.router.route(intent, "Check conflict", {})
@@ -232,6 +346,17 @@ class TestRoutingEngine:
         assert result.decision == RoutingDecision.DIRECT_LLM
         assert result.direct_response is not None
         assert len(result.direct_response) > 0
+
+
+class _StubSummaryAgent(BaseAgent):
+    agent_type = "summary"
+
+    async def execute(self, request: AgentRequest) -> AgentResponse:
+        return AgentResponse(
+            agent=self.agent_type,
+            task_type="summary",
+            output=f"Summary for: {request.query}",
+        )
 
 
 class _StubResearchAgent(BaseAgent):
@@ -416,6 +541,197 @@ class TestOrchestrationFlow:
 
         # Must not be UNCLEAR — should route to an agent or direct path
         assert result.get("intent") != "UNCLEAR"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "give me summary of this pdf",
+            "tl;dr",
+            "brief me on this",
+        ],
+    )
+    async def test_file_summary_routes_to_summary_agent(self, query: str) -> None:
+        registry = AgentRegistry()
+        registry.register("summary", _StubSummaryAgent())
+        flow = OrchestrationFlow(
+            llm_client=MockLlmClient(
+                response=(
+                    '{"primary_intent": "LEGAL_RESEARCH", "confidence": 0.9, '
+                    '"reasoning": "misclassified", "requires_upload": false, '
+                    '"requires_web_retrieval": true, "agent_required": "LEGAL_RESEARCH"}'
+                )
+            ),
+            registry=registry,
+            hooks=HookRegistry(),
+        )
+
+        result = await flow.process_query(
+            query=query,
+            session_id="test-summary-file",
+            tenant_id="tenant-1",
+            uploaded_files=[{"filename": "contract.pdf", "content": "Party A agrees to pay Party B."}],
+        )
+
+        assert result["status"] == "success"
+        assert result["path"] == "summary"
+        assert result["intent"] == "DOC_PARSING"
+        assert "Summary for:" in result["response"]
+
+    @pytest.mark.asyncio
+    async def test_chat_summary_routes_to_summary_agent(self) -> None:
+        registry = AgentRegistry()
+        registry.register("summary", _StubSummaryAgent())
+        flow = OrchestrationFlow(
+            llm_client=MockLlmClient(
+                response=(
+                    '{"primary_intent": "LEGAL_RESEARCH", "confidence": 0.9, '
+                    '"reasoning": "misclassified", "requires_upload": false, '
+                    '"requires_web_retrieval": true, "agent_required": "LEGAL_RESEARCH"}'
+                )
+            ),
+            registry=registry,
+            hooks=HookRegistry(),
+        )
+
+        result = await flow.process_query(
+            query="summarize our conversation",
+            session_id="test-chat-summary",
+            tenant_id="tenant-1",
+            conversation_history=[
+                {"role": "user", "content": "What is bail under CrPC?"},
+                {"role": "assistant", "content": "Bail is release from custody pending trial."},
+            ],
+        )
+
+        assert result["status"] == "success"
+        assert result["path"] == "summary"
+        assert result["intent"] == "DOC_SUMMARIZATION"
+        assert "Summary for:" in result["response"]
+
+    @pytest.mark.asyncio
+    async def test_topic_summary_stays_on_research(self) -> None:
+        registry = AgentRegistry()
+        registry.register("research", _StubResearchAgent())
+        flow = OrchestrationFlow(
+            llm_client=MockLlmClient(
+                response=(
+                    '{"primary_intent": "LEGAL_RESEARCH", "confidence": 0.9, '
+                    '"reasoning": "case summary", "requires_upload": false, '
+                    '"requires_web_retrieval": true, "agent_required": "LEGAL_RESEARCH"}'
+                )
+            ),
+            registry=registry,
+            hooks=HookRegistry(),
+        )
+
+        result = await flow.process_query(
+            query="summary of the Sanjay Dutt case",
+            session_id="test-topic-summary",
+            tenant_id="tenant-1",
+        )
+
+        assert result["status"] == "success"
+        assert result["path"] == "research"
+        assert result["intent"] == "LEGAL_RESEARCH"
+
+    @pytest.mark.asyncio
+    async def test_summerize_typo_with_file_ignores_prior_chat_topic(self) -> None:
+        """Typo + PDF must summarize the file, not rewrite into prior legal topic."""
+        registry = AgentRegistry()
+        registry.register("summary", _StubSummaryAgent())
+        registry.register("research", _StubResearchAgent())
+        flow = OrchestrationFlow(
+            llm_client=MockLlmClient(
+                response=(
+                    '{"primary_intent": "LEGAL_RESEARCH", "confidence": 0.9, '
+                    '"reasoning": "prior employment chat", "requires_upload": false, '
+                    '"requires_web_retrieval": true, "agent_required": "LEGAL_RESEARCH"}'
+                )
+            ),
+            registry=registry,
+            hooks=HookRegistry(),
+        )
+
+        result = await flow.process_query(
+            query="summerize this",
+            session_id="test-typo-file",
+            tenant_id="tenant-1",
+            uploaded_files=[
+                {
+                    "filename": "Twelve-Factor-App.pdf",
+                    "content": "The Twelve-Factor App methodology for SaaS.",
+                }
+            ],
+            conversation_history=[
+                {"role": "user", "content": "How can an employer terminate an employee in India?"},
+                {
+                    "role": "assistant",
+                    "content": "Under the Industrial Disputes Act, 1947...",
+                },
+            ],
+        )
+
+        assert result["status"] == "success"
+        assert result["path"] == "summary"
+        assert result["intent"] == "DOC_PARSING"
+        assert "Summary for:" in result["response"]
+        assert "Industrial Disputes" not in result["response"]
+        assert "Report for:" not in result["response"]
+
+
+    @pytest.mark.asyncio
+    async def test_file_stub_without_content_returns_clear_error(self) -> None:
+        registry = AgentRegistry()
+        registry.register("summary", _StubSummaryAgent())
+        flow = OrchestrationFlow(
+            llm_client=None,
+            registry=registry,
+            hooks=HookRegistry(),
+        )
+
+        result = await flow.process_query(
+            query="give me summary of this pdf",
+            session_id="test-empty-file",
+            tenant_id="tenant-1",
+            uploaded_files=[{"filename": "empty.pdf"}],
+        )
+
+        assert result["status"] == "error"
+        assert result["path"] == "summary"
+        assert result["intent"] == "DOC_PARSING"
+        assert "extract readable text" in (result.get("response") or "").lower()
+        assert result["path"] != "research"
+
+    def test_apply_summarization_override_document(self) -> None:
+        intent = IntentResult(
+            primary_intent=UserIntent.LEGAL_RESEARCH,
+            secondary_intents=[],
+            confidence=0.9,
+            reasoning="test",
+            requires_upload=False,
+            requires_web_retrieval=True,
+            agent_required=UserIntent.LEGAL_RESEARCH,
+        )
+        route = RoutingResult(
+            decision=RoutingDecision.RESEARCH_AGENT,
+            agent_name="research",
+            web_retrieval_enabled=True,
+            guardrails_level="standard",
+            timeout_seconds=45,
+            reason="test",
+        )
+        new_intent, new_route = _apply_summarization_override(
+            "tl;dr",
+            {},
+            [{"content": "Some contract text."}],
+            None,
+            intent,
+            route,
+        )
+        assert new_intent.primary_intent == UserIntent.DOC_PARSING
+        assert new_route.agent_name == "summary"
+        assert new_route.web_retrieval_enabled is False
 
     def test_v1_sse_endpoint_streams_intent_then_agent(self, v1_sse_client) -> None:
         with v1_sse_client.stream(

@@ -4,30 +4,30 @@ numeric stability, sanitizer leaks, myth correction, leading-case seeds).
 
 from __future__ import annotations
 
-from deep_research_from_scratch.brief_isolation import (
+from research_agent.brief_isolation import (
     append_myth_correction_to_brief,
     query_needs_myth_correction,
 )
-from deep_research_from_scratch.citation_domain import filter_sources_by_citation_domain
-from deep_research_from_scratch.leading_case_seeds import (
+from research_agent.citation_domain import filter_sources_by_citation_domain
+from research_agent.leading_case_seeds import (
     leading_case_search_terms,
     prepend_leading_case_queries,
 )
-from deep_research_from_scratch.numeric_consistency import (
+from research_agent.numeric_consistency import (
     annotate_numeric_uncertainty_if_needed,
     detect_cross_turn_numeric_contradictions,
     extract_numeric_figures,
     queries_are_near_repeat,
 )
-from deep_research_from_scratch.output_sanitizer import sanitize_output
-from deep_research_from_scratch.retrieval_mode import infer_retrieval_mode_fallback
-from deep_research_from_scratch.source_registry import (
+from research_agent.output_sanitizer import sanitize_output
+from research_agent.retrieval_mode import infer_retrieval_mode_fallback
+from research_agent.source_registry import (
     RetrievedSource,
     clear_retrieved_sources_sentinel,
     merge_retrieved_sources,
 )
-from deep_research_from_scratch.state_scope import NOTES_CLEAR_SENTINEL, merge_clearable_notes
-from deep_research_from_scratch.topic_validation import (
+from research_agent.state_scope import NOTES_CLEAR_SENTINEL, merge_clearable_notes
+from research_agent.topic_validation import (
     response_has_wrong_topic_markers,
     topics_are_disjoint,
     validate_response_matches_query,

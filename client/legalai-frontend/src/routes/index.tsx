@@ -17,6 +17,7 @@ import {
 import { AI_MODES, PROMPT_SUGGESTIONS, type AiMode } from "@/lib/mock-data";
 import { cn } from "@/lib/utils";
 import { CommandPalette } from "@/components/command-palette";
+import { ShortcutHint } from "@/components/shortcut-hint";
 import { VoiceListeningIndicator } from "@/components/voice-listening-indicator";
 import { useVoiceInput } from "@/lib/use-voice-input";
 import { setPendingAttach } from "@/lib/pending-attach";
@@ -257,7 +258,7 @@ function Landing() {
         </div>
 
         <p className="mt-8 text-center text-[11px] text-muted-foreground">
-          3 free queries remaining · Press <kbd className="rounded border border-border bg-card px-1 py-px font-mono text-[10px]">⌘K</kbd> for commands
+          3 free queries remaining · Press <ShortcutHint className="rounded border border-border bg-card px-1 py-px font-mono text-[10px]" /> for commands
         </p>
       </div>
 

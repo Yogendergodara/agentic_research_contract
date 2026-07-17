@@ -2,14 +2,29 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import uuid
-from typing import Any
+from typing import Any, Protocol
 
 from legal_ai_platform.models.agent import AgentRequest, AgentResponse
 from legal_ai_platform.session.memory_bridge import MemoryBridge
 from legal_ai_platform.session.store import SessionStore
 from legal_ai_platform.session.models import MatterSnapshot, SessionState, Turn
 from legal_ai_platform.session.research_cleanup import delete_legacy_research_session_files
+
+logger = logging.getLogger(__name__)
+
+
+class FactExtractionScheduler(Protocol):
+    def schedule(
+        self,
+        *,
+        tenant_id: str,
+        matter_id: str | None,
+        session_id: str,
+        conversation_text: str,
+    ) -> None: ...
 
 
 class SessionService:
@@ -23,12 +38,14 @@ class SessionService:
         transcript_limit: int = 20,
         platform_owns_session: bool = True,
         delete_legacy_research_files: bool = True,
+        fact_extraction: FactExtractionScheduler | None = None,
     ) -> None:
         self._store = store
         self._memory_bridge = memory_bridge
         self._transcript_limit = transcript_limit
         self._platform_owns_session = platform_owns_session
         self._delete_legacy_research_files = delete_legacy_research_files
+        self._fact_extraction = fact_extraction
 
     @property
     def memory_bridge(self) -> MemoryBridge | None:
@@ -47,11 +64,12 @@ class SessionService:
     def persist(self, state: SessionState) -> None:
         self._store.save(state)
 
-    def append_user_turn(self, state: SessionState, content: str) -> None:
+    def append_user_turn(self, state: SessionState, content: str, *, matter_id: str | None = None) -> None:
         text = (content or "").strip()
         if not text:
             return
-        state.turns.append(Turn(role="user", content=text))
+        mid = matter_id or state.matter.matter_id
+        state.turns.append(Turn(role="user", content=text, matter_id=mid))
 
     def append_assistant_turn(
         self,
@@ -60,18 +78,27 @@ class SessionService:
         content: str,
         agent: str,
         task_type: str,
+        matter_id: str | None = None,
     ) -> None:
         text = (content or "").strip()
         if not text:
             return
+        mid = matter_id or state.matter.matter_id
         state.turns.append(
-            Turn(role="assistant", content=text, agent=agent, task_type=task_type)
+            Turn(role="assistant", content=text, agent=agent, task_type=task_type, matter_id=mid)
         )
         state.matter.last_agent = agent
         state.matter.last_task_type = task_type
 
+    def stamp_matter_id(self, state: SessionState, matter_id: str | None) -> None:
+        """Persist matter_id on session state when client supplies one."""
+        if matter_id:
+            state.matter.matter_id = matter_id.strip()
+
     def capture_matter_from_request(self, state: SessionState, request: AgentRequest) -> None:
         """Store contract/policy payload on matter when user supplies them."""
+        if request.matter_id:
+            self.stamp_matter_id(state, request.matter_id)
         ctx = request.effective_context()
         if request.contract_text or ctx.get("contract_text"):
             state.matter.contract_text = request.contract_text or ctx.get("contract_text")
@@ -248,3 +275,28 @@ class SessionService:
             "tenant_id": tenant,
             "legacy_research_files_removed": legacy_deleted,
         }
+
+    def schedule_fact_extraction(
+        self,
+        state: SessionState,
+        *,
+        task_type: str,
+        response: AgentResponse,
+    ) -> None:
+        """Fire-and-forget semantic fact extraction after a successful research turn."""
+        if self._fact_extraction is None or task_type != "research" or not response.success:
+            return
+        if not response.output.strip():
+            return
+        lines: list[str] = []
+        for turn in state.turns[-12:]:
+            prefix = turn.agent or turn.role
+            lines.append(f"[{prefix}] {turn.content}")
+        lines.append(f"[assistant] {response.output}")
+        conversation = "\n\n".join(lines)
+        self._fact_extraction.schedule(
+            tenant_id=state.tenant_id,
+            matter_id=state.matter.matter_id,
+            session_id=state.thread_id,
+            conversation_text=conversation,
+        )

@@ -1,7 +1,7 @@
 """Unit tests for claim validation (Phase 2)."""
 
-from deep_research_from_scratch.source_registry import RetrievedSource
-from deep_research_from_scratch.validation.claim_validation import validate_claims
+from research_agent.source_registry import RetrievedSource
+from research_agent.validation.claim_validation import validate_claims
 
 
 def test_direct_support_when_excerpt_matches():

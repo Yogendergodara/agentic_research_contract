@@ -11,14 +11,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from deep_research_from_scratch.entity_resolution.knowledge_base import get_knowledge_base
-from deep_research_from_scratch.entity_resolution.resolver import resolve_entity_sync
-from deep_research_from_scratch.source_registry import RetrievedSource
-from deep_research_from_scratch.temporal.law_selector import extract_event_date, select_applicable_law
-from deep_research_from_scratch.validation.alignment import score_alignment
-from deep_research_from_scratch.validation.contamination import is_contaminated_source
-from deep_research_from_scratch.validation.models import ResolvedEntity
-from deep_research_from_scratch.validation.pipeline import run_post_write_validation
+from research_agent.entity_resolution.knowledge_base import get_knowledge_base
+from research_agent.entity_resolution.resolver import resolve_entity_sync
+from research_agent.source_registry import RetrievedSource
+from research_agent.temporal.law_selector import extract_event_date, select_applicable_law
+from research_agent.validation.alignment import score_alignment
+from research_agent.validation.contamination import is_contaminated_source
+from research_agent.validation.models import ResolvedEntity
+from research_agent.validation.pipeline import run_post_write_validation
 
 
 def _load_jsonl(path: Path) -> list[dict]:

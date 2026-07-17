@@ -1,11 +1,11 @@
 """Unit tests for report sanitization."""
 
-from deep_research_from_scratch.state_scope import VerificationResult
-from deep_research_from_scratch.validation.models import (
+from research_agent.state_scope import VerificationResult
+from research_agent.validation.models import (
     ResearchQualityMetrics,
     ValidatedClaim,
 )
-from deep_research_from_scratch.validation.pipeline import sanitize_report
+from research_agent.validation.pipeline import sanitize_report
 
 
 def test_unsupported_claim_removed_without_badge():

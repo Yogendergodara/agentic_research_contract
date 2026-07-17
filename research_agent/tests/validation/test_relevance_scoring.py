@@ -1,7 +1,7 @@
 """Unit tests for relevance scoring (Phase 4)."""
 
-from deep_research_from_scratch.source_registry import RetrievedSource
-from deep_research_from_scratch.validation.relevance_scoring import score_relevance
+from research_agent.source_registry import RetrievedSource
+from research_agent.validation.relevance_scoring import score_relevance
 
 
 def test_high_relevance_on_keyword_overlap():

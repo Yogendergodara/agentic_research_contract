@@ -3,7 +3,7 @@
 import time
 from unittest.mock import patch
 
-from deep_research_from_scratch.retrieval_cache import (
+from research_agent.retrieval_cache import (
     clear_cache,
     get_cached,
     query_key,
@@ -22,7 +22,7 @@ def test_statute_key_format():
 
 def test_cache_hit_and_miss(monkeypatch):
     monkeypatch.setattr(
-        "deep_research_from_scratch.retrieval_cache.app_config.ENABLE_RETRIEVAL_CACHE",
+        "research_agent.retrieval_cache.app_config.ENABLE_RETRIEVAL_CACHE",
         True,
     )
     key = query_key("Section 438 BNS")
@@ -33,11 +33,11 @@ def test_cache_hit_and_miss(monkeypatch):
 
 def test_cache_respects_ttl(monkeypatch):
     monkeypatch.setattr(
-        "deep_research_from_scratch.retrieval_cache.app_config.ENABLE_RETRIEVAL_CACHE",
+        "research_agent.retrieval_cache.app_config.ENABLE_RETRIEVAL_CACHE",
         True,
     )
     monkeypatch.setattr(
-        "deep_research_from_scratch.retrieval_cache.app_config.RETRIEVAL_CACHE_TTL_QUERY",
+        "research_agent.retrieval_cache.app_config.RETRIEVAL_CACHE_TTL_QUERY",
         1,
     )
     key = query_key("test query ttl")
@@ -49,7 +49,7 @@ def test_cache_respects_ttl(monkeypatch):
 
 def test_cache_disabled(monkeypatch):
     monkeypatch.setattr(
-        "deep_research_from_scratch.retrieval_cache.app_config.ENABLE_RETRIEVAL_CACHE",
+        "research_agent.retrieval_cache.app_config.ENABLE_RETRIEVAL_CACHE",
         False,
     )
     key = query_key("disabled")

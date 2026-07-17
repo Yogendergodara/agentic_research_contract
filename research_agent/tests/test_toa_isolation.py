@@ -1,11 +1,11 @@
 """Tests for per-turn ToA isolation and body-citation filtering (Fix 1)."""
 
-from deep_research_from_scratch.research_agent_normal import (
+from research_agent.research_agent_normal import (
     _append_sources_section,
     _cited_source_indices,
     _is_universal_toa_exclusion,
 )
-from deep_research_from_scratch.source_registry import RetrievedSource
+from research_agent.source_registry import RetrievedSource
 
 
 def _src(url: str, title: str = "Source", source_type: str = "web") -> RetrievedSource:

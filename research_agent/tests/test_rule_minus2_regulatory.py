@@ -2,19 +2,19 @@
 
 from unittest.mock import MagicMock, patch
 
-from deep_research_from_scratch.prompts import (
+from research_agent.prompts import (
     REGULATORY_QUERY_DETECTION_BLOCK,
     TOA_SOURCE_ISOLATION_BLOCK,
     suggest_directions_prompt,
     transform_messages_into_normal_research_topic_prompt,
 )
-from deep_research_from_scratch.research_agent_normal import _is_universal_toa_exclusion
-from deep_research_from_scratch.research_agent_scope import (
+from research_agent.research_agent_normal import _is_universal_toa_exclusion
+from research_agent.research_agent_scope import (
     _is_regulatory_in_scope,
     clarify_with_user,
 )
-from deep_research_from_scratch.retrieval_mode import infer_retrieval_mode_fallback, resolve_retrieval_mode
-from deep_research_from_scratch.source_registry import RetrievedSource
+from research_agent.retrieval_mode import infer_retrieval_mode_fallback, resolve_retrieval_mode
+from research_agent.source_registry import RetrievedSource
 
 
 def test_crr_query_is_regulatory_in_scope():
@@ -37,7 +37,7 @@ def test_biryani_query_not_regulatory_in_scope():
     assert not _is_regulatory_in_scope("What is the best biryani recipe in Hyderabad?")
 
 
-@patch("deep_research_from_scratch.research_agent_scope._get_model")
+@patch("research_agent.research_agent_scope._get_model")
 def test_clarify_skips_rule_minus2_for_crr(mock_get_model):
     """2.1 — clarify_with_user bypasses suggest_directions LLM for regulatory queries."""
     from langchain_core.messages import HumanMessage
@@ -45,15 +45,15 @@ def test_clarify_skips_rule_minus2_for_crr(mock_get_model):
     state = {"messages": [HumanMessage(content="What is the current CRR set by RBI?")]}
     config = {"configurable": {"research_mode": "normal", "thread_id": "s1"}}
 
-    with patch("deep_research_from_scratch.research_agent_scope.app_config.ALLOW_CLARIFICATION", True):
-        with patch("deep_research_from_scratch.research_agent_scope.record_transcript"):
+    with patch("research_agent.research_agent_scope.app_config.ALLOW_CLARIFICATION", True):
+        with patch("research_agent.research_agent_scope.record_transcript"):
             result = clarify_with_user(state, config)
 
     assert result.goto == "resolve_entities"
     mock_get_model.assert_not_called()
 
 
-@patch("deep_research_from_scratch.research_agent_scope._get_model")
+@patch("research_agent.research_agent_scope._get_model")
 def test_clarify_allows_trivia_through_llm(mock_get_model):
     """2.4 — Non-regulatory trivia still goes through suggest_directions LLM."""
     mock_model = MagicMock()
@@ -75,8 +75,8 @@ def test_clarify_allows_trivia_through_llm(mock_get_model):
 
     state = {"messages": [HumanMessage(content="Tell me an IPL joke")]}
 
-    with patch("deep_research_from_scratch.research_agent_scope.app_config.ALLOW_CLARIFICATION", True):
-        with patch("deep_research_from_scratch.research_agent_scope.record_transcript"):
+    with patch("research_agent.research_agent_scope.app_config.ALLOW_CLARIFICATION", True):
+        with patch("research_agent.research_agent_scope.record_transcript"):
             result = clarify_with_user(state, {"configurable": {"research_mode": "normal", "thread_id": "s1"}})
 
     assert result.goto == "__end__"
@@ -103,7 +103,7 @@ def test_rule_minus2_prompt_has_regulatory_exceptions():
 
 
 def test_toa_isolation_block_in_final_report_prompt():
-    from deep_research_from_scratch.prompts import final_report_generation_prompt
+    from research_agent.prompts import final_report_generation_prompt
 
     assert TOA_SOURCE_ISOLATION_BLOCK in final_report_generation_prompt
 

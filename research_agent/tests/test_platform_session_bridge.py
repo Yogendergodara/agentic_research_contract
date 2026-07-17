@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from deep_research_from_scratch.memory_tools import get_transcript_path, record_transcript
-from deep_research_from_scratch.platform_session_bridge import (
+from research_agent.memory_tools import get_transcript_path, record_transcript
+from research_agent.platform_session_bridge import (
     activate_platform_session,
     clear_platform_session,
     format_platform_session_context,

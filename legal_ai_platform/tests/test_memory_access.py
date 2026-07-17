@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from deep_research_from_scratch.memory_namespace import MemoryNamespace, resolve_memory_paths
+from research_agent.memory_namespace import MemoryNamespace, resolve_memory_paths
 
 from legal_ai_platform.auth.memory_policy import MemoryAccessPolicy
 from legal_ai_platform.auth.principal import Principal, UserRole

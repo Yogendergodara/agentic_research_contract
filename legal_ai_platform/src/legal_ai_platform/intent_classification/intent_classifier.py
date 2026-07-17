@@ -162,6 +162,39 @@ class IntentClassifier:
 
         has_file = bool(ctx.get("uploaded_file"))
 
+        # Attached file + summarize/parse language → DOC_PARSING immediately.
+        if has_file and _looks_like_summarization_request(
+            query, has_file=True, has_history=bool(history), ui_mode=ui_mode
+        ):
+            return IntentResult(
+                primary_intent=UserIntent.DOC_PARSING,
+                secondary_intents=[],
+                confidence=0.95,
+                reasoning="Uploaded file with summarize/parse request → DOC_PARSING",
+                requires_upload=True,
+                requires_web_retrieval=False,
+                agent_required=UserIntent.DOC_PARSING,
+            )
+
+        # Chat-only summary (no file): conversation history + summarize language.
+        if (
+            not has_file
+            and history
+            and _looks_like_summarization_request(
+                query, has_file=False, has_history=True, ui_mode=ui_mode
+            )
+            and not _looks_like_topic_research_summary(query)
+        ):
+            return IntentResult(
+                primary_intent=UserIntent.DOC_SUMMARIZATION,
+                secondary_intents=[],
+                confidence=0.92,
+                reasoning="Chat/conversation summary request → DOC_SUMMARIZATION",
+                requires_upload=False,
+                requires_web_retrieval=False,
+                agent_required=UserIntent.DOC_SUMMARIZATION,
+            )
+
         keyword_result = None
         if not force_llm:
             keyword_result = self._keyword_match(query, ui_mode=ui_mode)
@@ -176,9 +209,10 @@ class IntentClassifier:
                 and (
                     keyword_result is None
                     or keyword_result.primary_intent in _UPLOAD_INTENTS
+                    or keyword_result.confidence <= KEYWORD_CONFIDENCE_THRESHOLD
                 )
             ):
-                keyword_result = _research_intent_result(
+                return _research_intent_result(
                     "Informational query routed to legal research"
                 )
             if keyword_result and keyword_result.confidence > KEYWORD_CONFIDENCE_THRESHOLD:
@@ -317,6 +351,9 @@ class IntentClassifier:
             # Document-action signals ONLY. Bare "fir"/"judgment"/"chargesheet"/
             # "read" were removed — they appear in informational queries ("tell
             # me about the X judgment") and falsely triggered the upload prompt.
+            # Prefer phrases that imply an attached/local file — bare "summary of"
+            # alone would steal research queries like "summary of the Sanjay Dutt case".
+            # File+summarize is also handled by the has_file early path in classify().
             UserIntent.DOC_PARSING: [
                 "parse",
                 "extract",
@@ -324,7 +361,23 @@ class IntentClassifier:
                 "analyse document",
                 "summarize document",
                 "summarise document",
+                "summarize this",
+                "summarise this",
+                "summarize the",
+                "summarise the",
+                "summary of this",
+                "summary of the pdf",
+                "summary of the document",
+                "summary of the file",
+                "summary of this pdf",
+                "summary of this document",
+                "summary of this file",
+                "give me summary of this",
+                "give me a summary of this",
                 "this document",
+                "this pdf",
+                "the pdf",
+                "this file",
                 "the attached",
                 "uploaded",
                 "attachment",
@@ -438,11 +491,14 @@ Available intents: {", ".join(intent_options)}
 
 Intent definitions:
 - GENERAL_LEGAL_INFO / DEFINITION_LOOKUP: general explanation or definition of a \
-legal term or concept (e.g. "what is mens rea").
+legal term or concept (e.g. "what is mens rea"). NEVER use these when the user asks \
+for the EXACT/verbatim text of a section, a quote from a statute, a current \
+rate/figure/notification, or anything that must be looked up — those are LEGAL_RESEARCH.
 - LEGAL_RESEARCH: ANY informational question about a law, statute, act, section, \
 court case, judgment, legal proceeding, or public event with a legal angle. This \
 includes "tell me about <X> case", "what is the <X> Act", "what happened in <X> \
-attack/case". This is the DEFAULT when the user wants an answer about the law or a case.
+attack/case", "quote section <N> exactly", "what is the current <rate/threshold>". \
+This is the DEFAULT when the user wants an answer about the law or a case.
 - CONTRACT_REVIEW: the user wants THEIR OWN contract/agreement reviewed or analysed.
 - CASE_PREPARATION: the user is preparing THEIR OWN legal matter (their bail, their \
 defense, their FIR/chargesheet) and wants help with strategy/arguments/documents. \
@@ -450,10 +506,17 @@ Do NOT use this just because the message contains the word "case" — asking ABO
 public or famous case is LEGAL_RESEARCH.
 - PLEADING_DRAFT: the user wants you to draft a document (petition, notice, letter, \
 affidavit, memo).
-- DOC_PARSING: the user wants you to read/parse/summarize a specific document.
+- DOC_PARSING / DOC_SUMMARIZATION: the user wants you to read/parse/summarize a \
+specific document they uploaded or attached (PDF, file, contract extract).
 - CONFLICT_CHECK: conflict-of-interest check between named parties.
 - OUT_OF_SCOPE: clearly not about law at all.
 - UNCLEAR: only if you genuinely cannot tell what they want.
+
+Examples — DOC_PARSING (summarize/read an attached or named file):
+- "give me summary of this pdf" -> DOC_PARSING
+- "summarize this document" -> DOC_PARSING
+- "summarise the attached file" -> DOC_PARSING
+- "what does this PDF say?" -> DOC_PARSING
 
 Examples — LEGAL_RESEARCH (no document needed; research/advisory answer):
 - "tell me about the Sanjay Dutt case" -> LEGAL_RESEARCH
@@ -495,6 +558,8 @@ Rules:
 the user wants advice, not to upload documents. requires_upload must be false.
 - Only choose CASE_PREPARATION / CONTRACT_REVIEW / DOC_PARSING when the user is \
 clearly asking you to READ or PREPARE a specific document they have.
+- If the user asks for a summary/summary of a PDF/file/document (especially with \
+an upload), choose DOC_PARSING — do NOT choose LEGAL_RESEARCH.
 - If genuinely not about law at all → OUT_OF_SCOPE
 - Do NOT return UNCLEAR if the conversation history makes the intent clear
 """
@@ -598,6 +663,132 @@ def _strip_json_fences(text: str) -> str:
         stripped = re.sub(r"^```(?:json)?\s*", "", stripped)
         stripped = re.sub(r"\s*```$", "", stripped)
     return stripped.strip()
+
+
+_CHAT_SUMMARY_RE = re.compile(
+    r"\b("
+    r"summarize\s+(our|this)\s+(chat|conversation|discussion)|"
+    r"summarise\s+(our|this)\s+(chat|conversation|discussion)|"
+    r"recap\s+(our|this)\s+(chat|conversation|discussion)|"
+    r"what\s+did\s+we\s+discuss|"
+    r"our\s+conversation|"
+    r"this\s+chat|"
+    r"summary\s+of\s+our\s+conversation"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_DEICTIC_DOC_RE = re.compile(
+    r"\b("
+    r"this\s+(pdf|document|file|attachment|contract|report)|"
+    r"the\s+(pdf|document|file|attachment|contract|report)|"
+    r"attached|uploaded|\.pdf"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_SUMMARIZATION_VERB_RE = re.compile(
+    r"\b("
+    r"summarize|summarise|summary|summerize|sumarize|summarie|"
+    r"tl;?dr|tldr|"
+    r"brief\s+me|"
+    r"key\s+points|main\s+points|takeaways|"
+    r"gist|recap|in\s+short|bottom\s+line|"
+    r"parse|extract|"
+    r"what\s+does\s+(this|it)\s+say|"
+    r"read\s+(this|the)\s+(pdf|document|file)"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_DOC_SUMMARY_RE = _SUMMARIZATION_VERB_RE
+
+# Short / deictic asks that mean "the attached file" when an upload is present.
+_FILE_DEICTIC_RE = re.compile(
+    r"^\s*("
+    r"this|that|it|"
+    r"(please\s+)?(do\s+)?(it|this|that)|"
+    r"the\s+(file|pdf|document|attachment|report)(\s+uploaded)?"
+    r"|"
+    r"(about|regarding|re)\s+(the\s+)?(pdf|file|document|attachment|upload)\b.*"
+    r"|"
+    r"i\s+am\s+talking\s+about\s+(the\s+)?(pdf|file|document|attachment|upload)\b.*"
+    r"|"
+    r".*\b(pdf|file|document|attachment)\s+uploaded\b.*"
+    r")\s*[.!]?\s*$",
+    re.IGNORECASE,
+)
+
+
+def _looks_like_chat_summary(query: str) -> bool:
+    """True when the user asks to summarize the conversation, not a topic."""
+    if not query:
+        return False
+    return bool(_CHAT_SUMMARY_RE.search(query))
+
+
+def _looks_like_topic_research_summary(query: str) -> bool:
+    """Topic summary without doc/chat anchor → legal research, not SummaryAgent."""
+    if not query:
+        return False
+    if _DEICTIC_DOC_RE.search(query) or _looks_like_chat_summary(query):
+        return False
+    normalized = query.lower()
+    if not re.search(r"\b(summary|summarize|summarise)\b", normalized):
+        return False
+    if re.search(
+        r"\b(summary|summarize|summarise)\s+of\s+"
+        r"(?!this\b|the\s+(pdf|document|file)\b|our\b)",
+        normalized,
+    ):
+        return True
+    # e.g. "summarize the Sanjay Dutt case" — topic research, not chat/doc summary
+    return bool(
+        re.search(
+            r"\b(summarize|summarise)\s+"
+            r"(?!our\b|this\b)"
+            r"(?!the\s+(pdf|document|file|attachment|contract|report)\b)",
+            normalized,
+        )
+    )
+
+
+def _looks_like_summarization_request(
+    query: str,
+    *,
+    has_file: bool = False,
+    has_history: bool = False,
+    ui_mode: str | None = None,
+) -> bool:
+    """Broad detector for document or chat summarization requests."""
+    if ui_mode and ui_mode.strip().lower() == "summary":
+        return True
+    if not query:
+        # Bare upload with empty message still means "handle this file".
+        return bool(has_file)
+    if has_file and _FILE_DEICTIC_RE.search(query):
+        return True
+    if _looks_like_topic_research_summary(query) and not has_file:
+        return False
+    if _looks_like_chat_summary(query):
+        return True
+    if _SUMMARIZATION_VERB_RE.search(query):
+        if has_file or _DEICTIC_DOC_RE.search(query):
+            return True
+        if has_history and re.search(
+            r"\b(summarize|summarise|summerize|sumarize|summary|recap|brief|tl;?dr|tldr|gist|takeaways|key points)\b",
+            query,
+            re.IGNORECASE,
+        ):
+            return True
+        return False
+    # Attached file + "this pdf" / "the document" / "uploaded" without a verb.
+    return bool(has_file and _DEICTIC_DOC_RE.search(query))
+
+
+def _looks_like_document_summary(query: str) -> bool:
+    """True when the user asks to summarize/parse an attached document/PDF."""
+    return _looks_like_summarization_request(query, has_file=True)
 
 
 def _looks_informational(query: str) -> bool:

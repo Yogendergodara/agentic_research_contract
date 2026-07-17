@@ -1,14 +1,14 @@
 """Combined session regression tests for ToA isolation, metadata, and regulatory routing."""
 
-from deep_research_from_scratch.output_sanitizer import sanitize_output
-from deep_research_from_scratch.research_agent_normal import (
+from research_agent.output_sanitizer import sanitize_output
+from research_agent.research_agent_normal import (
     _append_sources_section,
     _collect_turn_sources,
     _is_universal_toa_exclusion,
 )
-from deep_research_from_scratch.research_agent_scope import _is_regulatory_in_scope
-from deep_research_from_scratch.retrieval_mode import resolve_retrieval_mode
-from deep_research_from_scratch.source_registry import RetrievedSource
+from research_agent.research_agent_scope import _is_regulatory_in_scope
+from research_agent.retrieval_mode import resolve_retrieval_mode
+from research_agent.source_registry import RetrievedSource
 
 
 def _src(url: str, title: str = "Source", source_type: str = "web") -> RetrievedSource:

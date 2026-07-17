@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
 
 
 def utc_now() -> datetime:
@@ -19,12 +19,14 @@ class Turn(BaseModel):
     content: str
     agent: str | None = None
     task_type: str | None = None
+    matter_id: str | None = None
     timestamp: datetime = Field(default_factory=utc_now)
 
 
 class MatterSnapshot(BaseModel):
     """Cross-agent handoff: contract, policies, last review report."""
 
+    matter_id: str | None = None
     contract_text: str | None = None
     contract_document_id: str | None = None
     contract_title: str | None = None
@@ -46,6 +48,12 @@ class SessionState(BaseModel):
     turns: list[Turn] = Field(default_factory=list)
     matter: MatterSnapshot = Field(default_factory=MatterSnapshot)
 
+    # Not persisted/serialized. Set by SessionStore.load() to the number of
+    # leading `turns` entries already durable in the backing store, so
+    # save() can append only newly-appended turns without re-querying a
+    # row count that drifts once a session exceeds the load limit.
+    _persisted_turn_count: int = PrivateAttr(default=0)
+
     def recent_turns(self, limit: int = 20) -> list[Turn]:
         return self.turns[-limit:]
 
@@ -54,6 +62,7 @@ class SessionState(BaseModel):
         return {
             "thread_id": self.thread_id,
             "tenant_id": self.tenant_id,
+            "matter_id": self.matter.matter_id,
             "summary": self.summary,
             "transcript_recent": [
                 t.model_dump(mode="json") for t in self.recent_turns(transcript_limit)

@@ -1,4 +1,4 @@
-from model_router import resolve_model_name
+from legal_ai_reasoning.model_router import resolve_model_name
 
 
 def test_resolve_model_name_groq_fast():
@@ -14,7 +14,7 @@ def test_resolve_model_name_mistral_medium():
 
 
 def test_resolve_model_name_vllm_fast():
-    assert resolve_model_name("fast", "vllm_selfhosted") == "mistral-7b-instruct-q4"
+    assert resolve_model_name("fast", "vllm_selfhosted") == "nvidia/nemotron-3-nano"
 
 
 def test_unknown_tier_raises():

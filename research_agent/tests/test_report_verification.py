@@ -5,15 +5,15 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from deep_research_from_scratch.report_verification import (
+from research_agent.report_verification import (
     _VerifierLLMOutput,
     deterministic_checks,
     finalize_report,
     route_after_verify,
     verify_report,
 )
-from deep_research_from_scratch.source_registry import RetrievedSource, extract_citations
-from deep_research_from_scratch.state_scope import AgentState, VerificationResult
+from research_agent.source_registry import RetrievedSource, extract_citations
+from research_agent.state_scope import AgentState, VerificationResult
 
 
 def test_extract_citations():
@@ -81,7 +81,7 @@ def test_deterministic_checks():
 
 
 def test_is_rate_limit_error():
-    from deep_research_from_scratch.model_config import is_rate_limit_error
+    from research_agent.model_config import is_rate_limit_error
 
     assert is_rate_limit_error(Exception('Error 429: {"type":"rate_limited"}'))
     assert is_rate_limit_error(Exception("Rate limit exceeded"))
@@ -111,8 +111,8 @@ async def test_verify_report_skips_llm_on_rate_limit(mock_llm):
         verification_retries=0,
     )
 
-    with patch("deep_research_from_scratch.report_verification.LLM_SKIP_VERIFIER", False):
-        with patch("deep_research_from_scratch.report_verification.get_chat_model") as mock_get_model:
+    with patch("research_agent.report_verification.LLM_SKIP_VERIFIER", False):
+        with patch("research_agent.report_verification.get_chat_model") as mock_get_model:
             mock_structured = MagicMock()
             mock_structured.ainvoke = AsyncMock(
                 side_effect=Exception(
@@ -125,7 +125,7 @@ async def test_verify_report_skips_llm_on_rate_limit(mock_llm):
             mock_get_model.return_value = mock_model
 
             with patch(
-                "deep_research_from_scratch.report_verification.ainvoke_with_retry",
+                "research_agent.report_verification.ainvoke_with_retry",
                 new=AsyncMock(
                     side_effect=Exception(
                         'Error 429: {"message":"Rate limit exceeded","type":"rate_limited"}'
@@ -133,7 +133,7 @@ async def test_verify_report_skips_llm_on_rate_limit(mock_llm):
                 ),
             ):
                 with patch(
-                    "deep_research_from_scratch.report_verification.run_post_write_validation",
+                    "research_agent.report_verification.run_post_write_validation",
                     return_value=(
                         [],
                         None,
@@ -183,8 +183,8 @@ async def test_verify_report_node(mock_llm):
     )
     
     # Mock with_structured_output for the verifier model
-    with patch("deep_research_from_scratch.report_verification.LLM_SKIP_VERIFIER", False):
-        with patch("deep_research_from_scratch.report_verification.get_chat_model") as mock_get_model:
+    with patch("research_agent.report_verification.LLM_SKIP_VERIFIER", False):
+        with patch("research_agent.report_verification.get_chat_model") as mock_get_model:
             mock_model_instance = MagicMock()
             mock_structured_model = MagicMock()
             mock_structured_model.ainvoke = AsyncMock(return_value=mock_ver_out)
@@ -195,7 +195,7 @@ async def test_verify_report_node(mock_llm):
             mock_get_model.return_value = mock_model_instance
 
             with patch(
-                "deep_research_from_scratch.report_verification.run_post_write_validation",
+                "research_agent.report_verification.run_post_write_validation",
                 return_value=(
                     [],
                     None,
@@ -211,9 +211,9 @@ async def test_verify_report_node(mock_llm):
 
 
 def test_route_after_bootstrap_fast_mode_skips_supervisor():
-    from deep_research_from_scratch.research_agent_full import route_after_bootstrap
+    from research_agent.research_agent_full import route_after_bootstrap
 
-    with patch("deep_research_from_scratch.research_agent_full.app_config") as mock_cfg:
+    with patch("research_agent.research_agent_full.app_config") as mock_cfg:
         mock_cfg.DEEP_FAST_RESEARCH_MODE = True
         mock_cfg.DEEP_BOOTSTRAP_MIN_TARGET_FETCHES = 3
         state = AgentState(
@@ -231,9 +231,9 @@ def test_route_after_bootstrap_fast_mode_skips_supervisor():
 
 
 def test_route_after_bootstrap_falls_back_to_supervisor_without_fetches():
-    from deep_research_from_scratch.research_agent_full import route_after_bootstrap
+    from research_agent.research_agent_full import route_after_bootstrap
 
-    with patch("deep_research_from_scratch.research_agent_full.app_config") as mock_cfg:
+    with patch("research_agent.research_agent_full.app_config") as mock_cfg:
         mock_cfg.DEEP_FAST_RESEARCH_MODE = True
         mock_cfg.DEEP_BOOTSTRAP_MIN_TARGET_FETCHES = 3
         state = AgentState(
@@ -398,7 +398,7 @@ def test_finalize_report_streams_delivered_memo_once():
     state = AgentState(final_report=report)
 
     with patch(
-        "deep_research_from_scratch.report_verification.emit_content_chunk"
+        "research_agent.report_verification.emit_content_chunk"
     ) as mock_emit:
         update = asyncio.run(
             finalize_report(

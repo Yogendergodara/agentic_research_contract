@@ -2,8 +2,8 @@
 
 import importlib
 
-import deep_research_from_scratch.model_config as model_config
-from deep_research_from_scratch.model_config import (
+import research_agent.model_config as model_config
+from research_agent.model_config import (
     cap_max_tokens_for_prompt,
     estimate_token_count,
     resolve_max_tokens,

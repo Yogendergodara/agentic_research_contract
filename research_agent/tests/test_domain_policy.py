@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from deep_research_from_scratch.domain_policy import (
+from research_agent.domain_policy import (
     RESTRICTED_DOMAINS,
     TRUSTED_DOMAINS,
     domain_policy_tier,
@@ -89,7 +89,7 @@ def test_agent_mcp_domain_policy_parity() -> None:
         repo_root
         / "research_agent"
         / "src"
-        / "deep_research_from_scratch"
+        / "research_agent"
         / "domain_policy.py"
     )
     mcp_path = repo_root / "infra" / "mcp" / "retrieval_server" / "domain_policy.py"

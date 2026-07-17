@@ -1,7 +1,7 @@
 """Tests for normal-mode search query planning."""
 
-from deep_research_from_scratch.research_agent_normal import _build_normal_search_queries
-from deep_research_from_scratch.validation.models import ResolvedEntity
+from research_agent.research_agent_normal import _build_normal_search_queries
+from research_agent.validation.models import ResolvedEntity
 
 
 def test_build_normal_search_queries_prioritises_entity_terms():

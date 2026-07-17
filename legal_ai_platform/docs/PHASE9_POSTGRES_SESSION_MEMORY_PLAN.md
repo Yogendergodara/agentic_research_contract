@@ -74,7 +74,7 @@ Long-term memory (platform MemoryBridge):
 
 ## 4. Database schema (migration `003_platform_session.sql`)
 
-**File:** `Legal ai/db/migrations/003_platform_session.sql`
+**File:** `infra/db/migrations/003_platform_session.sql`
 
 ```sql
 -- Session chat (normal relational — NOT pgvector)
@@ -237,7 +237,7 @@ for turn in state.turns[existing_count:]:
 
 | ID | Task | File(s) | Lines | Acceptance |
 |----|------|---------|------:|------------|
-| 9A.1 | Migration `003_platform_session.sql` | `Legal ai/db/migrations/` | 45 | `init_db.py` applies |
+| 9A.1 | Migration `003_platform_session.sql` | `infra/db/migrations/` | 45 | `init_db.py` applies |
 | 9A.2 | `SessionStore` protocol | `session/store.py` | 40 | File + PG implement |
 | 9A.3 | Refactor `SessionFileStore` to protocol | `session/file_store.py` | 10 | No behavior change |
 | 9A.4 | `SessionPostgresStore` load/save/delete | `session/postgres_store.py` | 120 | Round-trip test |

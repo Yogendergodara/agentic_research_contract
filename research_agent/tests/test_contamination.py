@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from deep_research_from_scratch.source_registry import RetrievedSource
-from deep_research_from_scratch.validation.contamination import filter_contaminated_sources
-from deep_research_from_scratch.validation.models import ResolvedEntity
+from research_agent.source_registry import RetrievedSource
+from research_agent.validation.contamination import filter_contaminated_sources
+from research_agent.validation.models import ResolvedEntity
 
 
 def test_contamination_drops_puttaswamy_for_ram_rahim():

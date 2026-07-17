@@ -1,3 +1,0 @@
-{"query": "Kesavananda Bharati case", "expected_entity": "Kesavananda", "min_entity_confidence": 80}
-{"query": "Article 370 abrogation case", "expected_entity": "Article 370", "min_entity_confidence": 70}
-{"query": "Navtej Singh Johar Section 377", "expected_entity": "Navtej", "min_entity_confidence": 80}

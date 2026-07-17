@@ -2,15 +2,15 @@
 
 import pytest
 
-import deep_research_from_scratch.memory_backend as mb
-from deep_research_from_scratch.memory_backend import (
+import research_agent.memory_backend as mb
+from research_agent.memory_backend import (
     FileMemoryBackend,
     MemoryHit,
     _keyword_score,
     format_hits,
     get_memory_backend,
 )
-from deep_research_from_scratch.memory_tools import (
+from research_agent.memory_tools import (
     get_auto_mem_path,
     record_transcript,
 )

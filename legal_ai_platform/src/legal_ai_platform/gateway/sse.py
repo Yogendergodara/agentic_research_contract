@@ -165,7 +165,7 @@ async def stream_query(
         yield sse_done()
     except Exception as exc:  # noqa: BLE001
         logger.exception("query stream failed")
-        from deep_research_from_scratch.output_sanitizer import GRACEFUL_ERROR_MESSAGE
+        from research_agent.output_sanitizer import GRACEFUL_ERROR_MESSAGE
 
         yield sse_line({"content": GRACEFUL_ERROR_MESSAGE})
         yield sse_done()

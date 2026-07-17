@@ -5,9 +5,9 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from deep_research_from_scratch.config import config as app_config
-from deep_research_from_scratch.entity_resolution.resolver import resolve_entity
-from deep_research_from_scratch.validation.models import ResolvedEntity
+from research_agent.config import config as app_config
+from research_agent.entity_resolution.resolver import resolve_entity
+from research_agent.validation.models import ResolvedEntity
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +23,15 @@ class EntityResolutionService:
     ) -> ResolvedEntity | None:
         if not app_config.ENABLE_ENTITY_RESOLUTION:
             return None
+        # Greetings and acknowledgments have no entity to resolve — skip the
+        # LLM round-trip so pre-flight intent/routing is not blocked for "hi".
+        try:
+            from legal_ai_platform.intent_classification.smalltalk import is_smalltalk
+
+            if is_smalltalk(query):
+                return None
+        except Exception:  # noqa: BLE001
+            pass
         try:
             # Skip retrieval verification here — the research graph performs its
             # own searches. Running verify via resolve_entity_sync from async

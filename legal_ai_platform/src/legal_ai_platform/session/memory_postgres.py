@@ -4,15 +4,18 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import create_engine, text
+from sqlalchemy import text
 from sqlalchemy.engine import Engine
+
+from legal_ai_platform.db.session import get_engine
+from legal_ai_platform.session.tenant_rls import set_tenant_local
 
 
 class PostgresMemoryStore:
     """Tenant-scoped durable facts in platform_memory."""
 
     def __init__(self, database_url: str) -> None:
-        self._engine: Engine = create_engine(database_url, future=True)
+        self._engine: Engine = get_engine(database_url)
 
     def search(self, tenant_id: str, queries: list[str], *, limit: int = 5) -> list[dict[str, Any]]:
         if not queries:
@@ -21,6 +24,7 @@ class PostgresMemoryStore:
         seen: set[str] = set()
         hits: list[dict[str, Any]] = []
         with self._engine.connect() as conn:
+            set_tenant_local(conn, tenant_id)
             for query in queries:
                 q = (query or "").strip()
                 if not q:
@@ -60,6 +64,7 @@ class PostgresMemoryStore:
         agent: str,
     ) -> dict[str, Any]:
         with self._engine.begin() as conn:
+            set_tenant_local(conn, tenant_id)
             conn.execute(
                 text(
                     """

@@ -1,7 +1,7 @@
 [project]
-name = "deep_research_from_scratch"
+name = "research_agent"
 version = "0.1.0"
-description = "Build a deep research agent from scratch"
+description = "Multi-agent Indian legal research system (LangGraph library)"
 requires-python = ">=3.11,<3.14"
 dependencies = [
 "langgraph>=1.0.0",

@@ -52,9 +52,38 @@ class QueryRewriter:
 
         Returns the original query unchanged if:
         - Not a follow-up
+        - Self-contained new topic / topic-change (Track A hard gate)
         - No LLM client available
         - Rewriting fails for any reason
         """
+        # Track A: never rewrite self-contained / topic-change / disjoint topics —
+        # that is a primary contamination path.
+        try:
+            from research_agent.topic_validation import (
+                is_self_contained_new_topic,
+                is_topic_change_signal,
+                should_isolate_turn,
+                topics_are_disjoint,
+            )
+
+            prior_topic = (context_summary.current_topic or "").strip()
+            if not prior_topic and context_summary.recent_messages:
+                for msg in reversed(context_summary.recent_messages):
+                    if msg.get("role") == "user":
+                        prior_topic = str(msg.get("content") or "").strip()
+                        if prior_topic:
+                            break
+
+            if (
+                is_self_contained_new_topic(query)
+                or is_topic_change_signal(query)
+                or should_isolate_turn(query, prior_user=prior_topic)
+                or (prior_topic and topics_are_disjoint(query, prior_topic))
+            ):
+                return query
+        except Exception:  # noqa: BLE001
+            pass
+
         if not context_summary.is_follow_up:
             return query
 
@@ -78,6 +107,7 @@ class QueryRewriter:
         try:
             rewritten = await self._llm.call(prompt, model="summarizer")
             rewritten = rewritten.strip().strip('"').strip("'")
+
             if rewritten and len(rewritten) > 5:
                 logger.debug("query rewritten: %r → %r", query, rewritten)
                 return rewritten

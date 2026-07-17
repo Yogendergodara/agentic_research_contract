@@ -244,3 +244,27 @@ def test_stream_filter_preserves_citations_and_bold():
     chunks = ["**Murder** is ", "defined ", "[Indian Kanoon:1]", " in s.302."]
     out = "".join(flt.push(c) for c in chunks) + flt.flush()
     assert out == "**Murder** is defined [Indian Kanoon:1] in s.302."
+
+
+@pytest.mark.asyncio
+async def test_retrieval_rounds_metric_emitted_from_state():
+    """Regression: retrieval_round_count from the graph state must reach the
+    ResearchCompleted event (the metric silently reported 0 for months)."""
+    from legal_ai_platform.observability.events import ResearchCompleted
+
+    state = {"final_report": "# Memo", "messages": [], "retrieval_round_count": 3}
+    agent = _make_agent(state)
+
+    class _RecorderHooks:
+        def __init__(self):
+            self.events = []
+
+        def emit(self, event):
+            self.events.append(event)
+
+    agent.hooks = _RecorderHooks()
+    await agent.execute(AgentRequest(query="case law?", session_id="session-abc"))
+
+    completed = [e for e in agent.hooks.events if isinstance(e, ResearchCompleted)]
+    assert len(completed) == 1
+    assert completed[0].retrieval_rounds == 3

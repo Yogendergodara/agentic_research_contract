@@ -24,6 +24,48 @@ def test_review_keyword():
     assert classifier.classify("Review this NDA contract clause") == "review"
 
 
+def test_redline_keyword_routes_to_review():
+    classifier = TaskClassifier()
+    assert classifier.classify("Please redline this MSA") == "review"
+
+
+def test_compliance_check_routes_to_review():
+    classifier = TaskClassifier()
+    assert classifier.classify("Run a compliance check against our policy") == "review"
+
+
+def test_sale_agreement_without_contract_is_research():
+    """Regression: bare 'agreement' in a research question must not misroute to review."""
+    classifier = TaskClassifier()
+    assert (
+        classifier.classify(
+            "What is the current stamp duty rate for a sale agreement in Maharashtra?"
+        )
+        == "research"
+    )
+
+
+def test_nda_definition_question_without_contract_is_research():
+    classifier = TaskClassifier()
+    assert classifier.classify("What is the standard notice period in an NDA?") == "research"
+
+
+def test_regulatory_question_without_contract_is_research():
+    classifier = TaskClassifier()
+    assert classifier.classify("What is the regulatory framework for FPI investment?") == "research"
+
+
+def test_weak_review_noun_routes_to_review_when_contract_attached():
+    classifier = TaskClassifier()
+    assert (
+        classifier.classify(
+            "What about the indemnification clause?",
+            context={"contract_document_id": "00000000-0000-4000-8000-000000000001"},
+        )
+        == "review"
+    )
+
+
 def test_review_from_context():
     classifier = TaskClassifier()
     assert (
