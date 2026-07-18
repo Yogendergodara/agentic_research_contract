@@ -14,7 +14,7 @@ Multi-agent legal AI system: one public gateway orchestrating research and contr
 | `legal_ai_reasoning/` | **Reasoning MCP** (FastAPI, package `legal_ai_reasoning`, host `:8004` / container `:8003`) — summarize, structured output, citation verify, hallucination detect. | Platform `SummaryAgent` + future agents |
 | `client/` | React frontend + Java (Spring) backend proxying to the platform gateway. | End users |
 | `e2e_harness/` | E2E benchmark harness, fixtures, and dev UI (`:8090`) for contract review testing. | Developers / QA |
-| `docs/review_plans/` | Contract review implementation and phase planning documents. | Developers |
+| `review_agent/docs/review_plans/` | Contract review implementation and phase planning documents. | Developers |
 
 ## Request flow
 

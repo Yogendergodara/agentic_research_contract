@@ -127,7 +127,7 @@ Copy `review_agent/.env.example` → `.env` and set `LLM_BASE_URL`, `LLM_API_KEY
 
 ## Development
 
-**Implementation plans (dynamic review):** see [`docs/review_plans/`](../docs/review_plans/) — Phase 1 (dynamic plan), Phase 2 (fetch/retry), Phase 3 (LLM filter).
+**Implementation plans (dynamic review):** see [`docs/review_plans/`](docs/review_plans/) — Phase 1 (dynamic plan), Phase 2 (fetch/retry), Phase 3 (LLM filter).
 
 Run graph tests without the platform:
 

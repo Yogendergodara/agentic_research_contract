@@ -46,6 +46,3 @@ Thumbs.db
 # Dev TLS certs for HTTP/2 gateway
 legal_ai_platform/certs/
 infra/nginx/certs/
-
-# Legacy client submodule stub (replaced by client/)
-frontend_and_Java_backend/

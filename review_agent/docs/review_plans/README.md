@@ -13,7 +13,7 @@ Three phased plans to replace static YAML-driven review with **production-grade 
 | [Phase 6B — Output Polish & Prod Defaults](./PHASE6B_OUTPUT_POLISH_PLAN.md) | `DR-PHASE-6B` | Implemented |
 | [Phase 7 — Java Catalog Integration](./PHASE7_JAVA_CATALOG_INTEGRATION_PLAN.md) | `DR-PHASE-7` | Implemented |
 | [Java Catalog API Contract](./JAVA_CATALOG_API_CONTRACT.md) | — | Spec |
-| [Phase 9 — Postgres Session & Memory](../legal_ai_platform/docs/PHASE9_POSTGRES_SESSION_MEMORY_PLAN.md) | `DR-PHASE-9` | Implemented |
+| [Phase 9 — Postgres Session & Memory](../../../legal_ai_platform/docs/PHASE9_POSTGRES_SESSION_MEMORY_PLAN.md) | `DR-PHASE-9` | Implemented |
 | [Phase 10 — Section-First + High-Recall Retrieval](./PHASE10_SECTION_FIRST_RETRIEVAL_PLAN.md) | `DR-PHASE-10` | v1 shipped |
 | [Phase 10 — Production unified (single pipeline)](./PHASE10_PRODUCTION_UNIFIED_IMPL_PLAN.md) | `DR-PHASE-10-PROD` | **Execute next** |
 | [Phase R — AI-first semantic routing (obligation → catalog → evidence)](./PHASE_R_SEMANTIC_ROUTING_PLAN.md) | `DR-PHASE-R` | **R0–R9 implemented** |
@@ -124,5 +124,5 @@ load_memory → index_policies → contract_parser → clause_detection
 6. **Phase 6** — Done ([contract-first discovery](./PHASE6_CONTRACT_FIRST_DISCOVERY_PLAN.md))
 7. **Phase 6B** — Done ([output polish](./PHASE6B_OUTPUT_POLISH_PLAN.md))
 8. **Phase 7** — Done ([Java catalog integration](./PHASE7_JAVA_CATALOG_INTEGRATION_PLAN.md))
-9. **Phase 9** — Done ([Postgres session & memory](../legal_ai_platform/docs/PHASE9_POSTGRES_SESSION_MEMORY_PLAN.md))
+9. **Phase 9** — Done ([Postgres session & memory](../../../legal_ai_platform/docs/PHASE9_POSTGRES_SESSION_MEMORY_PLAN.md))
 10. **Phase 10** — Planned ([Section-first + high-recall retrieval](./PHASE10_SECTION_FIRST_RETRIEVAL_PLAN.md))

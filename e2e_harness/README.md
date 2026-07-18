@@ -71,7 +71,7 @@ cd "d:\Ankit_legal\Legal\e2e_harness"
 
 ## Standard demo flow (sync → review → assessment)
 
-Full operator path for Xecurify / miniOrange NDA testing. See also [Phase F plan](../docs/review_plans/PHASE_F_DEVOPS_PLAN.md).
+Full operator path for Xecurify / miniOrange NDA testing. See also [Phase F plan](../review_agent/docs/review_plans/PHASE_F_DEVOPS_PLAN.md).
 
 1. **Start infra**
 
