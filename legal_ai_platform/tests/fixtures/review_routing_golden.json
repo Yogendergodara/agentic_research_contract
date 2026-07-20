@@ -38,8 +38,8 @@
     "id": "indexed_full_review",
     "query": "Review the whole contract against our indexed policies",
     "expected_mode": "policy_compare",
-    "hard_rule": false,
-    "notes": "indexed contract + policy IDs, full review"
+    "hard_rule": true,
+    "notes": "indexed contract + full/whole review vs policies → hard-rule Case 2"
   },
   {
     "id": "topic_vs_policy_no_paste",

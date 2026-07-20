@@ -76,13 +76,17 @@ class SummaryAgent(BaseAgent):
                 length=length,  # type: ignore[arg-type]
                 focus=focus,
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception:  # noqa: BLE001
             logger.exception("summary_agent_failed")
             return AgentResponse(
                 agent=self.agent_type,
                 task_type="summary",
                 success=False,
-                error=f"Summarization failed: {exc}",
+                error=(
+                    "Summarization is temporarily unavailable. Please try again "
+                    "in a moment — if the problem persists, try a shorter "
+                    "document or contact support."
+                ),
                 session_id=request.session_id,
             )
 

@@ -24,6 +24,10 @@ def test_check_llm_credentials_missing(monkeypatch):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.delenv("MISTRAL_API_KEY", raising=False)
     monkeypatch.delenv("LLM_BASE_URL", raising=False)
+    monkeypatch.delenv("REVIEW_LLM_BASE_URL", raising=False)
+    monkeypatch.delenv("REVIEW_LLM_API_KEY", raising=False)
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
     monkeypatch.delenv("LLM_API_KEYS", raising=False)
     monkeypatch.setenv("LLM_KEY_POOL_ENABLED", "false")
     get_settings.cache_clear()
@@ -51,7 +55,17 @@ def test_check_llm_credentials_with_base_url(monkeypatch):
     monkeypatch.delenv("LLM_API_KEY", raising=False)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.delenv("MISTRAL_API_KEY", raising=False)
+    monkeypatch.delenv("REVIEW_LLM_BASE_URL", raising=False)
     monkeypatch.setenv("LLM_BASE_URL", "http://localhost:8000/v1")
+    check_llm_credentials()
+
+
+def test_check_llm_credentials_with_review_base_url(monkeypatch):
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("MISTRAL_API_KEY", raising=False)
+    monkeypatch.delenv("LLM_BASE_URL", raising=False)
+    monkeypatch.setenv("REVIEW_LLM_BASE_URL", "http://100.71.181.78:8000/v1")
     check_llm_credentials()
 
 

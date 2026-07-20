@@ -26,8 +26,10 @@ Decision order (apply in order):
    even if has_policy_ids=true and there is NO quote/section.
    Examples: "Does indemnity meet our company standard?", "How does confidentiality compare to our playbook?",
    "Does payment match our policy?", "Does this clause comply with policy?"
-3) Explicit FULL / whole / entire / complete review or "any red flags in this agreement" with indexed policies
-   (no pasted policies) → policy_compare
+3) Explicit FULL / whole / entire / complete review, "compliance review", or "any red flags in this agreement"
+   against indexed/tenant/knowledge-base/company policies (no pasted policies) → policy_compare
+   Examples: "Do a full compliance review of this entire contract against our knowledge base policies",
+   "Flag any red flags or deviations against our policies"
 4) Pasted policies + contract text + NO has_request_quote → prefer adhoc_test
    (code also hard-routes this; agree with code).
 5) Pasted policies + has_request_quote + FULL / whole-contract / complete draft review → adhoc_test

@@ -154,3 +154,29 @@ async def test_summary_agent_uploaded_file_uses_document_not_history():
     assert client.calls[0]["source_type"] == "uploaded_document"
     assert "Twelve-Factor" in client.calls[0]["content"]
     assert "IDA" not in client.calls[0]["content"]
+
+
+class _FailingReasoningClient:
+    async def summarize(self, content, *, source_type="raw_text", length="brief", focus=None):
+        raise RuntimeError(
+            "reasoning-mcp tool 'summarize' failed after 2 attempts: Server error "
+            "'502 Bad Gateway' for url 'http://reasoning-mcp:8003/tools/summarize'"
+        )
+
+
+@pytest.mark.asyncio
+async def test_summary_agent_reasoning_client_failure_returns_friendly_message():
+    """Regression: a raw upstream exception (with internal hostnames/URLs) must
+    never reach the user — only a generic, safe message."""
+    agent = SummaryAgent(reasoning_client=_FailingReasoningClient())  # type: ignore[arg-type]
+    response = await agent.execute(
+        AgentRequest(
+            query="Summarize this",
+            context={"content": "Some contract text to summarize."},
+        )
+    )
+    assert response.success is False
+    assert "reasoning-mcp" not in (response.error or "")
+    assert "http://" not in (response.error or "")
+    assert "502" not in (response.error or "")
+    assert "temporarily unavailable" in (response.error or "").lower()

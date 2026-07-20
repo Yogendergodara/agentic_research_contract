@@ -15,6 +15,7 @@ from legal_ai_platform.agents.review.scoped_prompts import (
     SCOPED_LOCATE_SYSTEM_PROMPT,
     build_scoped_locate_user_prompt,
 )
+from legal_ai_platform.llm_env import resolve_llm_api_key
 
 logger = logging.getLogger(__name__)
 
@@ -69,15 +70,7 @@ class HttpScopedLocateLLM:
         model: str | None = None,
         timeout_seconds: float = 30.0,
     ) -> None:
-        if api_key is None:
-            self.api_key = (
-                os.getenv("LLM_API_KEY")
-                or os.getenv("OPENAI_API_KEY")
-                or os.getenv("MISTRAL_API_KEY")
-                or ""
-            )
-        else:
-            self.api_key = api_key
+        self.api_key = resolve_llm_api_key(api_key)
         if base_url is None:
             self.base_url = (os.getenv("LLM_BASE_URL") or "https://api.openai.com/v1").rstrip("/")
         else:

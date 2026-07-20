@@ -23,16 +23,21 @@ from legal_ai_platform.intent_classification import (
 )
 from legal_ai_platform.intent_classification.intent_classifier import (
     _looks_like_chat_summary,
+    _looks_like_contract_review_request,
     _looks_like_summarization_request,
     _looks_like_topic_research_summary,
 )
 from legal_ai_platform.intent_classification.enums import RoutingDecision, UserIntent
-from legal_ai_platform.intent_classification.routing_engine import RoutingResult
+from legal_ai_platform.intent_classification.routing_engine import (
+    ROUTING_TO_TASK_TYPE,
+    RoutingResult,
+)
 from legal_ai_platform.models.agent import AgentRequest, AgentResponse
 from legal_ai_platform.observability.hooks import HookRegistry
 from legal_ai_platform.orchestration.intent_orchestration import (
     OrchestrationFlow,
     _apply_summarization_override,
+    build_agent_request,
 )
 from legal_ai_platform.orchestration.registry import AgentRegistry
 from legal_ai_platform.response.strategy_selector import ResponseStrategy, ResponseStrategySelector
@@ -109,6 +114,22 @@ class TestIntentClassifier:
         assert result.primary_intent == UserIntent.GENERAL_LEGAL_INFO
         assert result.requires_web_retrieval is False
         assert result.agent_required is None
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "what route do you take for this, are you comparing this contract with policies from a knowledge base?",
+            "how do you decide which agent to use",
+            "what model are you built on",
+        ],
+    )
+    async def test_meta_question_routes_to_direct_llm(self, query: str) -> None:
+        """Questions about the assistant's own process must never hit LEGAL_RESEARCH."""
+        result = await self.classifier.classify(query)
+        assert result.primary_intent == UserIntent.GENERAL_LEGAL_INFO
+        assert result.agent_required is None
+        assert result.requires_web_retrieval is False
 
     def test_legal_question_starting_with_hi_is_not_smalltalk(self) -> None:
         # A real query that merely starts with a greeting word must not be
@@ -222,6 +243,52 @@ class TestSummarizationDetection:
             ui_mode="summary",
         ) is True
 
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "review this contract according to the policy",
+            "please review the attached agreement for compliance",
+            "check this contract against our policy",
+        ],
+    )
+    def test_review_verb_overrides_deictic_fallback(self, query: str) -> None:
+        """'review this contract' must not collapse into a plain doc summary."""
+        assert _looks_like_summarization_request(query, has_file=True) is False
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "review this contract",
+            "check this contract against our policy",
+            "Do a full compliance review of this entire contract against our knowledge base policies. Flag any red flags or deviations.",
+            "Flag red flags in this agreement vs our playbook",
+        ],
+    )
+    def test_contract_review_detector(self, query: str) -> None:
+        assert _looks_like_contract_review_request(query) is True
+        assert _looks_like_summarization_request(query, has_file=True) is False
+
+    @pytest.mark.asyncio
+    async def test_compliance_kb_review_with_upload_is_contract_review(self) -> None:
+        """Regression: 'knowledge base policies' must not steal to LEGAL_RESEARCH."""
+        research_llm = MockLlmClient(
+            response=(
+                '{"primary_intent": "LEGAL_RESEARCH", "confidence": 0.95, '
+                '"reasoning": "knowledge base policies implies research", '
+                '"requires_upload": false, "requires_web_retrieval": true, '
+                '"agent_required": "LEGAL_RESEARCH"}'
+            )
+        )
+        classifier = IntentClassifier(llm_client=research_llm)
+        result = await classifier.classify(
+            "Do a full compliance review of this entire contract against our "
+            "knowledge base policies. Flag any red flags or deviations.",
+            tenant_context={"uploaded_file": True},
+        )
+        assert result.primary_intent == UserIntent.CONTRACT_REVIEW
+        assert result.requires_upload is True
+        assert result.requires_web_retrieval is False
+
 
 class TestRoutingEngine:
     """Test routing decisions."""
@@ -278,6 +345,23 @@ class TestRoutingEngine:
 
         assert result.decision == RoutingDecision.CLARIFY_USER
         assert "upload" in result.reason.lower()
+
+    def test_contract_review_agent_maps_to_registered_review_key(self) -> None:
+        """ROUTING_TO_TASK_TYPE must point at the actually-registered 'review'
+        agent (container.py), not the never-registered 'contract'."""
+        assert ROUTING_TO_TASK_TYPE[RoutingDecision.CONTRACT_REVIEW_AGENT] == "review"
+
+    @pytest.mark.asyncio
+    async def test_contract_review_with_file_routes_to_review_agent(self) -> None:
+        intent = self._intent(UserIntent.CONTRACT_REVIEW, requires_upload=True)
+        result = await self.router.route(
+            intent,
+            "review this contract according to the policy",
+            {"uploaded_file": True},
+        )
+
+        assert result.decision == RoutingDecision.CONTRACT_REVIEW_AGENT
+        assert result.agent_name == "review"
 
     @pytest.mark.asyncio
     async def test_case_prep_with_file(self) -> None:
@@ -342,6 +426,22 @@ class TestRoutingEngine:
         router = RoutingEngine(llm_client=MockLlmClient())
         intent = self._intent(UserIntent.DEFINITION_LOOKUP)
         result = await router.route(intent, "Define mens rea")
+
+        assert result.decision == RoutingDecision.DIRECT_LLM
+        assert result.direct_response is not None
+        assert len(result.direct_response) > 0
+
+    @pytest.mark.asyncio
+    async def test_meta_question_returns_direct_response_not_research(self) -> None:
+        """A meta-question about the assistant must produce a direct reply,
+        never reach RESEARCH_AGENT (which crashed on this class of query)."""
+        router = RoutingEngine(llm_client=MockLlmClient())
+        intent = self._intent(UserIntent.GENERAL_LEGAL_INFO)
+        result = await router.route(
+            intent,
+            "what route do you take for this, are you comparing this contract "
+            "with policies from a knowledge base?",
+        )
 
         assert result.decision == RoutingDecision.DIRECT_LLM
         assert result.direct_response is not None
@@ -732,6 +832,105 @@ class TestOrchestrationFlow:
         assert new_intent.primary_intent == UserIntent.DOC_PARSING
         assert new_route.agent_name == "summary"
         assert new_route.web_retrieval_enabled is False
+
+    def test_apply_summarization_override_leaves_contract_review_alone(self) -> None:
+        """'review this contract' must not be redirected to SummaryAgent."""
+        intent = IntentResult(
+            primary_intent=UserIntent.CONTRACT_REVIEW,
+            secondary_intents=[],
+            confidence=0.9,
+            reasoning="test",
+            requires_upload=True,
+            requires_web_retrieval=False,
+            agent_required=UserIntent.CONTRACT_REVIEW,
+        )
+        route = RoutingResult(
+            decision=RoutingDecision.CONTRACT_REVIEW_AGENT,
+            agent_name="review",
+            web_retrieval_enabled=False,
+            guardrails_level="standard",
+            timeout_seconds=60,
+            reason="test",
+        )
+        new_intent, new_route = _apply_summarization_override(
+            "review this contract according to the policy",
+            {},
+            [{"content": "Party A agrees to pay Party B."}],
+            None,
+            intent,
+            route,
+        )
+        assert new_intent.primary_intent == UserIntent.CONTRACT_REVIEW
+        assert new_route.decision == RoutingDecision.CONTRACT_REVIEW_AGENT
+        assert new_route.agent_name == "review"
+
+    def test_build_agent_request_populates_contract_text_for_review(self) -> None:
+        """Review-lane agents read contract_text/contract_document_id, not content."""
+        intent = IntentResult(
+            primary_intent=UserIntent.CONTRACT_REVIEW,
+            secondary_intents=[],
+            confidence=0.9,
+            reasoning="test",
+            requires_upload=True,
+            requires_web_retrieval=False,
+            agent_required=UserIntent.CONTRACT_REVIEW,
+        )
+        route = RoutingResult(
+            decision=RoutingDecision.CONTRACT_REVIEW_AGENT,
+            agent_name="review",
+            web_retrieval_enabled=False,
+            guardrails_level="standard",
+            timeout_seconds=60,
+            reason="test",
+        )
+        request = build_agent_request(
+            query="review this contract according to the policy",
+            session_id="s1",
+            tenant_id="t1",
+            intent_result=intent,
+            routing_result=route,
+            research_type="normal",
+            uploaded_files=[
+                {"content": "Party A agrees to pay Party B.", "document_id": "doc-1"}
+            ],
+        )
+        context = request.effective_context()
+        assert context["contract_text"] == "Party A agrees to pay Party B."
+        assert context["contract_document_id"] == "doc-1"
+
+    def test_build_agent_request_doc_parsing_does_not_set_contract_text(self) -> None:
+        """Non-review routes must keep using content/document_id, unchanged."""
+        intent = IntentResult(
+            primary_intent=UserIntent.DOC_PARSING,
+            secondary_intents=[],
+            confidence=0.9,
+            reasoning="test",
+            requires_upload=True,
+            requires_web_retrieval=False,
+            agent_required=UserIntent.DOC_PARSING,
+        )
+        route = RoutingResult(
+            decision=RoutingDecision.DOC_PARSING_AGENT,
+            agent_name="summary",
+            web_retrieval_enabled=False,
+            guardrails_level="minimal",
+            timeout_seconds=30,
+            reason="test",
+        )
+        request = build_agent_request(
+            query="summarize this pdf",
+            session_id="s1",
+            tenant_id="t1",
+            intent_result=intent,
+            routing_result=route,
+            research_type="normal",
+            uploaded_files=[{"content": "Some document text.", "document_id": "doc-2"}],
+        )
+        context = request.effective_context()
+        assert context["content"] == "Some document text."
+        assert context["document_id"] == "doc-2"
+        assert "contract_text" not in context
+        assert "contract_document_id" not in context
 
     def test_v1_sse_endpoint_streams_intent_then_agent(self, v1_sse_client) -> None:
         with v1_sse_client.stream(

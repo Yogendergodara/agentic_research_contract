@@ -220,8 +220,15 @@ async def test_golden_hard_rule_rows(row_id: str):
 
     assert response.artifacts["review_mode"] == row["expected_mode"]
     assert response.artifacts["review_mode_reason"] == "hard_rule"
-    assert adhoc.calls == 1
-    assert engine.calls == 0
+    expected = row["expected_mode"]
+    if expected == "adhoc_test":
+        assert adhoc.calls == 1
+        assert engine.calls == 0
+    elif expected == "policy_compare":
+        assert engine.calls == 1
+        assert adhoc.calls == 0
+    else:
+        raise AssertionError(f"unexpected hard_rule mode: {expected}")
 
 
 @pytest.mark.parametrize(

@@ -28,7 +28,19 @@ import { getMemories, deleteMemory, type MemoryEntry } from "@/lib/api/memories"
 import { generateUuid } from "@/lib/uuid";
 import { saveAsMemo, exportDocx, exportPdf } from "@/lib/export-memo";
 import { useVoiceInput } from "@/lib/use-voice-input";
-import { setPendingAttach, takePendingAttach } from "@/lib/pending-attach";
+import { setPendingAttach, takePendingAttach, takePendingTextAttach } from "@/lib/pending-attach";
+import {
+  AttachmentCard,
+  attachmentFromFile,
+  attachmentFromLongText,
+  fileExtLabel,
+  formatAttachedMarker,
+  hydrateUserMessageDisplay,
+  isLongTextInput,
+  resolveUserMessageFile,
+  resolveUserMessageText,
+  type MsgAttachment,
+} from "@/components/attachment-card";
 
 const PROMPT_ICONS: Record<string, typeof Search> = {
   shield: Shield, draft: FileSignature, review: FileText, compare: GitCompare, book: BookOpen, scale: Scale,
@@ -63,6 +75,19 @@ function sanitizeReport(content: string): string {
       return l.replace(/[ \t]{2,}/g, " ");
     })
     .join("\n");
+}
+
+/** Best-effort client hint so stream failures use review vs research wording. */
+function looksLikeContractReviewRequest(query: string, hasFile: boolean): boolean {
+  if (!hasFile && !query.trim()) return false;
+  const q = query.toLowerCase();
+  const hasAction =
+    /\b(review|redline|compliance|comply|deviat\w*|red\s*flags?|check|compare|against)\b/.test(
+      q,
+    );
+  const hasContractOrPolicy =
+    /\b(contract|agreement|nda|msa|polic\w*|playbook|knowledge\s*base)\b/.test(q);
+  return hasAction && (hasContractOrPolicy || hasFile);
 }
 // Inline citation label inside a markdown link — bracketed or bare, e.g.
 // "Indian Kanoon:1" / "[India Code:2]" / "3".
@@ -104,7 +129,18 @@ const STREAM_FLUSH_MS = 200;
 const STREAM_SCROLL_MS = 280;
 
 function toMsg(m: { id: string; role: string; content: string; createdAt?: string | null }): Msg {
-  return { id: m.id, role: m.role as "user" | "assistant", content: m.content, timestamp: m.createdAt ?? null };
+  const role = m.role as "user" | "assistant";
+  if (role === "user") {
+    const { content, attachments } = hydrateUserMessageDisplay(m.content, m.id);
+    return {
+      id: m.id,
+      role,
+      content,
+      attachments: attachments.length ? attachments : undefined,
+      timestamp: m.createdAt ?? null,
+    };
+  }
+  return { id: m.id, role, content: m.content, timestamp: m.createdAt ?? null };
 }
 
 function formatTimestamp(ts: string): string {
@@ -134,6 +170,7 @@ type Msg = {
   id: string;
   role: "user" | "assistant";
   content: string;
+  attachments?: MsgAttachment[];
   streaming?: boolean;
   error?: boolean;
   deep?: boolean;
@@ -800,6 +837,8 @@ function Research() {
   const scrollTimerRef = useRef<number | null>(null);
   const lastScrollAtRef = useRef(0);
   const [pendingFile, setPendingFile] = useState<File | null>(null);
+  /** Long pasted/typed body shown as a text-file chip in the composer. */
+  const [pendingText, setPendingText] = useState<string | null>(null);
   const [userScrolledUp, setUserScrolledUp] = useState(false);
   const [sessionTitle, setSessionTitle] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState(false);
@@ -1084,6 +1123,8 @@ function Research() {
       setMessages([]);
       setSources([]);
       setInput("");
+      setPendingFile(null);
+      setPendingText(null);
       navigate({ to: "/research", search: { sessionId: id }, replace: true });
     }
     window.addEventListener("research:new", onNew);
@@ -1099,9 +1140,22 @@ function Research() {
     });
   }
 
-  function send(text: string) {
+  function absorbLongInput(next: string) {
+    if (!isLongTextInput(next)) {
+      setInput(next);
+      return;
+    }
+    setPendingText((prev) => (prev ? `${prev}\n\n${next.trim()}` : next.trim()));
+    setInput("");
+  }
+
+  function send(text: string, fileOverride?: File | null) {
     if (voice.listening) return;
-    const value = text.trim();
+    const prompt = text.trim();
+    const longBody = pendingText?.trim() || takePendingTextAttach()?.trim() || null;
+    const value = longBody
+      ? (prompt ? `${prompt}\n\n${longBody}` : longBody)
+      : prompt;
     if (!value || busy) return;
 
     if (!isAuthenticated && guestLimit.limitReached) {
@@ -1113,10 +1167,23 @@ function Research() {
       guestLimit.increment();
     }
 
-    const attachedFile = pendingFile;
-    const fileNote = attachedFile ? `\n[Attached: ${attachedFile.name}]` : "";
-    const userMsg: Msg = { id: generateUuid(), role: "user", content: value + fileNote };
+    const attachedFile = fileOverride !== undefined ? fileOverride : pendingFile;
+    const attachments: MsgAttachment[] = [];
+    if (attachedFile) {
+      attachments.push(attachmentFromFile(attachedFile, generateUuid()));
+    }
+    const foldLongText = Boolean(longBody) || isLongTextInput(value);
+    if (foldLongText) {
+      attachments.push(attachmentFromLongText(longBody ?? value, generateUuid()));
+    }
+    const userMsg: Msg = {
+      id: generateUuid(),
+      role: "user",
+      content: foldLongText ? prompt : value,
+      attachments: attachments.length ? attachments : undefined,
+    };
     setPendingFile(null);
+    setPendingText(null);
     const aiId = generateUuid();
     setMessages((m) => [
       ...m,
@@ -1147,8 +1214,14 @@ function Research() {
 
     progressBufferRef.current = [];
 
+    // Persist attachment name in the saved user message so the file card
+    // reappears after refresh (display strips this via hydrateUserMessageDisplay).
+    const persistMessage = attachedFile
+      ? `${value}${formatAttachedMarker(attachedFile.name)}`
+      : value;
+
     const cancel = streamChat(
-      { sessionId: sessionIdParam ?? undefined, message: value, mode, deep, projectId: projectId ?? undefined },
+      { sessionId: sessionIdParam ?? undefined, message: persistMessage, mode, deep, projectId: projectId ?? undefined },
       appendStreamChunk,
       () => {
         cancelStreamRef.current = null;
@@ -1193,10 +1266,18 @@ function Research() {
           return;
         }
         const detail = err.message && !/^HTTP\s+\d+$/.test(err.message) ? ` (${err.message})` : "";
+        const serviceLabel = looksLikeContractReviewRequest(value, Boolean(attachedFile))
+          ? "review agent"
+          : "research service";
         setMessages((m) =>
           m.map((x) =>
             x.id === aiId
-              ? { ...x, content: `Unable to connect to the research service. Please check your connection and try again.${detail}`, streaming: false, error: true }
+              ? {
+                  ...x,
+                  content: `Unable to connect with the ${serviceLabel}. Please check your connection and try again.${detail}`,
+                  streaming: false,
+                  error: true,
+                }
               : x,
           ),
         );
@@ -1286,14 +1367,16 @@ function Research() {
 
   const handleEditMessage = useCallback(async (msgId: string, newContent: string) => {
     if (!sessionIdParam) return;
+    const editedMsg = messages.find((m) => m.id === msgId);
+    const fileToResend = editedMsg ? resolveUserMessageFile(editedMsg) : null;
     await deleteMessagesFrom(sessionIdParam, msgId);
     setMessages((prev) => {
       const idx = prev.findIndex((m) => m.id === msgId);
       return idx >= 0 ? prev.slice(0, idx) : prev;
     });
     setUserScrolledUp(false);
-    send(newContent);
-  }, [sessionIdParam, send]);
+    send(newContent, fileToResend);
+  }, [sessionIdParam, messages, send]);
 
   const handleRegenerateMessage = useCallback(async (msgId: string) => {
     if (!sessionIdParam) return;
@@ -1301,10 +1384,11 @@ function Research() {
     if (idx < 0) return;
     const prevUser = messages.slice(0, idx).reverse().find((x) => x.role === "user");
     if (!prevUser) return;
+    const fileToResend = resolveUserMessageFile(prevUser);
     await deleteMessagesFrom(sessionIdParam, msgId);
     setMessages((prev) => prev.slice(0, idx));
     setUserScrolledUp(false);
-    send(prevUser.content);
+    send(resolveUserMessageText(prevUser), fileToResend);
   }, [sessionIdParam, messages, send]);
 
   const rotated = useMemo(() => {
@@ -1337,25 +1421,40 @@ function Research() {
 
           <form onSubmit={(e) => { e.preventDefault(); send(input); }} className="mt-9 w-full">
             <div className="group relative rounded-2xl border border-border bg-card shadow-elegant transition focus-within:border-gold/60 focus-within:shadow-ring-gold">
-              {pendingFile && (
-                <div className="flex items-center gap-1.5 px-5 pt-3">
-                  <div className="flex items-center gap-1.5 rounded-md border border-gold/30 bg-gold/10 px-2 py-0.5 text-[11px] text-foreground">
-                    <Paperclip className="h-3 w-3 text-gold" />
-                    <span className="max-w-[200px] truncate">{pendingFile.name}</span>
-                    <button type="button" onClick={() => setPendingFile(null)} className="ml-1 text-muted-foreground hover:text-foreground">×</button>
-                  </div>
+              {(pendingFile || pendingText) && (
+                <div className="flex flex-wrap gap-2 px-5 pt-3">
+                  {pendingFile && (
+                    <AttachmentCard
+                      name={pendingFile.name}
+                      ext={fileExtLabel(pendingFile.name)}
+                      onRemove={() => setPendingFile(null)}
+                    />
+                  )}
+                  {pendingText && (
+                    <AttachmentCard
+                      name="pasted_text.txt"
+                      ext="TXT"
+                      onRemove={() => setPendingText(null)}
+                    />
+                  )}
                 </div>
               )}
               <textarea
                 value={displayInput}
                 onChange={(e) => {
                   if (voice.listening) return;
-                  setInput(e.target.value);
+                  absorbLongInput(e.target.value);
                 }}
                 readOnly={voice.listening}
                 onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(input); } }}
                 rows={3}
-                placeholder={voice.listening ? "Listening…" : `Ask in ${mode} mode — laws, judgments, clauses, obligations…`}
+                placeholder={
+                  voice.listening
+                    ? "Listening…"
+                    : pendingText
+                      ? "Add a short instruction (optional)…"
+                      : `Ask in ${mode} mode — laws, judgments, clauses, obligations…`
+                }
                 className={cn(
                   "block w-full resize-none rounded-2xl bg-transparent px-5 py-4 text-[15px] leading-relaxed text-foreground placeholder:text-muted-foreground/70 focus:outline-none",
                   voice.listening && voice.interimTranscript && "text-foreground/80",
@@ -1412,7 +1511,7 @@ function Research() {
                   ) : (
                     <button
                       type="submit"
-                      disabled={!input.trim() || voice.listening}
+                      disabled={(!input.trim() && !pendingText) || voice.listening}
                       className="grid h-8 w-8 place-items-center rounded-md bg-primary text-primary-foreground transition hover:opacity-90 disabled:opacity-40"
                       aria-label="Send"
                     >
@@ -1744,25 +1843,40 @@ function Research() {
         <div className="border-t border-border bg-background px-6 py-4">
           <form onSubmit={(e) => { e.preventDefault(); send(input); }} className="mx-auto w-full max-w-3xl">
             <div className="group relative rounded-2xl border border-border bg-card shadow-elegant focus-within:border-gold/60 focus-within:shadow-ring-gold">
-              {pendingFile && (
-                <div className="flex items-center gap-1.5 px-4 pt-2.5">
-                  <div className="flex items-center gap-1.5 rounded-md border border-gold/30 bg-gold/10 px-2 py-0.5 text-[11px] text-foreground">
-                    <Paperclip className="h-3 w-3 text-gold" />
-                    <span className="max-w-[200px] truncate">{pendingFile.name}</span>
-                    <button type="button" onClick={() => setPendingFile(null)} className="ml-1 text-muted-foreground hover:text-foreground">×</button>
-                  </div>
+              {(pendingFile || pendingText) && (
+                <div className="flex flex-wrap gap-2 px-4 pt-2.5">
+                  {pendingFile && (
+                    <AttachmentCard
+                      name={pendingFile.name}
+                      ext={fileExtLabel(pendingFile.name)}
+                      onRemove={() => setPendingFile(null)}
+                    />
+                  )}
+                  {pendingText && (
+                    <AttachmentCard
+                      name="pasted_text.txt"
+                      ext="TXT"
+                      onRemove={() => setPendingText(null)}
+                    />
+                  )}
                 </div>
               )}
               <textarea
                 value={displayInput}
                 onChange={(e) => {
                   if (voice.listening) return;
-                  setInput(e.target.value);
+                  absorbLongInput(e.target.value);
                 }}
                 readOnly={voice.listening}
                 onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(input); } }}
                 rows={2}
-                placeholder={voice.listening ? "Listening…" : "Ask a follow-up, or paste a clause to review…"}
+                placeholder={
+                  voice.listening
+                    ? "Listening…"
+                    : pendingText
+                      ? "Add a short instruction (optional)…"
+                      : "Ask a follow-up, or paste a clause to review…"
+                }
                 className={cn(
                   "block w-full resize-none rounded-2xl bg-transparent px-4 py-3 text-[14px] leading-relaxed text-foreground placeholder:text-muted-foreground/70 focus:outline-none",
                   voice.listening && voice.interimTranscript && "text-foreground/80",
@@ -1822,7 +1936,7 @@ function Research() {
                   ) : (
                     <button
                       type="submit"
-                      disabled={!input.trim() || voice.listening}
+                      disabled={(!input.trim() && !pendingText) || voice.listening}
                       className="grid h-8 w-8 place-items-center rounded-md bg-primary text-primary-foreground transition hover:opacity-90 disabled:opacity-40"
                       aria-label="Send"
                     >
@@ -2334,11 +2448,20 @@ const MessageBlock = memo(function MessageBlock({
             </div>
           ) : (
             <>
-              <p className="mt-1 whitespace-pre-wrap text-[15px] leading-relaxed text-foreground">{msg.content}</p>
+              {msg.content ? (
+                <p className="mt-1 whitespace-pre-wrap text-[15px] leading-relaxed text-foreground">{msg.content}</p>
+              ) : null}
+              {msg.attachments && msg.attachments.length > 0 && (
+                <div className={cn("flex flex-wrap gap-2", msg.content ? "mt-2" : "mt-1")}>
+                  {msg.attachments.map((a) => (
+                    <AttachmentCard key={a.id} name={a.name} ext={a.ext} />
+                  ))}
+                </div>
+              )}
               {onEdit && (
                 <button
                   type="button"
-                  onClick={() => { setEditContent(msg.content); setEditing(true); }}
+                  onClick={() => { setEditContent(resolveUserMessageText(msg)); setEditing(true); }}
                   className="mt-1 flex items-center gap-1 text-[11px] text-muted-foreground opacity-0 transition group-hover:opacity-60 hover:!opacity-100"
                 >
                   <Pencil className="h-3 w-3" /> Edit

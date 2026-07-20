@@ -186,14 +186,14 @@ services:
       # ("daily token limit reached"). So SPREAD roles across DISTINCT Groq models,
       # each with its own TPM+TPD bucket — combined headroom ~64k TPM instead of a
       # single 30k, and ~5x the daily capacity:
-      #   - writer  -> llama-4-scout-17b   (30k TPM — biggest bucket, dedicated to
-      #                the single largest call so it never competes with brief/plan)
-      #   - reasoning(brief/search-plan) -> gpt-oss-120b (8k; supports json_schema
+      #   - writer  -> llama-3.3-70b-versatile (llama-4-scout was removed from Groq
+      #                2026-07-17; 70b is the durable writer replacement)
+      #   - reasoning(brief/search-plan) -> gpt-oss-120b (supports json_schema
       #                structured output, which the brief needs)
-      #   - researcher -> gpt-oss-20b      (8k)
-      #   - compress/supervisor -> llama-3.3-70b-versatile (12k)
-      #   - verifier -> gpt-oss-20b        (8k; skipped when LLM_SKIP_VERIFIER=true)
-      #   - light (intent/entity/summaries/continuation) -> llama-3.1-8b-instant (6k)
+      #   - researcher -> gpt-oss-20b
+      #   - compress/supervisor -> llama-3.3-70b-versatile (shared bucket with writer)
+      #   - verifier -> gpt-oss-20b        (skipped when LLM_SKIP_VERIFIER=true)
+      #   - light (intent/entity/summaries/continuation) -> llama-3.1-8b-instant
       #
       # NOTE: Groq limits are PER-ORG, not per-key — rotating GROQ_API_KEY on the
       # same account does NOT reset an exhausted quota. Sustained/concurrent load
@@ -211,7 +211,7 @@ services:
       LLM_MODEL: llama-3.1-8b-instant
       LLM_MODEL_FAST: llama-3.1-8b-instant
       LLM_MODEL_SUMMARIZER: llama-3.1-8b-instant
-      LLM_MODEL_WRITER: meta-llama/llama-4-scout-17b-16e-instruct
+      LLM_MODEL_WRITER: llama-3.3-70b-versatile
       LLM_MODEL_REASONING: openai/gpt-oss-120b
       LLM_MODEL_RESEARCHER: openai/gpt-oss-20b
       LLM_MODEL_COMPRESS: llama-3.3-70b-versatile
@@ -224,6 +224,18 @@ services:
       LLM_BASE_URL_FALLBACK: ${NEMOTRON_BASE_URL:-http://100.71.181.78:8000/v1}
       LLM_MODEL_FALLBACK: nvidia/nemotron-3-nano
       LLM_API_KEY_FALLBACK: not-needed
+      # Review lane ONLY → local Nemotron (policy_compare / contract_qa /
+      # scoped_check / review-intent). Research stays on Groq roles above.
+      REVIEW_LLM_BASE_URL: ${NEMOTRON_BASE_URL:-http://100.71.181.78:8000/v1}
+      REVIEW_LLM_MODEL: nvidia/nemotron-3-nano
+      REVIEW_LLM_PROVIDER: openai
+      REVIEW_LLM_API_KEY: not-needed
+      CONTRACT_QA_LLM_BASE_URL: ${NEMOTRON_BASE_URL:-http://100.71.181.78:8000/v1}
+      CONTRACT_QA_LLM_MODEL: nvidia/nemotron-3-nano
+      SCOPED_CHECK_LLM_BASE_URL: ${NEMOTRON_BASE_URL:-http://100.71.181.78:8000/v1}
+      SCOPED_CHECK_LLM_MODEL: nvidia/nemotron-3-nano
+      REVIEW_INTENT_LLM_BASE_URL: ${NEMOTRON_BASE_URL:-http://100.71.181.78:8000/v1}
+      REVIEW_INTENT_LLM_MODEL: nvidia/nemotron-3-nano
       # Was "false": get_current_principal short-circuited to an anonymous
       # principal, and enrich_agent_request trusted body-supplied user_id/
       # tenant_id/role with zero verification — anyone hitting /query directly
@@ -428,8 +440,11 @@ services:
     ports:
       - "8004:8003"
     environment:
-      # Uses NEMOTRON_BASE_URL / VLLM_BASE_URL from infra/.env (see reasoning-mcp)
-      LLM_PROVIDER: ${LLM_PROVIDER:-vllm_selfhosted}
+      # Groq by default — the self-hosted Nemotron box (100.71.181.78:8000) is
+      # a raw Tailscale-peer single point of failure with no DNS/redundancy
+      # behind it; it was causing persistent 502s on /tools/summarize. Override
+      # LLM_PROVIDER in infra/.env (e.g. vllm_selfhosted) to switch back.
+      LLM_PROVIDER: ${LLM_PROVIDER:-groq}
       GROQ_API_KEY: ${GROQ_API_KEY:-}
       MISTRAL_API_KEY: ${MISTRAL_API_KEY:-}
       VLLM_BASE_URL: ${NEMOTRON_BASE_URL:-${VLLM_BASE_URL:-http://100.71.181.78:8000/v1}}

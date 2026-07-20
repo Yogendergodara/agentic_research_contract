@@ -390,6 +390,33 @@ async def test_explicit_scoped_without_contract_adds_routing_warning():
 
 
 @pytest.mark.asyncio
+async def test_router_hard_rule_full_policy_compare():
+    """Full compliance / whole-contract vs policies must not fall into contract_qa."""
+    engine = _TrackingReviewAgent()
+    intent = _RecordingIntent(mode="contract_qa")
+    router = ReviewRouter(case2_agent=engine, intent_llm=intent)
+
+    response = await router.execute(
+        AgentRequest(
+            query=(
+                "Do a full compliance review of this entire contract against our "
+                "knowledge base policies. Flag any red flags or deviations."
+            ),
+            contract_text="Mutual NDA between BrightLabs and Helix.",
+        )
+    )
+
+    assert response.success is True
+    assert engine.calls == 1
+    assert intent.calls == 0
+    assert response.artifacts["review_mode"] == "policy_compare"
+    assert response.artifacts["review_mode_reason"] == "hard_rule"
+    assert response.artifacts["intent_rationale"] == (
+        "full_compliance_review_against_indexed_policies"
+    )
+
+
+@pytest.mark.asyncio
 async def test_router_hard_rule_adhoc_test():
     engine = _TrackingReviewAgent()
     intent = _RecordingIntent(mode="policy_compare")

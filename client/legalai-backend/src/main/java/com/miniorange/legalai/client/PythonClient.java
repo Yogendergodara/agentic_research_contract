@@ -102,9 +102,13 @@ public class PythonClient {
             var response = httpClient.send(request, HttpResponse.BodyHandlers.ofLines());
 
             if (response.statusCode() >= 400) {
-                emitter.send(SseEmitter.event().data(
-                        "{\"error\":\"AI service error: " + response.statusCode() + "\"}"));
-                emitter.complete();
+                try {
+                    emitter.send(SseEmitter.event().data(
+                            "{\"error\":\"AI service error: " + response.statusCode() + "\"}"));
+                    emitter.complete();
+                } catch (Exception ignored) {}
+                // Still persist the user turn's assistant placeholder via onComplete.
+                safeComplete(onComplete);
                 return;
             }
 
@@ -120,7 +124,7 @@ public class PythonClient {
 
             emitter.send(SseEmitter.event().data("[DONE]"));
             emitter.complete();
-            onComplete.run();
+            safeComplete(onComplete);
 
         } catch (Exception e) {
             log.error("Python AI stream error: {}", e.getMessage(), e);
@@ -128,7 +132,20 @@ public class PythonClient {
                 emitter.send(SseEmitter.event().data(
                         "{\"error\":\"AI service unavailable. Please try again.\"}"));
             } catch (Exception ignored) {}
-            emitter.completeWithError(e);
+            try {
+                emitter.completeWithError(e);
+            } catch (Exception ignored) {}
+            // User message was already saved; still record an assistant row.
+            safeComplete(onComplete);
+        }
+    }
+
+    private static void safeComplete(Runnable onComplete) {
+        if (onComplete == null) return;
+        try {
+            onComplete.run();
+        } catch (Exception ex) {
+            log.warn("Stream onComplete failed: {}", ex.getMessage());
         }
     }
 

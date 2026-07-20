@@ -92,6 +92,9 @@ from legal_ai_platform.intent_classification.smalltalk import (  # noqa: E402
     SMALLTALK_PHRASES as _SMALLTALK_PHRASES,
     is_smalltalk as _is_smalltalk,
 )
+from legal_ai_platform.intent_classification.meta_questions import (  # noqa: E402
+    is_meta_question as _is_meta_question,
+)
 
 # Frontend mode dropdown → preferred intent when keyword scores tie
 _UI_MODE_HINT_INTENTS: dict[str, UserIntent] = {
@@ -157,6 +160,21 @@ class IntentClassifier:
                 agent_required=None,
             )
 
+        # Meta-question about the assistant itself (its routing/process/model),
+        # not a substantive legal question — respond directly, never route to
+        # research/review/summary. Must run before keyword/LLM classification
+        # since those default ambiguous or legal-flavored queries to research.
+        if _is_meta_question(query):
+            return IntentResult(
+                primary_intent=UserIntent.GENERAL_LEGAL_INFO,
+                secondary_intents=[],
+                confidence=0.95,
+                reasoning="Meta-question about the assistant's own process",
+                requires_upload=False,
+                requires_web_retrieval=False,
+                agent_required=None,
+            )
+
         has_reference = self._detect_reference_terms(query)
         force_llm = has_reference and bool(history)
 
@@ -174,6 +192,20 @@ class IntentClassifier:
                 requires_upload=True,
                 requires_web_retrieval=False,
                 agent_required=UserIntent.DOC_PARSING,
+            )
+
+        # Attached file + contract/policy review language → CONTRACT_REVIEW.
+        # Must beat LLM/keyword drift that maps "compliance" / "knowledge base
+        # policies" onto LEGAL_RESEARCH (which then skips the review lane).
+        if has_file and _looks_like_contract_review_request(query):
+            return IntentResult(
+                primary_intent=UserIntent.CONTRACT_REVIEW,
+                secondary_intents=[],
+                confidence=0.95,
+                reasoning="Uploaded file with contract/policy review request → CONTRACT_REVIEW",
+                requires_upload=True,
+                requires_web_retrieval=False,
+                agent_required=UserIntent.CONTRACT_REVIEW,
             )
 
         # Chat-only summary (no file): conversation history + summarize language.
@@ -493,7 +525,11 @@ Intent definitions:
 - GENERAL_LEGAL_INFO / DEFINITION_LOOKUP: general explanation or definition of a \
 legal term or concept (e.g. "what is mens rea"). NEVER use these when the user asks \
 for the EXACT/verbatim text of a section, a quote from a statute, a current \
-rate/figure/notification, or anything that must be looked up — those are LEGAL_RESEARCH.
+rate/figure/notification, or anything that must be looked up — those are LEGAL_RESEARCH. \
+Also use GENERAL_LEGAL_INFO when the user asks about the ASSISTANT ITSELF — its own \
+routing/process/architecture/model, e.g. "what route do you take", "how do you decide \
+which agent to use", "what model are you" — even if the message mentions "contract"/\
+"policy"/"research"; these are meta-questions about the assistant, not legal questions.
 - LEGAL_RESEARCH: ANY informational question about a law, statute, act, section, \
 court case, judgment, legal proceeding, or public event with a legal angle. This \
 includes "tell me about <X> case", "what is the <X> Act", "what happened in <X> \
@@ -531,11 +567,24 @@ Examples — LEGAL_RESEARCH (no document needed; research/advisory answer):
 - "is terminating an employee without notice legal in india?" -> LEGAL_RESEARCH
 - "what are the legal consequences of not paying rent?" -> LEGAL_RESEARCH
 
-Examples — CASE_PREPARATION (user needs to prepare THEIR OWN case documents):
+Examples — CONTRACT_REVIEW (user wants THEIR OWN contract checked; often with upload):
 - "review my vendor NDA" -> CONTRACT_REVIEW
+- "review this contract" -> CONTRACT_REVIEW
+- "check this contract against our policy" -> CONTRACT_REVIEW
+- "Do a full compliance review of this entire contract against our knowledge base policies" -> CONTRACT_REVIEW
+- "Flag red flags in this agreement vs our playbook" -> CONTRACT_REVIEW
+Do NOT choose LEGAL_RESEARCH for those just because the query mentions \
+"compliance", "knowledge base", or "policies" — that is still contract review.
+
+Examples — CASE_PREPARATION (user needs to prepare THEIR OWN case documents):
 - "help me prepare my bail application" -> CASE_PREPARATION
 - "draft a legal notice for unpaid dues" -> PLEADING_DRAFT
 - "analyze this FIR and tell me if the charges are correct" -> CASE_PREPARATION (has document)
+
+Examples — GENERAL_LEGAL_INFO (meta-question about the assistant itself):
+- "what route do you take for this, are you comparing this contract with policies from a knowledge base?" -> GENERAL_LEGAL_INFO
+- "how do you decide which agent to use" -> GENERAL_LEGAL_INFO
+- "what model are you built on" -> GENERAL_LEGAL_INFO
 {ui_mode_line}{history_block}
 Current query: "{query}"
 
@@ -553,11 +602,16 @@ Rules:
 - confidence: 0.0 to 1.0
 - agent_required: null if no agent needed, else intent name
 - Prefer LEGAL_RESEARCH for any question asking about a law, a case, or a legal topic.
+- Do NOT default to LEGAL_RESEARCH when the question is about the assistant's own \
+process/routing/model rather than a law or case — that is GENERAL_LEGAL_INFO.
 - CRITICAL: "What are our risks?", "What should I do?", "Is this legal?", \
 "I received a legal notice", "He is threatening to sue" are ALL LEGAL_RESEARCH — \
 the user wants advice, not to upload documents. requires_upload must be false.
 - Only choose CASE_PREPARATION / CONTRACT_REVIEW / DOC_PARSING when the user is \
 clearly asking you to READ or PREPARE a specific document they have.
+- If an upload is present (or the query clearly refers to an attached contract) \
+and the user asks to review/check/compliance-review it against policy/playbook/\
+knowledge base, choose CONTRACT_REVIEW — never LEGAL_RESEARCH.
 - If the user asks for a summary/summary of a PDF/file/document (especially with \
 an upload), choose DOC_PARSING — do NOT choose LEGAL_RESEARCH.
 - If genuinely not about law at all → OUT_OF_SCOPE
@@ -703,6 +757,57 @@ _SUMMARIZATION_VERB_RE = re.compile(
 
 _DOC_SUMMARY_RE = _SUMMARIZATION_VERB_RE
 
+# Explicit review/compliance verbs that must win over a bare deictic file
+# reference — "review this contract" is not a summarization request just
+# because it mentions "this contract".
+_REVIEW_INTENT_RE = re.compile(
+    r"\b(review|redline|compliance|comply|clause|nda|msa|polic\w*)\b",
+    re.IGNORECASE,
+)
+
+_CONTRACT_DOC_RE = re.compile(
+    r"\b("
+    r"contract|agreement|nda|msa|sow|"
+    r"this\s+(pdf|document|file|attachment|contract|agreement)|"
+    r"the\s+(pdf|document|file|attachment|contract|agreement)|"
+    r"attached|uploaded"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_POLICY_COMPARE_RE = re.compile(
+    r"\b("
+    r"polic\w*|playbook|knowledge\s*base|company\s+standard|"
+    r"our\s+(rules|standards|playbook)"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_REVIEW_ACTION_RE = re.compile(
+    r"\b("
+    r"review|redline|compliance|comply|deviat\w*|red\s*flags?|"
+    r"check|compare|against"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def _looks_like_contract_review_request(query: str) -> bool:
+    """True when an attached-file query asks to review/check a contract (vs policies)."""
+    if not (query or "").strip():
+        return False
+    has_action = bool(_REVIEW_ACTION_RE.search(query))
+    has_contract = bool(_CONTRACT_DOC_RE.search(query))
+    has_policy = bool(_POLICY_COMPARE_RE.search(query))
+    # "review this contract" / "check the attached agreement"
+    if has_action and has_contract:
+        return True
+    # "full compliance review … against our knowledge base policies" with upload
+    # (contract noun may be implied by the attachment alone)
+    if has_action and has_policy and _REVIEW_INTENT_RE.search(query):
+        return True
+    return False
+
 # Short / deictic asks that mean "the attached file" when an upload is present.
 _FILE_DEICTIC_RE = re.compile(
     r"^\s*("
@@ -782,7 +887,12 @@ def _looks_like_summarization_request(
         ):
             return True
         return False
-    # Attached file + "this pdf" / "the document" / "uploaded" without a verb.
+    # Attached file + "this pdf" / "the document" / "uploaded" without a verb —
+    # but an explicit review/compliance verb takes precedence over a bare
+    # deictic file reference (e.g. "review this contract" must not collapse
+    # into a plain document summary).
+    if has_file and _DEICTIC_DOC_RE.search(query) and _REVIEW_INTENT_RE.search(query):
+        return False
     return bool(has_file and _DEICTIC_DOC_RE.search(query))
 
 

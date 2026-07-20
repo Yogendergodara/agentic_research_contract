@@ -125,6 +125,18 @@ async def test_http_intent_llm_missing_key_fail_closed():
     assert decision.intent_fail_reason == "missing_api_key"
 
 
+def test_http_intent_llm_resolves_groq_api_key_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Regression: LLM_API_KEY="" (the compose default) must fall through to
+    GROQ_API_KEY rather than leaving the client permanently fail-closed."""
+    for var in ("LLM_API_KEY", "GROQ_API_KEY", "OPENAI_API_KEY", "NVIDIA_API_KEY", "MISTRAL_API_KEY"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("LLM_API_KEY", "")
+    monkeypatch.setenv("GROQ_API_KEY", "groq-test-key")
+
+    llm = HttpIntentLLM(api_key=None, base_url="https://example.test/v1")
+    assert llm.api_key == "groq-test-key"
+
+
 @pytest.mark.asyncio
 async def test_http_intent_llm_missing_key_legacy_fallback():
     llm = HttpIntentLLM(api_key="", fallback_mode="policy_compare", fail_closed=False)

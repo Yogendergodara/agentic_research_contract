@@ -34,7 +34,7 @@ def check_llm_credentials() -> None:
         or _env("OPENAI_API_KEY")
         or _env("MISTRAL_API_KEY")
     )
-    if api_key or _env("LLM_BASE_URL"):
+    if api_key or _env("REVIEW_LLM_BASE_URL") or _env("LLM_BASE_URL"):
         return
     raise ReviewPreflightError("LLM credentials not configured")
 

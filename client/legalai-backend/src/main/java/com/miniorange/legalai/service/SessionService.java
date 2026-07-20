@@ -77,23 +77,39 @@ public class SessionService {
     @Transactional
     public void appendMessages(String sessionId, String userContent, String assistantContent,
                                 String artifactsJson) {
+        appendUserMessage(sessionId, userContent);
+        appendAssistantMessage(sessionId, assistantContent, artifactsJson);
+    }
+
+    /**
+     * Persist the user turn immediately when a stream is accepted so attachment
+     * markers survive refresh even if the AI stream later fails/times out.
+     */
+    @Transactional
+    public ResearchMessage appendUserMessage(String sessionId, String userContent) {
         ResearchSession session = sessionRepo.findById(sessionId)
                 .orElseThrow(() -> new RuntimeException("Session not found: " + sessionId));
-
         ResearchMessage userMsg = new ResearchMessage();
         userMsg.setSession(session);
         userMsg.setRole("user");
-        userMsg.setContent(userContent);
-        messageRepo.save(userMsg);
+        userMsg.setContent(userContent != null ? userContent : "");
+        return messageRepo.save(userMsg);
+    }
 
+    /** Persist the assistant turn after the stream finishes (success or failure). */
+    @Transactional
+    public ResearchMessage appendAssistantMessage(String sessionId, String assistantContent,
+                                                  String artifactsJson) {
+        ResearchSession session = sessionRepo.findById(sessionId)
+                .orElseThrow(() -> new RuntimeException("Session not found: " + sessionId));
         ResearchMessage aiMsg = new ResearchMessage();
         aiMsg.setSession(session);
         aiMsg.setRole("assistant");
-        aiMsg.setContent(assistantContent);
+        aiMsg.setContent(assistantContent != null ? assistantContent : "");
         if (artifactsJson != null && !artifactsJson.isBlank()) {
             aiMsg.setCitations(artifactsJson);
         }
-        messageRepo.save(aiMsg);
+        return messageRepo.save(aiMsg);
     }
 
     public Page<ResearchSession> listForUser(User user, int page, int size) {

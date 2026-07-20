@@ -11,6 +11,7 @@ from typing import Any, Protocol
 
 import httpx
 
+from legal_ai_platform.llm_env import resolve_llm_api_key
 from legal_ai_platform.review_orch.llm_http_retry import (
     LlmHttpRetryError,
     post_chat_completions_with_retry,
@@ -83,15 +84,7 @@ class HttpContractQaLLM:
         backoff_base_seconds: float = 2.0,
         backoff_max_seconds: float = 8.0,
     ) -> None:
-        if api_key is None:
-            self.api_key = (
-                os.getenv("LLM_API_KEY")
-                or os.getenv("OPENAI_API_KEY")
-                or os.getenv("MISTRAL_API_KEY")
-                or ""
-            )
-        else:
-            self.api_key = api_key
+        self.api_key = resolve_llm_api_key(api_key)
         if base_url is None:
             self.base_url = (os.getenv("LLM_BASE_URL") or "https://api.openai.com/v1").rstrip("/")
         else:

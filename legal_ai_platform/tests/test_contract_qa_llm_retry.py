@@ -7,6 +7,18 @@ import pytest
 from legal_ai_platform.agents.contracts.qa_llm import HttpContractQaLLM
 
 
+def test_contract_qa_llm_resolves_groq_api_key_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Regression: LLM_API_KEY="" (the compose default) must fall through to
+    GROQ_API_KEY rather than leaving the client permanently unauthenticated."""
+    for var in ("LLM_API_KEY", "GROQ_API_KEY", "OPENAI_API_KEY", "NVIDIA_API_KEY", "MISTRAL_API_KEY"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("LLM_API_KEY", "")
+    monkeypatch.setenv("GROQ_API_KEY", "groq-test-key")
+
+    llm = HttpContractQaLLM(api_key=None, base_url="https://example.test/v1")
+    assert llm.api_key == "groq-test-key"
+
+
 @pytest.mark.asyncio
 async def test_contract_qa_llm_succeeds_after_internal_retry(monkeypatch: pytest.MonkeyPatch):
     """Helper may retry internally; QA path still parses a successful body."""

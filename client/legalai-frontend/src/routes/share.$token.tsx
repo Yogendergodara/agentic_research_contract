@@ -2,6 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState, memo, useMemo } from "react";
 import { Sparkles, Loader2, User, Scale } from "lucide-react";
 import { getSharedMessages, type SessionMessage } from "@/lib/api/sessions";
+import { AttachmentCard, hydrateUserMessageDisplay } from "@/components/attachment-card";
 
 export const Route = createFileRoute("/share/$token")({
   head: () => ({ meta: [{ title: "Shared Research — Nyaya AI" }] }),
@@ -112,9 +113,23 @@ function SharedSession() {
                 <div className="text-[11px] uppercase tracking-[0.2em] text-muted-foreground mb-1">
                   {m.role === "user" ? "User" : "Nyaya AI"}
                 </div>
-                {m.role === "user"
-                  ? <p className="whitespace-pre-wrap text-[15px] leading-relaxed text-foreground">{m.content}</p>
-                  : <SharedMarkdown content={m.content} />}
+                {m.role === "user" ? (() => {
+                  const { content, attachments } = hydrateUserMessageDisplay(m.content, m.id);
+                  return (
+                    <>
+                      {content ? (
+                        <p className="whitespace-pre-wrap text-[15px] leading-relaxed text-foreground">{content}</p>
+                      ) : null}
+                      {attachments.length > 0 && (
+                        <div className={content ? "mt-2 flex flex-wrap gap-2" : "flex flex-wrap gap-2"}>
+                          {attachments.map((a) => (
+                            <AttachmentCard key={a.id} name={a.name} ext={a.ext} />
+                          ))}
+                        </div>
+                      )}
+                    </>
+                  );
+                })() : <SharedMarkdown content={m.content} />}
               </div>
             </div>
           ))}

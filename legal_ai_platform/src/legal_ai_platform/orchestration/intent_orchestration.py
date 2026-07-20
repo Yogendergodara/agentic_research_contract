@@ -246,6 +246,16 @@ def build_agent_request(
                 context["document_id"] = str(item["document_id"])
                 break
 
+    # Review-lane agents (ReviewAgent, ReviewRouter, ContractAgent) read
+    # contract_text/contract_document_id, not content/document_id.
+    if routing_result.decision == RoutingDecision.CONTRACT_REVIEW_AGENT:
+        if uploaded_text:
+            context["contract_text"] = uploaded_text
+        for item in uploaded_files or []:
+            if isinstance(item, dict) and item.get("document_id"):
+                context["contract_document_id"] = str(item["document_id"])
+                break
+
     return AgentRequest(
         query=query,
         session_id=session_id,

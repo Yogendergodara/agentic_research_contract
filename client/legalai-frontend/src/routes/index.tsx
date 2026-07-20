@@ -20,7 +20,8 @@ import { CommandPalette } from "@/components/command-palette";
 import { ShortcutHint } from "@/components/shortcut-hint";
 import { VoiceListeningIndicator } from "@/components/voice-listening-indicator";
 import { useVoiceInput } from "@/lib/use-voice-input";
-import { setPendingAttach } from "@/lib/pending-attach";
+import { setPendingAttach, setPendingTextAttach } from "@/lib/pending-attach";
+import { AttachmentCard, fileExtLabel, isLongTextInput } from "@/components/attachment-card";
 
 export const Route = createFileRoute("/")({
   head: () => ({
@@ -49,6 +50,7 @@ function Landing() {
   const [deep, setDeep] = useState(false);
   const [modeOpen, setModeOpen] = useState(false);
   const [pendingFile, setPendingFile] = useState<File | null>(null);
+  const [pendingText, setPendingText] = useState<string | null>(null);
 
   const voice = useVoiceInput((text) => setQ((prev) => (prev ? `${prev} ${text}` : text)));
 
@@ -63,14 +65,27 @@ function Landing() {
       ? `${q}${q ? " " : ""}${voice.interimTranscript}`
       : q;
 
+  function absorbLongInput(next: string) {
+    if (!isLongTextInput(next)) {
+      setQ(next);
+      return;
+    }
+    setPendingText((prev) => (prev ? `${prev}\n\n${next.trim()}` : next.trim()));
+    setQ("");
+  }
+
   const submit = (text: string, withMode = mode) => {
     if (voice.listening) return;
-    const value = text.trim();
-    if (!value) return;
+    const prompt = text.trim();
+    if (!prompt && !pendingText) return;
     if (pendingFile) {
       setPendingAttach(pendingFile);
     }
-    navigate({ to: "/research", search: { q: value, mode: withMode, deep: deep ? 1 : 0 } as never });
+    if (pendingText) {
+      setPendingTextAttach(pendingText);
+    }
+    const qParam = prompt || (pendingText ? "Analyze the attached text" : "");
+    navigate({ to: "/research", search: { q: qParam, mode: withMode, deep: deep ? 1 : 0 } as never });
   };
 
   function handleAttachClick() {
@@ -125,27 +140,48 @@ function Landing() {
           className="mt-9 w-full"
         >
           <div className="group relative rounded-2xl border border-border bg-card shadow-elegant transition focus-within:border-gold/60 focus-within:shadow-ring-gold">
-            {pendingFile && (
-              <div className="flex items-center gap-1.5 px-5 pt-3">
-                <div className="flex items-center gap-1.5 rounded-md border border-gold/30 bg-gold/10 px-2 py-0.5 text-[11px] text-foreground">
-                  <Paperclip className="h-3 w-3 text-gold" />
-                  <span className="max-w-[200px] truncate">{pendingFile.name}</span>
-                  <button type="button" onClick={() => setPendingFile(null)} className="ml-1 text-muted-foreground hover:text-foreground">×</button>
-                </div>
+            {(pendingFile || pendingText) && (
+              <div className="flex flex-wrap gap-2 px-5 pt-3">
+                {pendingFile && (
+                  <AttachmentCard
+                    name={pendingFile.name}
+                    ext={fileExtLabel(pendingFile.name)}
+                    onRemove={() => {
+                      setPendingFile(null);
+                      setPendingAttach(null);
+                    }}
+                  />
+                )}
+                {pendingText && (
+                  <AttachmentCard
+                    name="pasted_text.txt"
+                    ext="TXT"
+                    onRemove={() => {
+                      setPendingText(null);
+                      setPendingTextAttach(null);
+                    }}
+                  />
+                )}
               </div>
             )}
             <textarea
               value={displayQ}
               onChange={(e) => {
                 if (voice.listening) return;
-                setQ(e.target.value);
+                absorbLongInput(e.target.value);
               }}
               readOnly={voice.listening}
               onKeyDown={(e) => {
                 if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(q); }
               }}
               rows={3}
-              placeholder={voice.listening ? "Listening…" : `Ask in ${mode} mode — laws, judgments, clauses, obligations…`}
+              placeholder={
+                voice.listening
+                  ? "Listening…"
+                  : pendingText
+                    ? "Add a short instruction (optional)…"
+                    : `Ask in ${mode} mode — laws, judgments, clauses, obligations…`
+              }
               className={cn(
                 "block w-full resize-none rounded-2xl bg-transparent px-5 py-4 text-[15px] leading-relaxed text-foreground placeholder:text-muted-foreground/70 focus:outline-none",
                 voice.listening && voice.interimTranscript && "text-foreground/80",
@@ -220,7 +256,7 @@ function Landing() {
                 <button
                   type="submit"
                   className="grid h-8 w-8 place-items-center rounded-md bg-primary text-primary-foreground transition hover:opacity-90 disabled:opacity-40"
-                  disabled={!q.trim() || voice.listening}
+                  disabled={(!q.trim() && !pendingText) || voice.listening}
                   aria-label="Search"
                 >
                   <ArrowUp className="h-4 w-4" />

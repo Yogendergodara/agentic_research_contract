@@ -1,5 +1,6 @@
 # Install from repo root (Legal_AI_FULL), not from inside "infra":
 #   pip install -r requirements-editable.txt
+#   pip install -e "./document_core" -e "./review_agent"
 #   pip install -r "infra/requirements.txt"
 #
 # Or install packages directly:

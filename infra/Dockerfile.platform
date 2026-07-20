@@ -48,13 +48,13 @@ RUN --mount=type=cache,target=/root/.cache/pip \
 # already installed, `pip install` of the local packages just resolves-as-
 # satisfied and copies the package code — seconds, not minutes. legal_ai_platform
 # is copied last (it changes most often) so a platform-only edit invalidates the
-# least. document_core / review_agent are copied for import, not pip-installed.
+# least.
 COPY research_agent /research_agent
 COPY document_core ./document_core
 COPY review_agent ./review_agent
 COPY legal_ai_platform /legal_ai_platform
 RUN --mount=type=cache,target=/root/.cache/pip \
-    pip install /research_agent /legal_ai_platform
+    pip install /research_agent /legal_ai_platform -e ./document_core -e ./review_agent
 
 EXPOSE 8000
 

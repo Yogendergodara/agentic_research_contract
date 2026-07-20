@@ -8,6 +8,7 @@ production safety nets for unambiguous structural cases.
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any
 
 from legal_ai_platform.agents.base.base_agent import BaseAgent
@@ -26,6 +27,24 @@ from legal_ai_platform.review_orch.modes import (
 from legal_ai_platform.review_orch.response_envelope import apply_response_envelope
 
 logger = logging.getLogger(__name__)
+
+_FULL_POLICY_COMPARE_RE = re.compile(
+    r"("
+    # "full/whole/entire compliance review … against our policies"
+    r"\b(full|whole|entire|complete)\b.*\b(review|compliance)\b.*"
+    r"\b(polic\w*|playbook|knowledge\s*base|company\s+standard)\b"
+    r"|"
+    # "review the whole/entire contract against our indexed policies"
+    r"\breview\b.*\b(full|whole|entire|complete)\b.*"
+    r"\b(polic\w*|playbook|knowledge\s*base|company\s+standard)\b"
+    r"|"
+    r"\b(compliance\s+review|red\s*flags?)\b.*"
+    r"\b(polic\w*|playbook|knowledge\s*base|company\s+standard)\b"
+    r"|"
+    r"\bany\s+red\s*flags?\b.*\b(agreement|contract)\b"
+    r")",
+    re.IGNORECASE | re.DOTALL,
+)
 
 
 class ReviewRouter(BaseAgent):
@@ -130,7 +149,25 @@ class ReviewRouter(BaseAgent):
                 signals=signals,
             )
 
-        # 3) Everything else: intent LLM (Case 1 / 2 / 3 / 4 when ambiguous)
+        # 3) Explicit full/compliance review against indexed policies → Case 2.
+        # Prevents the intent LLM from collapsing these into contract_qa.
+        has_contract = bool(signals.get("has_contract"))
+        if (
+            has_contract
+            and not has_pasted
+            and not has_request_quote
+            and _looks_like_full_policy_compare(request.query or "")
+        ):
+            return ReviewModeDecision(
+                mode="policy_compare",
+                confidence=1.0,
+                reason="hard_rule",
+                intent_source="fallback",
+                rationale="full_compliance_review_against_indexed_policies",
+                signals=signals,
+            )
+
+        # 4) Everything else: intent LLM (Case 1 / 2 / 3 / 4 when ambiguous)
         return await self._intent_llm.classify(request.query or "", signals=signals)
 
     async def _dispatch(
@@ -233,6 +270,14 @@ def _routing_warnings(mode: ReviewMode, signals: dict[str, Any]) -> list[str]:
     if mode == "contract_qa" and not signals.get("has_contract_text"):
         warnings.append("contract_qa_without_contract_text")
     return warnings
+
+
+def _looks_like_full_policy_compare(query: str) -> bool:
+    """True for unambiguous whole-contract compliance / red-flag review asks."""
+    text = (query or "").strip()
+    if not text:
+        return False
+    return bool(_FULL_POLICY_COMPARE_RE.search(text))
 
 
 def _collect_signals(request: AgentRequest, context: dict[str, Any]) -> dict[str, Any]:

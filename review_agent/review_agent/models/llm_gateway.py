@@ -213,7 +213,11 @@ def _rebuild_review_model() -> BaseChatModel:
 
 
 def get_review_model(*, temperature: float = 0.0, max_tokens: int | None = None) -> BaseChatModel:
-    """Create a chat model using the same env vars as the research agent."""
+    """Create a chat model for the review/compliance lane.
+
+    Prefers ``REVIEW_LLM_*`` so review can use a dedicated backend (e.g. local
+    Nemotron) without changing research-agent ``LLM_*`` / Groq roles.
+    """
     from langchain.chat_models import init_chat_model
     from review_agent.models.llm_key_pool import current_api_key, pool_active
 
@@ -221,10 +225,15 @@ def get_review_model(*, temperature: float = 0.0, max_tokens: int | None = None)
     _last_model_build = {"temperature": temperature, "max_tokens": max_tokens}
 
     role = _env("COMPLIANCE_LLM_ROLE", "reasoning")
-    model = _env(f"LLM_MODEL_{role.upper()}") or _env("LLM_MODEL") or "gpt-4o-mini"
+    model = (
+        _env("REVIEW_LLM_MODEL")
+        or _env(f"LLM_MODEL_{role.upper()}")
+        or _env("LLM_MODEL")
+        or "gpt-4o-mini"
+    )
 
     kwargs: dict[str, Any] = {"temperature": temperature}
-    base_url = _env("LLM_BASE_URL")
+    base_url = _env("REVIEW_LLM_BASE_URL") or _env("LLM_BASE_URL")
     if pool_active():
         api_key = current_api_key()
     else:
@@ -236,7 +245,7 @@ def get_review_model(*, temperature: float = 0.0, max_tokens: int | None = None)
             or _env("OPENAI_API_KEY")
             or _env("MISTRAL_API_KEY")
         )
-    provider = _env("LLM_PROVIDER")
+    provider = _env("REVIEW_LLM_PROVIDER") or _env("LLM_PROVIDER")
 
     if base_url:
         kwargs["base_url"] = base_url

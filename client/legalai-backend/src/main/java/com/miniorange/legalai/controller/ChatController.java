@@ -26,7 +26,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Pattern;
 
 @RestController
 @RequestMapping("/chat")
@@ -147,6 +149,9 @@ public class ChatController {
         pythonClient.stream(payload, emitter, chunk -> {}, artifacts -> {}, () -> {});
     }
 
+    private static final Pattern ATTACHED_MARKER_RE =
+            Pattern.compile("\\n?\\[Attached:\\s*(.+?)\\]\\s*$", Pattern.CASE_INSENSITIVE);
+
     private void handleAuthenticatedStream(ChatRequest req,
                                            List<MultipartFile> documents,
                                            List<MultipartFile> images,
@@ -156,6 +161,11 @@ public class ChatController {
         String namespace = user.getTenant() != null ? user.getTenant().getId()
                                                     : String.valueOf(user.getId());
 
+        // Persistable user text: ensure uploaded filenames are recorded as
+        // trailing [Attached: name] markers so file cards survive refresh.
+        String persistUserContent = ensureAttachedMarkers(req.getMessage(), documents);
+        String titleSource = stripAttachedMarkers(persistUserContent);
+
         List<NormalizedInput> normalizedInputs = normalizationService.normalizeAll(
                 namespace, req.getMessage(), documents, images, req.getUrls());
 
@@ -164,9 +174,10 @@ public class ChatController {
                 : UUID.randomUUID().toString();
 
         ResearchSession session = sessionService.findOrCreate(
-                clientSessionId, user, req.getMessage(), req.getMode(),
+                clientSessionId, user, titleSource, req.getMode(),
                 req.isDeep(), req.getMatterId(), req.getProjectId());
 
+        // Load history BEFORE saving this turn (avoid echoing the new user msg).
         List<NormalizedPayload.HistoryMessage> history = sessionService
                 .getMessages(session.getId(), user).stream()
                 .map(m -> NormalizedPayload.HistoryMessage.builder()
@@ -174,6 +185,10 @@ public class ChatController {
                         .content(m.getContent())
                         .build())
                 .toList();
+
+        // Save user turn immediately — attachment markers must survive stream
+        // failures / nginx timeouts / refresh mid-run.
+        sessionService.appendUserMessage(session.getId(), persistUserContent);
 
         List<String> sourceIds = connectorRegistrationService.getActiveSourceIds(user);
         List<String> groups = resolveGroups(user);
@@ -210,19 +225,61 @@ public class ChatController {
 
         AtomicReference<StringBuilder> responseBuffer = new AtomicReference<>(new StringBuilder());
         AtomicReference<String> artifactsRef = new AtomicReference<>("");
+        AtomicBoolean assistantSaved = new AtomicBoolean(false);
 
         pythonClient.stream(
                 payload,
                 emitter,
                 chunk -> responseBuffer.get().append(chunk),
                 artifacts -> artifactsRef.set(artifacts),
-                () -> sessionService.appendMessages(
-                        session.getId(),
-                        req.getMessage(),
-                        resolveAssistantContent(responseBuffer.get().toString(), artifactsRef.get()),
-                        artifactsRef.get()
-                )
+                () -> {
+                    if (!assistantSaved.compareAndSet(false, true)) return;
+                    String assistant = resolveAssistantContent(
+                            responseBuffer.get().toString(), artifactsRef.get());
+                    if (assistant == null || assistant.isBlank()) {
+                        assistant = "Unable to complete this request. Please try again.";
+                    }
+                    sessionService.appendAssistantMessage(
+                            session.getId(), assistant, artifactsRef.get());
+                }
         );
+    }
+
+    /**
+     * Ensure each uploaded document filename appears as a trailing
+     * {@code [Attached: name]} marker (idempotent if the client already sent one).
+     */
+    static String ensureAttachedMarkers(String message, List<MultipartFile> documents) {
+        String base = message != null ? message : "";
+        if (documents == null || documents.isEmpty()) {
+            return base;
+        }
+        StringBuilder out = new StringBuilder(base);
+        for (MultipartFile file : documents) {
+            if (file == null || file.isEmpty()) continue;
+            String name = file.getOriginalFilename();
+            if (name == null || name.isBlank()) continue;
+            name = name.trim();
+            String marker = "[Attached: " + name + "]";
+            if (out.toString().contains(marker)) continue;
+            if (!out.isEmpty() && out.charAt(out.length() - 1) != '\n') {
+                out.append('\n');
+            }
+            out.append(marker);
+        }
+        return out.toString();
+    }
+
+    /** Strip trailing {@code [Attached: …]} markers for titles / display prompts. */
+    static String stripAttachedMarkers(String message) {
+        if (message == null || message.isBlank()) return "";
+        String text = message;
+        while (true) {
+            var matcher = ATTACHED_MARKER_RE.matcher(text);
+            if (!matcher.find()) break;
+            text = text.substring(0, matcher.start()).stripTrailing();
+        }
+        return text.isBlank() ? message.strip() : text;
     }
 
     /**

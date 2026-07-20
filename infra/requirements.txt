@@ -23,5 +23,9 @@ ddgs>=9.0.0
 pyyaml>=6.0.0
 langgraph>=0.2.0
 langchain-core>=0.3.0
--e ./document_core
--e ./review_agent
+
+# document_core / review_agent are NOT installed here: this file is COPY'd and
+# installed at different points in each Dockerfile's layer order (some before,
+# some after the sibling COPY), so a local -e path here breaks whichever image
+# installs it too early. Each Dockerfile pip-installs them editable itself,
+# right after its own COPY of those directories.

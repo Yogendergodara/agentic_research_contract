@@ -19,7 +19,7 @@ COPY document_core ./document_core
 
 COPY review_agent ./review_agent
 
-RUN pip install --no-cache-dir /research_agent /legal_ai_platform
+RUN pip install --no-cache-dir /research_agent /legal_ai_platform -e ./document_core -e ./review_agent
 
 COPY ["infra/requirements.txt", "requirements.txt"]
 COPY ["infra/scripts/docker_install_cpu_torch.sh", "/tmp/docker_install_cpu_torch.sh"]
