@@ -34,15 +34,33 @@ async def register_contract_async(request: RegisterContractRequest) -> PolicyReg
 async def get_policy_by_ref_async(
     tenant_id: str,
     policy_ref: str,
+    *,
+    expected_index_generation: int | None = None,
+    expected_review_id: str | None = None,
 ) -> PolicyRegistryRecord | None:
-    return await asyncio.to_thread(get_policy_by_ref, tenant_id, policy_ref)
+    return await asyncio.to_thread(
+        get_policy_by_ref,
+        tenant_id,
+        policy_ref,
+        expected_index_generation=expected_index_generation,
+        expected_review_id=expected_review_id,
+    )
 
 
 async def get_contract_by_ref_async(
     tenant_id: str,
     contract_ref: str,
+    *,
+    expected_index_generation: int | None = None,
+    expected_review_id: str | None = None,
 ) -> PolicyRegistryRecord | None:
-    return await asyncio.to_thread(get_contract_by_ref, tenant_id, contract_ref)
+    return await asyncio.to_thread(
+        get_contract_by_ref,
+        tenant_id,
+        contract_ref,
+        expected_index_generation=expected_index_generation,
+        expected_review_id=expected_review_id,
+    )
 
 
 async def delete_policy_async(request: DeletePolicyRequest) -> DeletePolicyResult:

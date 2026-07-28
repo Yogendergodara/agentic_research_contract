@@ -40,6 +40,11 @@ class CatalogSearchRequest(BaseModel):
     query: str = Field(..., min_length=1)
     top_k: int = Field(default=10, ge=1, le=50)
     document_ids: list[UUID] | None = None
+    expected_index_generation: int | None = Field(
+        default=None,
+        description="Pinned tenant index generation. None resolves to the active generation.",
+    )
+    expected_review_id: str | None = None
 
 
 class CatalogSearchHit(BaseModel):

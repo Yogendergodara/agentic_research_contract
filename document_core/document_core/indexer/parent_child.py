@@ -14,7 +14,22 @@ from document_core.schemas.chunk import (
 )
 
 _SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+(?=[A-Z(\"'])")
-CHUNK_VERSION = 2
+# Phase A A2: bump forces re-embed when subject-prefix settings change via hash keys.
+CHUNK_VERSION = 3
+SUBJECT_PREFIX_VERSION = 1
+SUBJECT_PREFIX_MAX_CHARS = 200
+
+
+def subject_prefix_from_parent(text: str, *, max_chars: int = SUBJECT_PREFIX_MAX_CHARS) -> str:
+    """1–2 substantive parent sentences for child context_text (not stored in text)."""
+    sentences = _sentences_from_text(text or "")
+    prefix = " ".join(sentences[:2]).strip()
+    if not prefix:
+        return ""
+    if len(prefix) <= max_chars:
+        return prefix
+    trimmed = prefix[: max_chars - 1].rsplit(" ", 1)[0].strip()
+    return (trimmed or prefix[:max_chars]).rstrip(".,;:") + "…"
 
 
 def build_parent_child_chunks(
@@ -32,6 +47,7 @@ def build_parent_child_chunks(
     children: list[IndexedChunk] = []
     meta = metadata or {}
     skipped_empty = 0
+    prefix_enabled = bool(getattr(cfg, "subject_prefix_enabled", False))
 
     def walk(nodes: list[SectionNode], breadcrumb: str = "") -> None:
         nonlocal skipped_empty
@@ -44,6 +60,15 @@ def build_parent_child_chunks(
 
             parent_id = f"{tree.document_id}:{node.section_id}"
             section_meta = {**meta, "categories": list(node.categories or [])}
+            subject_prefix = ""
+            if prefix_enabled and kind == DocumentKind.POLICY:
+                subject_prefix = subject_prefix_from_parent(node.text)
+                if subject_prefix:
+                    section_meta = {
+                        **section_meta,
+                        "subject_prefix": subject_prefix,
+                        "subject_prefix_version": SUBJECT_PREFIX_VERSION,
+                    }
             parent = IndexedChunk(
                 chunk_id=parent_id,
                 document_id=tree.document_id,
@@ -72,7 +97,13 @@ def build_parent_child_chunks(
                     if tail:
                         overlap_prefix = " ".join(tail) + " "
                 child_id = f"{parent_id}:c{idx}"
-                context = f"{path} > {node.title}\n{overlap_prefix}{child_text}".strip()
+                if subject_prefix:
+                    context = (
+                        f"{subject_prefix}\n{path} > {node.title}\n"
+                        f"{overlap_prefix}{child_text}"
+                    ).strip()
+                else:
+                    context = f"{path} > {node.title}\n{overlap_prefix}{child_text}".strip()
                 children.append(
                     IndexedChunk(
                         chunk_id=child_id,

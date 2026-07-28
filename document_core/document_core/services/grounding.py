@@ -35,6 +35,8 @@ async def _verify_quote_in_section(
             request.tenant_id,
             request.document_id,
             section_id,
+            expected_index_generation=request.expected_index_generation,
+            expected_review_id=request.expected_review_id,
         )
     else:
         parent = await asyncio.to_thread(
@@ -42,6 +44,8 @@ async def _verify_quote_in_section(
             request.tenant_id,
             request.document_id,
             section_id,
+            expected_index_generation=request.expected_index_generation,
+            expected_review_id=request.expected_review_id,
         )
     if parent is None:
         return GroundingCheckResult(
@@ -79,16 +83,38 @@ async def _verify_quote_document_wide(
     haystacks: list[tuple[str, str | None]] = []
 
     if hasattr(doc_store, "get_canonical_text_async"):
-        canonical = await doc_store.get_canonical_text_async(request.tenant_id, request.document_id)
+        canonical = await doc_store.get_canonical_text_async(
+            request.tenant_id,
+            request.document_id,
+            expected_index_generation=request.expected_index_generation,
+            expected_review_id=request.expected_review_id,
+        )
     else:
-        canonical = await asyncio.to_thread(doc_store.get_canonical_text, request.tenant_id, request.document_id)
+        canonical = await asyncio.to_thread(
+            doc_store.get_canonical_text,
+            request.tenant_id,
+            request.document_id,
+            expected_index_generation=request.expected_index_generation,
+            expected_review_id=request.expected_review_id,
+        )
     if canonical:
         haystacks.append((canonical, request.section_id))
 
     if hasattr(doc_store, "get_parents_async"):
-        parents = await doc_store.get_parents_async(request.tenant_id, request.document_id)
+        parents = await doc_store.get_parents_async(
+            request.tenant_id,
+            request.document_id,
+            expected_index_generation=request.expected_index_generation,
+            expected_review_id=request.expected_review_id,
+        )
     else:
-        parents = await asyncio.to_thread(doc_store.get_parents, request.tenant_id, request.document_id)
+        parents = await asyncio.to_thread(
+            doc_store.get_parents,
+            request.tenant_id,
+            request.document_id,
+            expected_index_generation=request.expected_index_generation,
+            expected_review_id=request.expected_review_id,
+        )
     for parent in parents:
         haystacks.append((parent.text, parent.section_id))
 

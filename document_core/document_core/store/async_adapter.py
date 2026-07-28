@@ -77,29 +77,31 @@ class AsyncDocumentStoreAdapter:
     ) -> None:
         return self._sync.save_document(tree=tree, parents=parents, children=children)
 
-    def get_parents(self, tenant_id: str, document_id: UUID) -> list[IndexedChunk]:
-        return self._sync.get_parents(tenant_id, document_id)
+    def get_parents(self, tenant_id: str, document_id: UUID, **kwargs) -> list[IndexedChunk]:
+        return self._sync.get_parents(tenant_id, document_id, **kwargs)
 
-    def get_children(self, tenant_id: str, document_id: UUID) -> list[IndexedChunk]:
-        return self._sync.get_children(tenant_id, document_id)
+    def get_children(self, tenant_id: str, document_id: UUID, **kwargs) -> list[IndexedChunk]:
+        return self._sync.get_children(tenant_id, document_id, **kwargs)
 
-    def get_canonical_text(self, tenant_id: str, document_id: UUID) -> str | None:
-        return self._sync.get_canonical_text(tenant_id, document_id)
+    def get_canonical_text(self, tenant_id: str, document_id: UUID, **kwargs) -> str | None:
+        return self._sync.get_canonical_text(tenant_id, document_id, **kwargs)
 
     def list_documents(
         self,
         tenant_id: str,
         kind: DocumentKind | None = None,
+        **kwargs,
     ) -> list[UUID]:
-        return self._sync.list_documents(tenant_id, kind)
+        return self._sync.list_documents(tenant_id, kind, **kwargs)
 
     def get_parent_by_section(
         self,
         tenant_id: str,
         document_id: UUID,
         section_id: str,
+        **kwargs,
     ) -> IndexedChunk | None:
-        return self._sync.get_parent_by_section(tenant_id, document_id, section_id)
+        return self._sync.get_parent_by_section(tenant_id, document_id, section_id, **kwargs)
 
     def upsert_policy_registry(
         self,
@@ -126,13 +128,13 @@ class AsyncDocumentStoreAdapter:
             index_status=index_status,
         )
 
-    def get_policy_by_ref(self, tenant_id: str, policy_ref: str) -> PolicyRegistryRecord | None:
-        return self._sync.get_policy_by_ref(tenant_id, policy_ref)
+    def get_policy_by_ref(self, tenant_id: str, policy_ref: str, **kwargs) -> PolicyRegistryRecord | None:
+        return self._sync.get_policy_by_ref(tenant_id, policy_ref, **kwargs)
 
     def get_policy_registry_by_document_id(
-        self, tenant_id: str, document_id: UUID,
+        self, tenant_id: str, document_id: UUID, **kwargs,
     ) -> PolicyRegistryRecord | None:
-        return self._sync.get_policy_registry_by_document_id(tenant_id, document_id)
+        return self._sync.get_policy_registry_by_document_id(tenant_id, document_id, **kwargs)
 
     def tombstone_policy_by_ref(self, tenant_id: str, policy_ref: str) -> PolicyRegistryRecord | None:
         return self._sync.tombstone_policy_by_ref(tenant_id, policy_ref)
@@ -143,8 +145,11 @@ class AsyncDocumentStoreAdapter:
         *,
         kind: str | None = None,
         index_status: str | None = None,
+        **kwargs,
     ) -> list[PolicyRegistryRecord]:
-        return self._sync.list_policy_registry(tenant_id, kind=kind, index_status=index_status)
+        return self._sync.list_policy_registry(
+            tenant_id, kind=kind, index_status=index_status, **kwargs
+        )
 
     def set_policy_index_status(
         self,
@@ -179,9 +184,16 @@ class AsyncDocumentStoreAdapter:
         *,
         contract_type: str | None = None,
         kind: DocumentKind = DocumentKind.POLICY,
+        expected_index_generation: int | None = None,
+        expected_review_id: str | None = None,
     ) -> list[UUID]:
         return self._sync.list_document_ids_by_categories(
-            tenant_id, categories, contract_type=contract_type, kind=kind,
+            tenant_id,
+            categories,
+            contract_type=contract_type,
+            kind=kind,
+            expected_index_generation=expected_index_generation,
+            expected_review_id=expected_review_id,
         )
 
     # ── Async versions — offload blocking calls to thread pool ────────────
@@ -202,25 +214,27 @@ class AsyncDocumentStoreAdapter:
             self._sync.save_document, tree=tree, parents=parents, children=children,
         )
 
-    async def get_parents_async(self, tenant_id: str, document_id: UUID) -> list[IndexedChunk]:
-        return await asyncio.to_thread(self._sync.get_parents, tenant_id, document_id)
+    async def get_parents_async(self, tenant_id: str, document_id: UUID, **kwargs) -> list[IndexedChunk]:
+        return await asyncio.to_thread(self._sync.get_parents, tenant_id, document_id, **kwargs)
 
-    async def get_children_async(self, tenant_id: str, document_id: UUID) -> list[IndexedChunk]:
-        return await asyncio.to_thread(self._sync.get_children, tenant_id, document_id)
+    async def get_children_async(self, tenant_id: str, document_id: UUID, **kwargs) -> list[IndexedChunk]:
+        return await asyncio.to_thread(self._sync.get_children, tenant_id, document_id, **kwargs)
 
-    async def get_canonical_text_async(self, tenant_id: str, document_id: UUID) -> str | None:
-        return await asyncio.to_thread(self._sync.get_canonical_text, tenant_id, document_id)
+    async def get_canonical_text_async(self, tenant_id: str, document_id: UUID, **kwargs) -> str | None:
+        return await asyncio.to_thread(
+            self._sync.get_canonical_text, tenant_id, document_id, **kwargs
+        )
 
     async def list_documents_async(
-        self, tenant_id: str, kind: DocumentKind | None = None,
+        self, tenant_id: str, kind: DocumentKind | None = None, **kwargs,
     ) -> list[UUID]:
-        return await asyncio.to_thread(self._sync.list_documents, tenant_id, kind)
+        return await asyncio.to_thread(self._sync.list_documents, tenant_id, kind, **kwargs)
 
     async def get_parent_by_section_async(
-        self, tenant_id: str, document_id: UUID, section_id: str,
+        self, tenant_id: str, document_id: UUID, section_id: str, **kwargs,
     ) -> IndexedChunk | None:
         return await asyncio.to_thread(
-            self._sync.get_parent_by_section, tenant_id, document_id, section_id,
+            self._sync.get_parent_by_section, tenant_id, document_id, section_id, **kwargs,
         )
 
     async def upsert_policy_registry_async(
@@ -252,15 +266,17 @@ class AsyncDocumentStoreAdapter:
         )
 
     async def get_policy_by_ref_async(
-        self, tenant_id: str, policy_ref: str,
-    ) -> PolicyRegistryRecord | None:
-        return await asyncio.to_thread(self._sync.get_policy_by_ref, tenant_id, policy_ref)
-
-    async def get_policy_registry_by_document_id_async(
-        self, tenant_id: str, document_id: UUID,
+        self, tenant_id: str, policy_ref: str, **kwargs,
     ) -> PolicyRegistryRecord | None:
         return await asyncio.to_thread(
-            self._sync.get_policy_registry_by_document_id, tenant_id, document_id,
+            self._sync.get_policy_by_ref, tenant_id, policy_ref, **kwargs
+        )
+
+    async def get_policy_registry_by_document_id_async(
+        self, tenant_id: str, document_id: UUID, **kwargs,
+    ) -> PolicyRegistryRecord | None:
+        return await asyncio.to_thread(
+            self._sync.get_policy_registry_by_document_id, tenant_id, document_id, **kwargs,
         )
 
     async def tombstone_policy_by_ref_async(
@@ -274,10 +290,15 @@ class AsyncDocumentStoreAdapter:
         *,
         kind: str | None = None,
         index_status: str | None = None,
+        **kwargs,
     ) -> list[PolicyRegistryRecord]:
         return await asyncio.to_thread(
             functools.partial(
-                self._sync.list_policy_registry, tenant_id, kind=kind, index_status=index_status,
+                self._sync.list_policy_registry,
+                tenant_id,
+                kind=kind,
+                index_status=index_status,
+                **kwargs,
             ),
         )
 
@@ -322,6 +343,8 @@ class AsyncDocumentStoreAdapter:
         *,
         contract_type: str | None = None,
         kind: DocumentKind = DocumentKind.POLICY,
+        expected_index_generation: int | None = None,
+        expected_review_id: str | None = None,
     ) -> list[UUID]:
         return await asyncio.to_thread(
             functools.partial(
@@ -330,6 +353,8 @@ class AsyncDocumentStoreAdapter:
                 categories,
                 contract_type=contract_type,
                 kind=kind,
+                expected_index_generation=expected_index_generation,
+                expected_review_id=expected_review_id,
             ),
         )
 

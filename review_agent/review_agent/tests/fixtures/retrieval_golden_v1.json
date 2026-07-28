@@ -1,0 +1,95 @@
+{
+  "schema_version": "1.0",
+  "label_status": "engineering_seed_not_counsel_approved",
+  "label_owner": "P0_PENDING_COUNSEL",
+  "queries": [
+    {
+      "query_id": "security-controls",
+      "tenant_id": "e2e-demo",
+      "query_text": "security measures encryption access control",
+      "query_source_ref": "routing_golden:2.3-o0",
+      "endpoint": "search_policy",
+      "top_k": 10,
+      "expected_document_ids": ["cb031cc8-f40e-58e7-87bb-7a315dc61051"],
+      "allowed_document_ids": ["cb031cc8-f40e-58e7-87bb-7a315dc61051"],
+      "forbidden_document_ids": ["29356d10-36dc-5ef8-8cf1-a2948f7c2e28", "3bf041f5-a4c0-5b06-99bc-7f6ce363a6d5", "5be4e755-519b-5b00-ab48-c409f61b31af", "c8ccd775-368f-564a-a0f0-771684775143"]
+    },
+    {
+      "query_id": "incident-notification",
+      "tenant_id": "e2e-demo",
+      "query_text": "notify customer security incident breach timeline",
+      "query_source_ref": "routing_golden:2.3-o1",
+      "endpoint": "search_policy",
+      "top_k": 10,
+      "expected_document_ids": ["29356d10-36dc-5ef8-8cf1-a2948f7c2e28"],
+      "allowed_document_ids": ["29356d10-36dc-5ef8-8cf1-a2948f7c2e28"],
+      "forbidden_document_ids": ["cb031cc8-f40e-58e7-87bb-7a315dc61051", "3bf041f5-a4c0-5b06-99bc-7f6ce363a6d5", "5be4e755-519b-5b00-ab48-c409f61b31af", "c8ccd775-368f-564a-a0f0-771684775143"]
+    },
+    {
+      "query_id": "data-retention",
+      "tenant_id": "e2e-demo",
+      "query_text": "data retention schedules secure deletion requirements",
+      "query_source_ref": "routing_golden:3.2-o0",
+      "endpoint": "search_policy",
+      "top_k": 10,
+      "expected_document_ids": ["c8ccd775-368f-564a-a0f0-771684775143"],
+      "allowed_document_ids": ["c8ccd775-368f-564a-a0f0-771684775143"],
+      "forbidden_document_ids": ["29356d10-36dc-5ef8-8cf1-a2948f7c2e28", "cb031cc8-f40e-58e7-87bb-7a315dc61051", "3bf041f5-a4c0-5b06-99bc-7f6ce363a6d5", "5be4e755-519b-5b00-ab48-c409f61b31af"]
+    },
+    {
+      "query_id": "human-rights",
+      "tenant_id": "e2e-demo",
+      "query_text": "human rights modern slavery human trafficking conduct",
+      "query_source_ref": "routing_golden:5.5-o0",
+      "endpoint": "search_policy",
+      "top_k": 10,
+      "expected_document_ids": ["5be4e755-519b-5b00-ab48-c409f61b31af"],
+      "allowed_document_ids": ["5be4e755-519b-5b00-ab48-c409f61b31af"],
+      "forbidden_document_ids": ["29356d10-36dc-5ef8-8cf1-a2948f7c2e28", "cb031cc8-f40e-58e7-87bb-7a315dc61051", "3bf041f5-a4c0-5b06-99bc-7f6ce363a6d5", "c8ccd775-368f-564a-a0f0-771684775143"]
+    },
+    {
+      "query_id": "privacy-processing",
+      "tenant_id": "e2e-demo",
+      "query_text": "personal data processing privacy documented instructions",
+      "query_source_ref": "routing_golden:4.1-o0",
+      "endpoint": "search_policy",
+      "top_k": 10,
+      "expected_document_ids": ["3bf041f5-a4c0-5b06-99bc-7f6ce363a6d5"],
+      "allowed_document_ids": ["3bf041f5-a4c0-5b06-99bc-7f6ce363a6d5"],
+      "forbidden_document_ids": ["29356d10-36dc-5ef8-8cf1-a2948f7c2e28", "cb031cc8-f40e-58e7-87bb-7a315dc61051", "5be4e755-519b-5b00-ab48-c409f61b31af", "c8ccd775-368f-564a-a0f0-771684775143"]
+    },
+    {
+      "query_id": "catalog-incident",
+      "tenant_id": "e2e-demo",
+      "query_text": "breach notification authority incident response",
+      "query_source_ref": "routing_golden:fence-o0",
+      "endpoint": "search_policy_catalog",
+      "top_k": 10,
+      "expected_document_ids": ["29356d10-36dc-5ef8-8cf1-a2948f7c2e28"],
+      "allowed_document_ids": ["29356d10-36dc-5ef8-8cf1-a2948f7c2e28"],
+      "forbidden_document_ids": ["cb031cc8-f40e-58e7-87bb-7a315dc61051", "3bf041f5-a4c0-5b06-99bc-7f6ce363a6d5", "5be4e755-519b-5b00-ab48-c409f61b31af", "c8ccd775-368f-564a-a0f0-771684775143"]
+    },
+    {
+      "query_id": "catalog-security",
+      "tenant_id": "e2e-demo",
+      "query_text": "security controls encryption access audit",
+      "query_source_ref": "routing_golden:8.1-o0",
+      "endpoint": "search_policy_catalog",
+      "top_k": 10,
+      "expected_document_ids": ["cb031cc8-f40e-58e7-87bb-7a315dc61051"],
+      "allowed_document_ids": ["cb031cc8-f40e-58e7-87bb-7a315dc61051"],
+      "forbidden_document_ids": ["29356d10-36dc-5ef8-8cf1-a2948f7c2e28", "3bf041f5-a4c0-5b06-99bc-7f6ce363a6d5", "5be4e755-519b-5b00-ab48-c409f61b31af", "c8ccd775-368f-564a-a0f0-771684775143"]
+    },
+    {
+      "query_id": "catalog-retention",
+      "tenant_id": "e2e-demo",
+      "query_text": "retention deletion data lifecycle",
+      "query_source_ref": "routing_golden:3.1-o0",
+      "endpoint": "search_policy_catalog",
+      "top_k": 10,
+      "expected_document_ids": ["c8ccd775-368f-564a-a0f0-771684775143"],
+      "allowed_document_ids": ["c8ccd775-368f-564a-a0f0-771684775143"],
+      "forbidden_document_ids": ["29356d10-36dc-5ef8-8cf1-a2948f7c2e28", "cb031cc8-f40e-58e7-87bb-7a315dc61051", "3bf041f5-a4c0-5b06-99bc-7f6ce363a6d5", "5be4e755-519b-5b00-ab48-c409f61b31af"]
+    }
+  ]
+}

@@ -19,6 +19,7 @@ from document_core.schemas.taxonomy import (
 )
 from document_core.services.document_tag_priors import apply_document_priors, document_prior_hint
 from document_core.services.metadata_at_ingest import infer_section_categories_keyword
+from document_core.services.product_family import resolve_product_family
 
 logger = logging.getLogger(__name__)
 
@@ -214,7 +215,7 @@ async def _tag_llm_batch(
     document_title: str,
     settings: DocumentCoreSettings,
     by_id: dict[str, SectionNode],
-) -> None:
+) -> str | None:
     template = _prompt_template()
     prior_hint = document_prior_hint(document_title) or "Family hint: none."
     max_policy_chars = settings.category_tagger_whole_policy_max_chars
@@ -269,6 +270,7 @@ async def _tag_llm_batch(
             document_title=document_title,
             settings=settings,
         )
+    return result.product_family
 
 
 async def _tag_llm_batches(
@@ -276,7 +278,7 @@ async def _tag_llm_batches(
     *,
     document_title: str,
     settings: DocumentCoreSettings,
-) -> None:
+) -> str | None:
     by_id = {node.section_id: node for node in nodes}
     batches = plan_llm_batches(nodes, settings=settings)
     logger.info(
@@ -285,14 +287,17 @@ async def _tag_llm_batches(
         len(batches),
         document_title,
     )
+    product_family_llm: str | None = None
     for batch_index, batch in enumerate(batches):
         try:
-            await _tag_llm_batch(
+            batch_family = await _tag_llm_batch(
                 batch,
                 document_title=document_title,
                 settings=settings,
                 by_id=by_id,
             )
+            if product_family_llm is None and batch_family:
+                product_family_llm = batch_family
         except Exception as exc:
             if len(batch) == 1:
                 raise
@@ -304,8 +309,14 @@ async def _tag_llm_batches(
                 exc,
             )
             mid = len(batch) // 2
-            await _tag_llm_batches(batch[:mid], document_title=document_title, settings=settings)
-            await _tag_llm_batches(batch[mid:], document_title=document_title, settings=settings)
+            fam_a = await _tag_llm_batches(
+                batch[:mid], document_title=document_title, settings=settings
+            )
+            fam_b = await _tag_llm_batches(
+                batch[mid:], document_title=document_title, settings=settings
+            )
+            if product_family_llm is None:
+                product_family_llm = fam_a or fam_b
 
     for node in nodes:
         if not node.categories:
@@ -315,6 +326,7 @@ async def _tag_llm_batches(
                 document_title=document_title,
                 settings=settings,
             )
+    return product_family_llm
 
 
 async def tag_policy_sections(
@@ -326,24 +338,33 @@ async def tag_policy_sections(
     """Tag each section in tree; return tree and ingest metadata extras."""
     cfg = settings or get_settings()
     nodes = list(_iter_sections(tree.sections))
+    title = document_title or tree.title or ""
     if not nodes:
-        return tree, {"auto_tagged": True, "tagger": "keyword"}
+        family = resolve_product_family(document_title=title)
+        return tree, {"auto_tagged": True, "tagger": "keyword", "product_family": family}
 
     mode = cfg.category_tagger_mode
     use_llm = mode == "llm" or (mode == "auto" and llm_api_key_available())
+    llm_family: str | None = None
 
     if use_llm and mode != "keyword":
         try:
             reset_broad_fallback_count()
-            await _tag_llm_batches(nodes, document_title=document_title, settings=cfg)
+            llm_family = await _tag_llm_batches(nodes, document_title=title, settings=cfg)
+            family = resolve_product_family(
+                document_title=title,
+                llm_value=llm_family,
+            )
             extra: dict[str, object] = {
                 "auto_tagged": True,
                 "tagger": "llm",
                 "tagger_broad_fallback_count": broad_fallback_count(),
+                "product_family": family,
             }
             return tree, extra
         except Exception as exc:
             logger.warning("category tagger LLM failed, using keyword fallback: %s", exc)
 
-    apply_keyword_tags(tree, document_title=document_title, settings=cfg)
-    return tree, {"auto_tagged": True, "tagger": "keyword"}
+    apply_keyword_tags(tree, document_title=title, settings=cfg)
+    family = resolve_product_family(document_title=title)
+    return tree, {"auto_tagged": True, "tagger": "keyword", "product_family": family}

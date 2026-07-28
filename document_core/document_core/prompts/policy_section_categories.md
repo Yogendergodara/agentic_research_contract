@@ -60,6 +60,20 @@ You assign taxonomy labels to legal policy sections. Tags drive retrieval — wr
 - under-tagged? if body clearly covers 2+ topics, include all
 - AUP prohibited-activities list → multiple specific tags, not only `compliance` + `security`
 
+### Product family (document-level — once per response)
+Also set `product_family` for the **entire policy document** (not per section). Use exactly one of:
+`core`, `platform`, `ai`, `advisory`, `government`, `third_party`, `unknown`
+
+| If the document is… | product_family |
+|---|---|
+| AI Terms / AI Offerings / generative AI addendum | `ai` |
+| Advisory Services policy / professional services policy | `advisory` |
+| Government / public-sector amendment | `government` |
+| Third-party code / marketplace / partner terms | `third_party` |
+| DPA / Privacy Policy / Security Measures / Acceptable Use | `platform` |
+| Customer Agreement / MSA / main commercial agreement policy | `core` |
+| Unclear | `unknown` |
+
 ## USER
 Document: {document_title}
 {prior_hint}
@@ -68,5 +82,5 @@ Batch: {section_count} section(s)
 {sections_block}
 
 Return JSON only — no markdown fences, no explanation:
-{{"items": [{{"section_id": "<id>", "categories": ["<tag>"]}}]}}
-Every section_id must appear exactly once. 1–5 categories each.
+{{"product_family": "<core|platform|ai|advisory|government|third_party|unknown>", "items": [{{"section_id": "<id>", "categories": ["<tag>"]}}]}}
+Every section_id must appear exactly once. 1–5 categories each. Include product_family for the whole document.

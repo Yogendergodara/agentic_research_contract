@@ -18,16 +18,40 @@ class DocumentStore(Protocol):
         children: list[IndexedChunk],
     ) -> None: ...
 
-    def get_parents(self, tenant_id: str, document_id: UUID) -> list[IndexedChunk]: ...
+    def get_parents(
+        self,
+        tenant_id: str,
+        document_id: UUID,
+        *,
+        expected_index_generation: int | None = None,
+        expected_review_id: str | None = None,
+    ) -> list[IndexedChunk]: ...
 
-    def get_children(self, tenant_id: str, document_id: UUID) -> list[IndexedChunk]: ...
+    def get_children(
+        self,
+        tenant_id: str,
+        document_id: UUID,
+        *,
+        expected_index_generation: int | None = None,
+        expected_review_id: str | None = None,
+    ) -> list[IndexedChunk]: ...
 
-    def get_canonical_text(self, tenant_id: str, document_id: UUID) -> str | None: ...
+    def get_canonical_text(
+        self,
+        tenant_id: str,
+        document_id: UUID,
+        *,
+        expected_index_generation: int | None = None,
+        expected_review_id: str | None = None,
+    ) -> str | None: ...
 
     def list_documents(
         self,
         tenant_id: str,
         kind: DocumentKind | None = None,
+        *,
+        expected_index_generation: int | None = None,
+        expected_review_id: str | None = None,
     ) -> list[UUID]: ...
 
     def get_parent_by_section(
@@ -35,6 +59,9 @@ class DocumentStore(Protocol):
         tenant_id: str,
         document_id: UUID,
         section_id: str,
+        *,
+        expected_index_generation: int | None = None,
+        expected_review_id: str | None = None,
     ) -> IndexedChunk | None: ...
 
     def upsert_policy_registry(
@@ -51,10 +78,22 @@ class DocumentStore(Protocol):
         index_status: Literal["pending", "indexed", "failed"],
     ) -> PolicyRegistryRecord: ...
 
-    def get_policy_by_ref(self, tenant_id: str, policy_ref: str) -> PolicyRegistryRecord | None: ...
+    def get_policy_by_ref(
+        self,
+        tenant_id: str,
+        policy_ref: str,
+        *,
+        expected_index_generation: int | None = None,
+        expected_review_id: str | None = None,
+    ) -> PolicyRegistryRecord | None: ...
 
     def get_policy_registry_by_document_id(
-        self, tenant_id: str, document_id: UUID
+        self,
+        tenant_id: str,
+        document_id: UUID,
+        *,
+        expected_index_generation: int | None = None,
+        expected_review_id: str | None = None,
     ) -> PolicyRegistryRecord | None: ...
 
     def tombstone_policy_by_ref(self, tenant_id: str, policy_ref: str) -> PolicyRegistryRecord | None: ...
@@ -65,6 +104,8 @@ class DocumentStore(Protocol):
         *,
         kind: str | None = None,
         index_status: str | None = None,
+        expected_index_generation: int | None = None,
+        expected_review_id: str | None = None,
     ) -> list[PolicyRegistryRecord]: ...
 
     def set_policy_index_status(

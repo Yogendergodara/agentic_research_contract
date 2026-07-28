@@ -32,7 +32,7 @@ async def _to_thread_if_sync(fn, *args, **kwargs):
 async def search_document(request: SearchRequest, *, store: DocumentStore | None = None) -> list[RetrievalHit]:
     """Search child chunks; return deduplicated parent sections."""
     doc_store = store or get_store()
-    doc_ids = _resolve_document_ids(doc_store, request)
+    doc_ids = await _resolve_document_ids(doc_store, request)
     settings = get_settings()
 
     scored_children: list[tuple[float, IndexedChunk]] = []
@@ -54,9 +54,20 @@ async def search_document(request: SearchRequest, *, store: DocumentStore | None
     else:
         for doc_id in doc_ids:
             if hasattr(doc_store, "get_children_async"):
-                children_list = await doc_store.get_children_async(request.tenant_id, doc_id)
+                children_list = await doc_store.get_children_async(
+                    request.tenant_id,
+                    doc_id,
+                    expected_index_generation=request.expected_index_generation,
+                    expected_review_id=request.expected_review_id,
+                )
             else:
-                children_list = await asyncio.to_thread(doc_store.get_children, request.tenant_id, doc_id)
+                children_list = await asyncio.to_thread(
+                    doc_store.get_children,
+                    request.tenant_id,
+                    doc_id,
+                    expected_index_generation=request.expected_index_generation,
+                    expected_review_id=request.expected_review_id,
+                )
             for child in children_list:
                 if not _child_matches_filters(child, request):
                     continue
@@ -70,7 +81,7 @@ async def search_document(request: SearchRequest, *, store: DocumentStore | None
     for score, child in scored_children:
         if child.parent_id is None:
             continue
-        parent = await _resolve_parent_async(doc_store, request.tenant_id, child)
+        parent = await _resolve_parent_async(doc_store, request, child)
         if parent is None:
             continue
         existing = hits_by_parent.get(parent.chunk_id)
@@ -120,6 +131,8 @@ async def list_policy_ids_by_categories(
     categories: list[str],
     *,
     contract_type: str | None = None,
+    expected_index_generation: int | None = None,
+    expected_review_id: str | None = None,
     store: DocumentStore | None = None,
 ) -> list[UUID]:
     doc_store = store or get_store()
@@ -129,6 +142,8 @@ async def list_policy_ids_by_categories(
             categories,
             contract_type=contract_type,
             kind=DocumentKind.POLICY,
+            expected_index_generation=expected_index_generation,
+            expected_review_id=expected_review_id,
         )
     if not hasattr(doc_store, "list_document_ids_by_categories"):
         return []
@@ -138,6 +153,8 @@ async def list_policy_ids_by_categories(
         categories,
         contract_type=contract_type,
         kind=DocumentKind.POLICY,
+        expected_index_generation=expected_index_generation,
+        expected_review_id=expected_review_id,
     )
 
 
@@ -149,6 +166,8 @@ async def search_policy_by_categories(
     contract_type: str | None = None,
     policy_type: str | None = None,
     top_k: int | None = None,
+    expected_index_generation: int | None = None,
+    expected_review_id: str | None = None,
     store: DocumentStore | None = None,
 ) -> list[RetrievalHit]:
     """Metadata filter → document IDs → hybrid search within those docs."""
@@ -158,6 +177,8 @@ async def search_policy_by_categories(
         tenant_id,
         categories,
         contract_type=contract_type,
+        expected_index_generation=expected_index_generation,
+        expected_review_id=expected_review_id,
         store=store,
     )
     if not doc_ids:
@@ -170,6 +191,8 @@ async def search_policy_by_categories(
         policy_type=policy_type,
         top_k=limit,
         document_ids=doc_ids,
+        expected_index_generation=expected_index_generation,
+        expected_review_id=expected_review_id,
     )
     hits = await search_document(request, store=store)
     return boost_parent_category_hits(
@@ -185,7 +208,7 @@ async def _search_document_fts(
     store: DocumentStore | None = None,
 ) -> list[RetrievalHit]:
     doc_store = store or get_store()
-    doc_ids = _resolve_document_ids(doc_store, request)
+    doc_ids = await _resolve_document_ids(doc_store, request)
     if hasattr(doc_store, "search_children_fts_async"):
         scored_children = await doc_store.search_children_fts_async(request, doc_ids)
     elif hasattr(doc_store, "search_children_fts"):
@@ -208,7 +231,7 @@ def _hits_from_scored(
     for score, child in scored_children:
         if child.parent_id is None:
             continue
-        parent = _resolve_parent(doc_store, request.tenant_id, child)
+        parent = _resolve_parent(doc_store, request, child)
         if parent is None:
             continue
         existing = hits_by_parent.get(parent.chunk_id)
@@ -237,7 +260,7 @@ async def _hits_from_scored_async(
     for score, child in scored_children:
         if child.parent_id is None:
             continue
-        parent = await _resolve_parent_async(doc_store, request.tenant_id, child)
+        parent = await _resolve_parent_async(doc_store, request, child)
         if parent is None:
             continue
         existing = hits_by_parent.get(parent.chunk_id)
@@ -264,16 +287,38 @@ async def list_sections(
 ) -> list[IndexedChunk]:
     doc_store = store or get_store()
     if hasattr(doc_store, "get_policy_registry_by_document_id_async"):
-        record = await doc_store.get_policy_registry_by_document_id_async(request.tenant_id, request.document_id)
+        record = await doc_store.get_policy_registry_by_document_id_async(
+            request.tenant_id,
+            request.document_id,
+            expected_index_generation=request.expected_index_generation,
+            expected_review_id=request.expected_review_id,
+        )
     else:
-        record = await asyncio.to_thread(doc_store.get_policy_registry_by_document_id, request.tenant_id, request.document_id)
+        record = await asyncio.to_thread(
+            doc_store.get_policy_registry_by_document_id,
+            request.tenant_id,
+            request.document_id,
+            expected_index_generation=request.expected_index_generation,
+            expected_review_id=request.expected_review_id,
+        )
     if record is not None and record.index_status == "deleted":
         raise ValueError("document deleted")
 
     if hasattr(doc_store, "get_parents_async"):
-        all_parents = await doc_store.get_parents_async(request.tenant_id, request.document_id)
+        all_parents = await doc_store.get_parents_async(
+            request.tenant_id,
+            request.document_id,
+            expected_index_generation=request.expected_index_generation,
+            expected_review_id=request.expected_review_id,
+        )
     else:
-        all_parents = await asyncio.to_thread(doc_store.get_parents, request.tenant_id, request.document_id)
+        all_parents = await asyncio.to_thread(
+            doc_store.get_parents,
+            request.tenant_id,
+            request.document_id,
+            expected_index_generation=request.expected_index_generation,
+            expected_review_id=request.expected_review_id,
+        )
 
     parents: list[IndexedChunk] = []
     for parent in all_parents:
@@ -294,21 +339,36 @@ async def get_section(
             request.tenant_id,
             request.document_id,
             request.section_id,
+            expected_index_generation=request.expected_index_generation,
+            expected_review_id=request.expected_review_id,
         )
     return await asyncio.to_thread(
         doc_store.get_parent_by_section,
         request.tenant_id,
         request.document_id,
         request.section_id,
+        expected_index_generation=request.expected_index_generation,
+        expected_review_id=request.expected_review_id,
     )
 
 
-def _resolve_document_ids(store: DocumentStore, request: SearchRequest) -> list[UUID]:
+async def _resolve_document_ids(store: DocumentStore, request: SearchRequest) -> list[UUID]:
     if request.document_ids:
         return list(request.document_ids)
     if request.document_id:
         return [request.document_id]
-    return store.list_documents(request.tenant_id, request.kind)
+    kwargs = {
+        "expected_index_generation": request.expected_index_generation,
+        "expected_review_id": request.expected_review_id,
+    }
+    if hasattr(store, "list_documents_async"):
+        return await store.list_documents_async(request.tenant_id, request.kind, **kwargs)
+    return await asyncio.to_thread(
+        store.list_documents,
+        request.tenant_id,
+        request.kind,
+        **kwargs,
+    )
 
 
 def _child_matches_filters(child: IndexedChunk, request: SearchRequest) -> bool:
@@ -321,30 +381,50 @@ def _child_matches_filters(child: IndexedChunk, request: SearchRequest) -> bool:
 
 def _resolve_parent(
     store: DocumentStore,
-    tenant_id: str,
+    request: SearchRequest,
     child: IndexedChunk,
 ) -> IndexedChunk | None:
-    for parent in store.get_parents(tenant_id, child.document_id):
+    kwargs = {
+        "expected_index_generation": request.expected_index_generation,
+        "expected_review_id": request.expected_review_id,
+    }
+    for parent in store.get_parents(request.tenant_id, child.document_id, **kwargs):
         if parent.chunk_id == child.parent_id:
             return parent
-    return store.get_parent_by_section(tenant_id, child.document_id, child.section_id)
+    return store.get_parent_by_section(
+        request.tenant_id, child.document_id, child.section_id, **kwargs
+    )
 
 
 async def _resolve_parent_async(
     store: DocumentStore,
-    tenant_id: str,
+    request: SearchRequest,
     child: IndexedChunk,
 ) -> IndexedChunk | None:
+    kwargs = {
+        "expected_index_generation": request.expected_index_generation,
+        "expected_review_id": request.expected_review_id,
+    }
     if hasattr(store, "get_parents_async"):
-        parents = await store.get_parents_async(tenant_id, child.document_id)
+        parents = await store.get_parents_async(request.tenant_id, child.document_id, **kwargs)
     else:
-        parents = await asyncio.to_thread(store.get_parents, tenant_id, child.document_id)
+        parents = await asyncio.to_thread(
+            store.get_parents, request.tenant_id, child.document_id, **kwargs
+        )
     for parent in parents:
         if parent.chunk_id == child.parent_id:
             return parent
     if hasattr(store, "get_parent_by_section_async"):
-        return await store.get_parent_by_section_async(tenant_id, child.document_id, child.section_id)
-    return await asyncio.to_thread(store.get_parent_by_section, tenant_id, child.document_id, child.section_id)
+        return await store.get_parent_by_section_async(
+            request.tenant_id, child.document_id, child.section_id, **kwargs
+        )
+    return await asyncio.to_thread(
+        store.get_parent_by_section,
+        request.tenant_id,
+        child.document_id,
+        child.section_id,
+        **kwargs,
+    )
 
 
 def parent_categories(hit: RetrievalHit) -> list[str]:

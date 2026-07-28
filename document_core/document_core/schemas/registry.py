@@ -44,12 +44,16 @@ class DeletePolicyResult(BaseModel):
 class GetPolicyByRefRequest(BaseModel):
     tenant_id: str
     policy_ref: str = Field(..., min_length=1)
+    expected_index_generation: int | None = None
+    expected_review_id: str | None = None
 
 
 class ListPolicyRegistryRequest(BaseModel):
     tenant_id: str
     kind: Literal["contract", "policy"] | None = None
     index_status: Literal["pending", "indexed", "failed", "deleted"] | None = None
+    expected_index_generation: int | None = None
+    expected_review_id: str | None = None
 
 
 class PolicyRegistryRecord(BaseModel):

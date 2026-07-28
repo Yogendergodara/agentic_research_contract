@@ -4,14 +4,26 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from typing import Any, Literal
 from uuid import UUID
 
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
 
+from document_core.config import get_settings
 from document_core.embeddings.service import embed_documents, embed_query, embeddings_available
-from document_core.store.content_hash import content_hash as compute_content_hash
+from document_core.indexer.parent_child import CHUNK_VERSION
+from document_core.services.index_generation import (
+    IndexGenerationError,
+    ensure_legacy_active_generation,
+    get_generation,
+    resolve_readable_generation,
+)
+from document_core.store.content_hash import (
+    content_hash as compute_content_hash,
+    enrich_content_hash_metadata,
+)
 from document_core.schemas.chunk import (
     ChunkRole,
     DocumentKind,
@@ -24,6 +36,25 @@ from document_core.schemas.registry import PolicyRegistryRecord
 from document_core.search.lexical import score_query
 
 logger = logging.getLogger(__name__)
+
+
+def _log_search_timing(
+    *,
+    tool: str,
+    embed_ms: float,
+    sql_ms: float,
+    hits: int,
+) -> None:
+    """C2 — opt-in search latency split (MCP_SEARCH_TIMING_ENABLED). No-op when off."""
+    if not get_settings().mcp_search_timing_enabled:
+        return
+    logger.info(
+        "mcp_search_timing tool=%s embed_ms=%.1f sql_ms=%.1f hits=%s",
+        tool,
+        embed_ms,
+        sql_ms,
+        hits,
+    )
 
 
 def _document_categories(parents: list[IndexedChunk]) -> list[str]:
@@ -113,27 +144,95 @@ class PgVectorDocumentStore:
         title = tree.title
         policy_type = parents[0].policy_type if parents else children[0].policy_type
         base_meta = dict(parents[0].metadata if parents else (children[0].metadata if children else {}))
-        metadata = {**base_meta, "categories": _document_categories(parents)}
+        metadata = {
+            **base_meta,
+            "categories": _document_categories(parents),
+            "chunk_version": int(base_meta.get("chunk_version") or CHUNK_VERSION),
+        }
+        if base_meta.get("subject_prefix_version") is not None:
+            metadata["subject_prefix_version"] = int(base_meta["subject_prefix_version"])
+        # IDX-R3/R4: enrich only when flags ON (default OFF — no hash change).
+        settings = get_settings()
+        metadata = enrich_content_hash_metadata(
+            metadata,
+            settings=settings,
+            parents=parents,
+        )
+        # Persist enriched identity fields onto parent metadata for probes / skip path.
+        for parent in parents:
+            parent.metadata = {**(parent.metadata or {}), **{
+                k: metadata[k]
+                for k in (
+                    "content_hash_schema_version",
+                    "chunk_config_hash",
+                    "embedding_identity_hash",
+                    "section_categories_digest",
+                )
+                if k in metadata
+            }}
         policy_ref = metadata.get("policy_ref")
+        hash_meta = {
+            "categories": metadata.get("categories") if metadata else None,
+            "policy_type": policy_type,
+            "chunk_version": metadata.get("chunk_version"),
+        }
+        if metadata.get("subject_prefix_version") is not None:
+            hash_meta["subject_prefix_version"] = metadata.get("subject_prefix_version")
+        for key in (
+            "content_hash_schema_version",
+            "chunk_config_hash",
+            "embedding_identity_hash",
+            "section_categories_digest",
+        ):
+            if metadata.get(key) is not None:
+                hash_meta[key] = metadata.get(key)
         content_hash = compute_content_hash(
             tree.canonical_text,
-            {
-                "categories": metadata.get("categories") if metadata else None,
-                "policy_type": policy_type,
-            },
+            hash_meta,
+            settings=settings,
         )
 
         child_texts = [c.context_text or c.text for c in children]
 
         with self._engine.begin() as conn:
+            active = ensure_legacy_active_generation(conn, tenant_id)
+            target_generation = int(
+                metadata.get("index_generation")
+                if metadata.get("index_generation") is not None
+                else active.index_generation
+            )
+            target_state = get_generation(conn, tenant_id, target_generation)
+            if target_state is None:
+                raise ValueError(
+                    f"unknown target index_generation={target_generation} for tenant={tenant_id}"
+                )
+            if target_generation != active.index_generation and target_state.state != "indexing":
+                raise ValueError(
+                    f"target index_generation={target_generation} must be indexing"
+                )
+            if (
+                kind == DocumentKind.POLICY
+                and active.index_generation > 0
+                and target_generation == active.index_generation
+            ):
+                raise ValueError(
+                    "refusing in-place policy write to active generation; "
+                    "begin a new indexing generation"
+                )
             existing_hash = conn.execute(
                 text(
                     """
-                    SELECT content_hash FROM policy_documents
-                    WHERE tenant_id = :tenant_id AND document_id = :document_id
+                    SELECT content_hash FROM policy_document_versions
+                    WHERE tenant_id = :tenant_id
+                      AND index_generation = :index_generation
+                      AND document_id = :document_id
                     """
                 ),
-                {"tenant_id": tenant_id, "document_id": document_id},
+                {
+                    "tenant_id": tenant_id,
+                    "index_generation": target_generation,
+                    "document_id": document_id,
+                },
             ).scalar()
             chunk_count = 0
             if existing_hash == content_hash:
@@ -141,10 +240,16 @@ class PgVectorDocumentStore:
                     text(
                         """
                         SELECT COUNT(*) FROM document_chunks
-                        WHERE tenant_id = :tenant_id AND document_id = :document_id
+                        WHERE tenant_id = :tenant_id
+                          AND document_id = :document_id
+                          AND index_generation = :index_generation
                         """
                     ),
-                    {"tenant_id": tenant_id, "document_id": document_id},
+                    {
+                        "tenant_id": tenant_id,
+                        "document_id": document_id,
+                        "index_generation": target_generation,
+                    },
                 ).scalar() or 0
 
             if existing_hash == content_hash and chunk_count > 0:
@@ -174,6 +279,7 @@ class PgVectorDocumentStore:
                         policy_ref=str(policy_ref or ""),
                         title=title,
                         metadata=metadata,
+                        index_generation=target_generation,
                     )
                 else:
                     conn.execute(
@@ -187,22 +293,117 @@ class PgVectorDocumentStore:
                         {"tenant_id": tenant_id, "document_id": document_id},
                     )
                 logger.debug(
-                    "skip re-index unchanged document tenant=%s document_id=%s",
+                    "skip re-index unchanged document tenant=%s document_id=%s generation=%s",
                     tenant_id,
                     document_id,
+                    target_generation,
                 )
                 return
 
+            # Embed only after skip checks fail, and before any destructive write.
+            existing_chunk_count = int(
+                conn.execute(
+                    text(
+                        """
+                        SELECT COUNT(*) FROM document_chunks
+                        WHERE tenant_id = :tenant_id
+                          AND document_id = :document_id
+                          AND index_generation = :index_generation
+                        """
+                    ),
+                    {
+                        "tenant_id": tenant_id,
+                        "document_id": document_id,
+                        "index_generation": target_generation,
+                    },
+                ).scalar()
+                or 0
+            )
             embeddings = embed_documents(child_texts) if children else []
+            if (
+                children
+                and embeddings_available()
+                and embeddings is None
+                and existing_chunk_count > 0
+            ):
+                raise RuntimeError(
+                    "embedding service returned None; refusing destructive reindex "
+                    f"for tenant={tenant_id} document_id={document_id}"
+                )
+            if embeddings is not None and len(embeddings) != len(children):
+                raise RuntimeError(
+                    f"embedding count mismatch expected={len(children)} actual={len(embeddings)}"
+                )
+            if embeddings is not None:
+                expected_dim = int(get_settings().embedding_dim)
+                wrong_dims = [
+                    len(vector)
+                    for vector in embeddings
+                    if len(vector) != expected_dim
+                ]
+                if wrong_dims:
+                    raise RuntimeError(
+                        f"embedding dimension mismatch expected={expected_dim} actual={wrong_dims[0]}"
+                    )
 
+            # Replace only the target generation. Prior generations remain readable
+            # for leased reviews until garbage collection.
             conn.execute(
                 text(
                     """
                     DELETE FROM document_chunks
-                    WHERE tenant_id = :tenant_id AND document_id = :document_id
+                    WHERE tenant_id = :tenant_id
+                      AND document_id = :document_id
+                      AND index_generation = :index_generation
                     """
                 ),
-                {"tenant_id": tenant_id, "document_id": document_id},
+                {
+                    "tenant_id": tenant_id,
+                    "document_id": document_id,
+                    "index_generation": target_generation,
+                },
+            )
+            conn.execute(
+                text(
+                    """
+                    INSERT INTO policy_document_versions (
+                        tenant_id, index_generation, document_id, kind, title,
+                        policy_type, applies_to_contract_types, policy_ref,
+                        content_hash, source, metadata, index_status,
+                        indexed_at, last_verified_at
+                    ) VALUES (
+                        :tenant_id, :index_generation, :document_id, :kind, :title,
+                        :policy_type, :applies_to, :policy_ref,
+                        :content_hash, :source, CAST(:metadata AS jsonb), 'indexed',
+                        now(), now()
+                    )
+                    ON CONFLICT (tenant_id, index_generation, document_id) DO UPDATE SET
+                        kind = EXCLUDED.kind,
+                        title = EXCLUDED.title,
+                        policy_type = EXCLUDED.policy_type,
+                        applies_to_contract_types = EXCLUDED.applies_to_contract_types,
+                        policy_ref = EXCLUDED.policy_ref,
+                        content_hash = EXCLUDED.content_hash,
+                        source = EXCLUDED.source,
+                        metadata = EXCLUDED.metadata,
+                        index_status = 'indexed',
+                        indexed_at = now(),
+                        last_verified_at = now()
+                    """
+                ),
+                {
+                    "tenant_id": tenant_id,
+                    "index_generation": target_generation,
+                    "document_id": document_id,
+                    "kind": kind.value,
+                    "title": title,
+                    "policy_type": policy_type,
+                    "applies_to": [],
+                    "policy_ref": policy_ref,
+                    "content_hash": content_hash,
+                    "source": metadata.get("source", "upload") if metadata else "upload",
+                    "metadata": json.dumps(metadata or {}),
+                },
             )
             conn.execute(
                 text(
@@ -246,15 +447,20 @@ class PgVectorDocumentStore:
             conn.execute(
                 text(
                     """
-                    INSERT INTO document_canonical (tenant_id, document_id, canonical_text)
-                    VALUES (:tenant_id, :document_id, :canonical_text)
-                    ON CONFLICT (tenant_id, document_id) DO UPDATE SET
+                    INSERT INTO document_canonical (
+                        tenant_id, document_id, index_generation, canonical_text
+                    )
+                    VALUES (
+                        :tenant_id, :document_id, :index_generation, :canonical_text
+                    )
+                    ON CONFLICT (tenant_id, document_id, index_generation) DO UPDATE SET
                         canonical_text = EXCLUDED.canonical_text
                     """
                 ),
                 {
                     "tenant_id": tenant_id,
                     "document_id": document_id,
+                    "index_generation": target_generation,
                     "canonical_text": tree.canonical_text,
                 },
             )
@@ -275,16 +481,17 @@ class PgVectorDocumentStore:
                             tenant_id, document_id, chunk_id, chunk_role, parent_id,
                             section_id, section_path, title, text, context_text,
                             kind, policy_type, applies_to_contract_types,
-                            embedding, tsv, metadata
+                            embedding, tsv, metadata, index_generation
                         ) VALUES (
                             :tenant_id, :document_id, :chunk_id, :chunk_role, :parent_id,
                             :section_id, :section_path, :title, :text, :context_text,
                             :kind, :policy_type, :applies_to,
                             CASE WHEN :embedding IS NULL THEN NULL ELSE CAST(:embedding AS vector) END,
                             to_tsvector('english', COALESCE(:context_text, :text)),
-                            CAST(:metadata AS jsonb)
+                            CAST(:metadata AS jsonb),
+                            :index_generation
                         )
-                        ON CONFLICT (tenant_id, document_id, chunk_id) DO UPDATE SET
+                        ON CONFLICT (tenant_id, document_id, chunk_id, index_generation) DO UPDATE SET
                             chunk_role = EXCLUDED.chunk_role,
                             parent_id = EXCLUDED.parent_id,
                             section_id = EXCLUDED.section_id,
@@ -316,6 +523,7 @@ class PgVectorDocumentStore:
                         "applies_to": [],
                         "embedding": embedding_literal,
                         "metadata": json.dumps(chunk.metadata or {}),
+                        "index_generation": target_generation,
                     },
                 )
 
@@ -327,6 +535,7 @@ class PgVectorDocumentStore:
                     policy_ref=str(policy_ref or ""),
                     title=title,
                     metadata=metadata,
+                    index_generation=target_generation,
                 )
 
     def _upsert_policy_catalog_vector(
@@ -338,6 +547,7 @@ class PgVectorDocumentStore:
         policy_ref: str,
         title: str,
         metadata: dict[str, Any],
+        index_generation: int,
     ) -> None:
         raw_profile = metadata.get("catalog_profile")
         if not isinstance(raw_profile, dict):
@@ -355,6 +565,11 @@ class PgVectorDocumentStore:
         embedding_literal: str | None = None
         if embeddings_available():
             vectors = embed_documents([profile_text])
+            if vectors is None:
+                raise RuntimeError(
+                    "catalog embedding service returned None; refusing catalog upsert "
+                    f"for tenant={tenant_id} document_id={document_id}"
+                )
             if vectors:
                 embedding_literal = _vector_literal(vectors[0])
         conn.execute(
@@ -362,13 +577,13 @@ class PgVectorDocumentStore:
                 """
                 INSERT INTO policy_catalog_vectors (
                     tenant_id, document_id, policy_ref, profile_text,
-                    embedding, catalog_version, updated_at
+                    embedding, catalog_version, updated_at, index_generation
                 ) VALUES (
                     :tenant_id, :document_id, :policy_ref, :profile_text,
                     CASE WHEN :embedding IS NULL THEN NULL ELSE CAST(:embedding AS vector) END,
-                    :catalog_version, now()
+                    :catalog_version, now(), :index_generation
                 )
-                ON CONFLICT (tenant_id, document_id) DO UPDATE SET
+                ON CONFLICT (tenant_id, document_id, index_generation) DO UPDATE SET
                     policy_ref = EXCLUDED.policy_ref,
                     profile_text = EXCLUDED.profile_text,
                     embedding = EXCLUDED.embedding,
@@ -383,8 +598,24 @@ class PgVectorDocumentStore:
                 "profile_text": profile_text,
                 "embedding": embedding_literal,
                 "catalog_version": catalog_version,
+                "index_generation": index_generation,
             },
         )
+
+    def _resolve_generation_for_read(
+        self,
+        conn,
+        tenant_id: str,
+        expected_index_generation: int | None,
+        expected_review_id: str | None = None,
+    ) -> int:
+        state = resolve_readable_generation(
+            conn,
+            tenant_id,
+            expected_index_generation,
+            review_id=expected_review_id,
+        )
+        return int(state.index_generation)
 
     def search_policy_catalog(
         self,
@@ -401,20 +632,25 @@ class PgVectorDocumentStore:
             doc_filter = " AND pcv.document_id = ANY(CAST(:document_ids AS uuid[]))"
 
         use_hybrid = embeddings_available()
+        t_embed = time.perf_counter()
         query_vec = embed_query(request.query) if use_hybrid else None
+        embed_ms = (time.perf_counter() - t_embed) * 1000.0 if use_hybrid else 0.0
         if query_vec:
             params["vec"] = _vector_literal(query_vec)
             params["alpha"] = self._hybrid_alpha
             sql = f"""
-                SELECT pcv.document_id, pcv.policy_ref, pd.title,
+                SELECT pcv.document_id, pcv.policy_ref, pdv.title,
                     (:alpha * (1 - (pcv.embedding <=> CAST(:vec AS vector)))
                      + (1 - :alpha) * ts_rank(pcv.tsv, plainto_tsquery('english', :query))) AS score,
-                    COALESCE(pd.metadata->'catalog_profile'->>'summary', '') AS summary
+                    COALESCE(pdv.metadata->'catalog_profile'->>'summary', '') AS summary
                 FROM policy_catalog_vectors pcv
-                JOIN policy_documents pd
-                  ON pd.tenant_id = pcv.tenant_id AND pd.document_id = pcv.document_id
+                JOIN policy_document_versions pdv
+                  ON pdv.tenant_id = pcv.tenant_id
+                 AND pdv.index_generation = pcv.index_generation
+                 AND pdv.document_id = pcv.document_id
                 WHERE pcv.tenant_id = :tenant_id
-                  AND pd.index_status = 'indexed'
+                  AND pcv.index_generation = :index_generation
+                  AND pdv.index_status = 'indexed'
                   AND pcv.embedding IS NOT NULL
                   {doc_filter}
                 ORDER BY score DESC
@@ -422,14 +658,17 @@ class PgVectorDocumentStore:
             """
         else:
             sql = f"""
-                SELECT pcv.document_id, pcv.policy_ref, pd.title,
+                SELECT pcv.document_id, pcv.policy_ref, pdv.title,
                     ts_rank(pcv.tsv, plainto_tsquery('english', :query)) AS score,
-                    COALESCE(pd.metadata->'catalog_profile'->>'summary', '') AS summary
+                    COALESCE(pdv.metadata->'catalog_profile'->>'summary', '') AS summary
                 FROM policy_catalog_vectors pcv
-                JOIN policy_documents pd
-                  ON pd.tenant_id = pcv.tenant_id AND pd.document_id = pcv.document_id
+                JOIN policy_document_versions pdv
+                  ON pdv.tenant_id = pcv.tenant_id
+                 AND pdv.index_generation = pcv.index_generation
+                 AND pdv.document_id = pcv.document_id
                 WHERE pcv.tenant_id = :tenant_id
-                  AND pd.index_status = 'indexed'
+                  AND pcv.index_generation = :index_generation
+                  AND pdv.index_status = 'indexed'
                   AND pcv.tsv @@ plainto_tsquery('english', :query)
                   {doc_filter}
                 ORDER BY score DESC
@@ -437,7 +676,17 @@ class PgVectorDocumentStore:
             """
 
         hits: list[CatalogSearchHit] = []
+        t_sql = time.perf_counter()
         with self._engine.connect() as conn:
+            try:
+                params["index_generation"] = self._resolve_generation_for_read(
+                    conn,
+                    request.tenant_id,
+                    request.expected_index_generation,
+                    request.expected_review_id,
+                )
+            except IndexGenerationError as exc:
+                raise ValueError(str(exc)) from exc
             rows = conn.execute(text(sql), params).mappings()
             for row in rows:
                 score = float(row["score"] or 0.0)
@@ -452,47 +701,113 @@ class PgVectorDocumentStore:
                         summary=str(row["summary"] or ""),
                     )
                 )
+        _log_search_timing(
+            tool="search_policy_catalog",
+            embed_ms=embed_ms,
+            sql_ms=(time.perf_counter() - t_sql) * 1000.0,
+            hits=len(hits),
+        )
         return hits
 
-    def get_parents(self, tenant_id: str, document_id: UUID) -> list[IndexedChunk]:
+    def get_parents(
+        self,
+        tenant_id: str,
+        document_id: UUID,
+        *,
+        expected_index_generation: int | None = None,
+        expected_review_id: str | None = None,
+    ) -> list[IndexedChunk]:
         with self._engine.connect() as conn:
+            generation = self._resolve_generation_for_read(
+                conn, tenant_id, expected_index_generation, expected_review_id
+            )
             rows = conn.execute(
                 text(
                     """
                     SELECT * FROM document_chunks
                     WHERE tenant_id = :tenant_id AND document_id = :document_id
                       AND chunk_role = 'parent'
+                      AND index_generation = :index_generation
+                      AND EXISTS (
+                        SELECT 1 FROM policy_document_versions pdv
+                        WHERE pdv.tenant_id = document_chunks.tenant_id
+                          AND pdv.index_generation = document_chunks.index_generation
+                          AND pdv.document_id = document_chunks.document_id
+                          AND pdv.index_status = 'indexed'
+                      )
                     ORDER BY section_path
                     """
                 ),
-                {"tenant_id": tenant_id, "document_id": document_id},
+                {
+                    "tenant_id": tenant_id,
+                    "document_id": document_id,
+                    "index_generation": generation,
+                },
             ).mappings()
             return [_chunk_from_row(row) for row in rows]
 
-    def get_children(self, tenant_id: str, document_id: UUID) -> list[IndexedChunk]:
+    def get_children(
+        self,
+        tenant_id: str,
+        document_id: UUID,
+        *,
+        expected_index_generation: int | None = None,
+        expected_review_id: str | None = None,
+    ) -> list[IndexedChunk]:
         with self._engine.connect() as conn:
+            generation = self._resolve_generation_for_read(
+                conn, tenant_id, expected_index_generation, expected_review_id
+            )
             rows = conn.execute(
                 text(
                     """
                     SELECT * FROM document_chunks
                     WHERE tenant_id = :tenant_id AND document_id = :document_id
                       AND chunk_role = 'child'
+                      AND index_generation = :index_generation
+                      AND EXISTS (
+                        SELECT 1 FROM policy_document_versions pdv
+                        WHERE pdv.tenant_id = document_chunks.tenant_id
+                          AND pdv.index_generation = document_chunks.index_generation
+                          AND pdv.document_id = document_chunks.document_id
+                          AND pdv.index_status = 'indexed'
+                      )
                     """
                 ),
-                {"tenant_id": tenant_id, "document_id": document_id},
+                {
+                    "tenant_id": tenant_id,
+                    "document_id": document_id,
+                    "index_generation": generation,
+                },
             ).mappings()
             return [_chunk_from_row(row) for row in rows]
 
-    def get_canonical_text(self, tenant_id: str, document_id: UUID) -> str | None:
+    def get_canonical_text(
+        self,
+        tenant_id: str,
+        document_id: UUID,
+        *,
+        expected_index_generation: int | None = None,
+        expected_review_id: str | None = None,
+    ) -> str | None:
         with self._engine.connect() as conn:
+            generation = self._resolve_generation_for_read(
+                conn, tenant_id, expected_index_generation, expected_review_id
+            )
             row = conn.execute(
                 text(
                     """
                     SELECT canonical_text FROM document_canonical
-                    WHERE tenant_id = :tenant_id AND document_id = :document_id
+                    WHERE tenant_id = :tenant_id
+                      AND document_id = :document_id
+                      AND index_generation = :index_generation
                     """
                 ),
-                {"tenant_id": tenant_id, "document_id": document_id},
+                {
+                    "tenant_id": tenant_id,
+                    "document_id": document_id,
+                    "index_generation": generation,
+                },
             ).first()
             return row[0] if row else None
 
@@ -500,10 +815,14 @@ class PgVectorDocumentStore:
         self,
         tenant_id: str,
         kind: DocumentKind | None = None,
+        *,
+        expected_index_generation: int | None = None,
+        expected_review_id: str | None = None,
     ) -> list[UUID]:
         query = """
-            SELECT document_id FROM policy_documents
+            SELECT document_id FROM policy_document_versions
             WHERE tenant_id = :tenant_id
+              AND index_generation = :index_generation
               AND index_status = 'indexed'
         """
         params: dict[str, Any] = {"tenant_id": tenant_id}
@@ -511,6 +830,12 @@ class PgVectorDocumentStore:
             query += " AND kind = :kind"
             params["kind"] = kind.value
         with self._engine.connect() as conn:
+            params["index_generation"] = self._resolve_generation_for_read(
+                conn,
+                tenant_id,
+                expected_index_generation,
+                expected_review_id,
+            )
             rows = conn.execute(text(query), params)
             return [row[0] for row in rows]
 
@@ -519,14 +844,28 @@ class PgVectorDocumentStore:
         tenant_id: str,
         document_id: UUID,
         section_id: str,
+        *,
+        expected_index_generation: int | None = None,
+        expected_review_id: str | None = None,
     ) -> IndexedChunk | None:
         with self._engine.connect() as conn:
+            generation = self._resolve_generation_for_read(
+                conn, tenant_id, expected_index_generation, expected_review_id
+            )
             row = conn.execute(
                 text(
                     """
                     SELECT * FROM document_chunks
                     WHERE tenant_id = :tenant_id AND document_id = :document_id
                       AND chunk_role = 'parent' AND section_id = :section_id
+                      AND index_generation = :index_generation
+                      AND EXISTS (
+                        SELECT 1 FROM policy_document_versions pdv
+                        WHERE pdv.tenant_id = document_chunks.tenant_id
+                          AND pdv.index_generation = document_chunks.index_generation
+                          AND pdv.document_id = document_chunks.document_id
+                          AND pdv.index_status = 'indexed'
+                      )
                     LIMIT 1
                     """
                 ),
@@ -534,6 +873,7 @@ class PgVectorDocumentStore:
                     "tenant_id": tenant_id,
                     "document_id": document_id,
                     "section_id": section_id,
+                    "index_generation": generation,
                 },
             ).mappings().first()
             return _chunk_from_row(row) if row else None
@@ -602,38 +942,82 @@ class PgVectorDocumentStore:
             ).mappings().one()
         return _record_from_row(row)
 
-    def get_policy_by_ref(self, tenant_id: str, policy_ref: str) -> PolicyRegistryRecord | None:
+    def get_policy_by_ref(
+        self,
+        tenant_id: str,
+        policy_ref: str,
+        *,
+        expected_index_generation: int | None = None,
+        expected_review_id: str | None = None,
+    ) -> PolicyRegistryRecord | None:
         with self._engine.connect() as conn:
+            generation = self._resolve_generation_for_read(
+                conn, tenant_id, expected_index_generation, expected_review_id
+            )
             row = conn.execute(
                 text(
                     """
-                    SELECT * FROM policy_documents
-                    WHERE tenant_id = :tenant_id AND policy_ref = :policy_ref
+                    SELECT * FROM policy_document_versions
+                    WHERE tenant_id = :tenant_id
+                      AND index_generation = :index_generation
+                      AND policy_ref = :policy_ref
                     LIMIT 1
                     """
                 ),
-                {"tenant_id": tenant_id, "policy_ref": policy_ref},
+                {
+                    "tenant_id": tenant_id,
+                    "index_generation": generation,
+                    "policy_ref": policy_ref,
+                },
             ).mappings().first()
+            if row is None:
+                # Registry-only rows (register before first index) live in
+                # policy_documents until a generation version is written.
+                row = conn.execute(
+                    text(
+                        """
+                        SELECT * FROM policy_documents
+                        WHERE tenant_id = :tenant_id AND policy_ref = :policy_ref
+                        LIMIT 1
+                        """
+                    ),
+                    {"tenant_id": tenant_id, "policy_ref": policy_ref},
+                ).mappings().first()
         return _record_from_row(row) if row else None
 
     def get_policy_registry_by_document_id(
-        self, tenant_id: str, document_id: UUID
+        self,
+        tenant_id: str,
+        document_id: UUID,
+        *,
+        expected_index_generation: int | None = None,
+        expected_review_id: str | None = None,
     ) -> PolicyRegistryRecord | None:
         with self._engine.connect() as conn:
+            generation = self._resolve_generation_for_read(
+                conn, tenant_id, expected_index_generation, expected_review_id
+            )
             row = conn.execute(
                 text(
                     """
-                    SELECT * FROM policy_documents
-                    WHERE tenant_id = :tenant_id AND document_id = :document_id
+                    SELECT * FROM policy_document_versions
+                    WHERE tenant_id = :tenant_id
+                      AND index_generation = :index_generation
+                      AND document_id = :document_id
                     LIMIT 1
                     """
                 ),
-                {"tenant_id": tenant_id, "document_id": document_id},
+                {
+                    "tenant_id": tenant_id,
+                    "index_generation": generation,
+                    "document_id": document_id,
+                },
             ).mappings().first()
         return _record_from_row(row) if row else None
 
     def tombstone_policy_by_ref(self, tenant_id: str, policy_ref: str) -> PolicyRegistryRecord | None:
         with self._engine.begin() as conn:
+            active = ensure_legacy_active_generation(conn, tenant_id)
             row = conn.execute(
                 text(
                     """
@@ -647,24 +1031,21 @@ class PgVectorDocumentStore:
             ).mappings().first()
             if row is None:
                 return None
-            document_id = row["document_id"]
             conn.execute(
                 text(
                     """
-                    DELETE FROM document_chunks
-                    WHERE tenant_id = :tenant_id AND document_id = :document_id
+                    UPDATE policy_document_versions
+                    SET index_status = 'deleted'
+                    WHERE tenant_id = :tenant_id
+                      AND index_generation = :index_generation
+                      AND policy_ref = :policy_ref
                     """
                 ),
-                {"tenant_id": tenant_id, "document_id": document_id},
-            )
-            conn.execute(
-                text(
-                    """
-                    DELETE FROM document_canonical
-                    WHERE tenant_id = :tenant_id AND document_id = :document_id
-                    """
-                ),
-                {"tenant_id": tenant_id, "document_id": document_id},
+                {
+                    "tenant_id": tenant_id,
+                    "index_generation": active.index_generation,
+                    "policy_ref": policy_ref,
+                },
             )
         return _record_from_row(row)
 
@@ -674,21 +1055,48 @@ class PgVectorDocumentStore:
         *,
         kind: str | None = None,
         index_status: str | None = None,
+        expected_index_generation: int | None = None,
+        expected_review_id: str | None = None,
     ) -> list[PolicyRegistryRecord]:
-        query = "SELECT * FROM policy_documents WHERE tenant_id = :tenant_id"
+        version_query = """
+            SELECT * FROM policy_document_versions
+            WHERE tenant_id = :tenant_id AND index_generation = :index_generation
+        """
+        registry_query = """
+            SELECT * FROM policy_documents
+            WHERE tenant_id = :tenant_id
+        """
         params: dict[str, Any] = {"tenant_id": tenant_id}
         if kind is not None:
-            query += " AND kind = :kind"
+            version_query += " AND kind = :kind"
+            registry_query += " AND kind = :kind"
             params["kind"] = kind
         if index_status is not None:
-            query += " AND index_status = :index_status"
+            version_query += " AND index_status = :index_status"
+            registry_query += " AND index_status = :index_status"
             params["index_status"] = index_status
         else:
-            query += " AND index_status != 'deleted'"
-        query += " ORDER BY title"
+            version_query += " AND index_status != 'deleted'"
+            registry_query += " AND index_status != 'deleted'"
+        version_query += " ORDER BY title"
+        registry_query += " ORDER BY title"
         with self._engine.connect() as conn:
-            rows = conn.execute(text(query), params).mappings()
-            return [_record_from_row(row) for row in rows]
+            params["index_generation"] = self._resolve_generation_for_read(
+                conn,
+                tenant_id,
+                expected_index_generation,
+                expected_review_id,
+            )
+            version_rows = list(conn.execute(text(version_query), params).mappings())
+            by_document_id = {
+                row["document_id"]: _record_from_row(row) for row in version_rows
+            }
+            # Include registry-only rows (registered but not yet versioned, or
+            # tombstoned before a generation snapshot existed).
+            for row in conn.execute(text(registry_query), params).mappings():
+                if row["document_id"] not in by_document_id:
+                    by_document_id[row["document_id"]] = _record_from_row(row)
+            return sorted(by_document_id.values(), key=lambda item: item.title or "")
 
     def set_policy_index_status(
         self,
@@ -741,6 +1149,8 @@ class PgVectorDocumentStore:
         *,
         contract_type: str | None = None,
         kind: DocumentKind = DocumentKind.POLICY,
+        expected_index_generation: int | None = None,
+        expected_review_id: str | None = None,
     ) -> list[UUID]:
         if not categories:
             return []
@@ -756,24 +1166,26 @@ class PgVectorDocumentStore:
         if settings.policy_stale_days > 0:
             params["stale_days"] = settings.policy_stale_days
             stale_filter = (
-                " AND last_verified_at > now() - make_interval(days => :stale_days)"
+                " AND pdv.last_verified_at > now() - make_interval(days => :stale_days)"
             )
         sql = f"""
-            SELECT DISTINCT pd.document_id
-            FROM policy_documents pd
-            WHERE pd.tenant_id = :tenant_id AND pd.kind = :kind
-              AND pd.index_status = 'indexed'
+            SELECT DISTINCT pdv.document_id
+            FROM policy_document_versions pdv
+            WHERE pdv.tenant_id = :tenant_id AND pdv.kind = :kind
+              AND pdv.index_generation = :index_generation
+              AND pdv.index_status = 'indexed'
               AND (
                 EXISTS (
                   SELECT 1 FROM jsonb_array_elements_text(
-                    COALESCE(pd.metadata->'categories', '[]'::jsonb)
+                    COALESCE(pdv.metadata->'categories', '[]'::jsonb)
                   ) cat
                   WHERE cat = ANY(:categories)
                 )
                 OR EXISTS (
                   SELECT 1 FROM document_chunks pc
-                  WHERE pc.tenant_id = pd.tenant_id
-                    AND pc.document_id = pd.document_id
+                  WHERE pc.tenant_id = pdv.tenant_id
+                    AND pc.index_generation = pdv.index_generation
+                    AND pc.document_id = pdv.document_id
                     AND pc.chunk_role = 'parent'
                     AND EXISTS (
                       SELECT 1 FROM jsonb_array_elements_text(
@@ -786,6 +1198,12 @@ class PgVectorDocumentStore:
               {stale_filter}
         """
         with self._engine.connect() as conn:
+            params["index_generation"] = self._resolve_generation_for_read(
+                conn,
+                tenant_id,
+                expected_index_generation,
+                expected_review_id,
+            )
             rows = conn.execute(text(sql), params).scalars().all()
         return list(rows)
 
@@ -796,10 +1214,22 @@ class PgVectorDocumentStore:
     ) -> list[tuple[float, IndexedChunk]]:
         if not document_ids:
             return []
+        from document_core.search.fts_query import fts_tsquery_sql, normalize_fts_query_for_mode
+
+        settings = get_settings()
+        mode = settings.fts_query_mode
+        fts_query = normalize_fts_query_for_mode(
+            request.query or "",
+            mode,
+            max_terms=settings.fts_query_max_terms,
+        )
+        if not fts_query.strip():
+            return []
+        tsquery_sql = fts_tsquery_sql(mode)
         doc_filter = ""
         params: dict[str, Any] = {
             "tenant_id": request.tenant_id,
-            "query": request.query,
+            "query": fts_query,
             "limit": request.top_k * 5,
         }
         if request.kind:
@@ -821,11 +1251,19 @@ class PgVectorDocumentStore:
 
         sql = f"""
             SELECT *,
-                ts_rank(tsv, plainto_tsquery('english', :query)) AS combined_score
+                ts_rank(tsv, {tsquery_sql}) AS combined_score
             FROM document_chunks
             WHERE tenant_id = :tenant_id
               AND chunk_role = 'child'
-              AND tsv @@ plainto_tsquery('english', :query)
+              AND index_generation = :index_generation
+              AND EXISTS (
+                SELECT 1 FROM policy_document_versions pdv
+                WHERE pdv.tenant_id = document_chunks.tenant_id
+                  AND pdv.index_generation = document_chunks.index_generation
+                  AND pdv.document_id = document_chunks.document_id
+                  AND pdv.index_status = 'indexed'
+              )
+              AND tsv @@ {tsquery_sql}
               {kind_filter}
               {doc_filter}
               {policy_filter}
@@ -834,6 +1272,15 @@ class PgVectorDocumentStore:
         """
         scored: list[tuple[float, IndexedChunk]] = []
         with self._engine.connect() as conn:
+            try:
+                params["index_generation"] = self._resolve_generation_for_read(
+                    conn,
+                    request.tenant_id,
+                    request.expected_index_generation,
+                    request.expected_review_id,
+                )
+            except IndexGenerationError as exc:
+                raise ValueError(str(exc)) from exc
             rows = conn.execute(text(sql), params).mappings()
             for row in rows:
                 child = _chunk_from_row(row)
@@ -850,12 +1297,31 @@ class PgVectorDocumentStore:
         if not document_ids:
             return []
 
+        embed_ms = 0.0
         if use_hybrid and embeddings_available():
+            t_embed = time.perf_counter()
             query_vec = embed_query(request.query)
+            embed_ms = (time.perf_counter() - t_embed) * 1000.0
             if query_vec:
-                return self._search_hybrid(request, document_ids, query_vec)
+                t_sql = time.perf_counter()
+                scored = self._search_hybrid(request, document_ids, query_vec)
+                _log_search_timing(
+                    tool="search_children_scored",
+                    embed_ms=embed_ms,
+                    sql_ms=(time.perf_counter() - t_sql) * 1000.0,
+                    hits=len(scored),
+                )
+                return scored
 
-        return self._search_lexical(request, document_ids)
+        t_sql = time.perf_counter()
+        scored = self._search_lexical(request, document_ids)
+        _log_search_timing(
+            tool="search_children_scored",
+            embed_ms=embed_ms,
+            sql_ms=(time.perf_counter() - t_sql) * 1000.0,
+            hits=len(scored),
+        )
+        return scored
 
     def _search_lexical(
         self,
@@ -864,7 +1330,12 @@ class PgVectorDocumentStore:
     ) -> list[tuple[float, IndexedChunk]]:
         scored: list[tuple[float, IndexedChunk]] = []
         for document_id in document_ids:
-            for child in self.get_children(request.tenant_id, document_id):
+            for child in self.get_children(
+                request.tenant_id,
+                document_id,
+                expected_index_generation=request.expected_index_generation,
+                expected_review_id=request.expected_review_id,
+            ):
                 if not _child_matches_filters(child, request):
                     continue
                 score = score_query(request.query, child.context_text or child.text)
@@ -917,6 +1388,14 @@ class PgVectorDocumentStore:
             FROM document_chunks
             WHERE tenant_id = :tenant_id
               AND chunk_role = 'child'
+              AND index_generation = :index_generation
+              AND EXISTS (
+                SELECT 1 FROM policy_document_versions pdv
+                WHERE pdv.tenant_id = document_chunks.tenant_id
+                  AND pdv.index_generation = document_chunks.index_generation
+                  AND pdv.document_id = document_chunks.document_id
+                  AND pdv.index_status = 'indexed'
+              )
               {kind_filter}
               {doc_filter}
               {policy_filter}
@@ -925,6 +1404,15 @@ class PgVectorDocumentStore:
         """
         scored: list[tuple[float, IndexedChunk]] = []
         with self._engine.connect() as conn:
+            try:
+                params["index_generation"] = self._resolve_generation_for_read(
+                    conn,
+                    request.tenant_id,
+                    request.expected_index_generation,
+                    request.expected_review_id,
+                )
+            except IndexGenerationError as exc:
+                raise ValueError(str(exc)) from exc
             rows = conn.execute(text(sql), params).mappings()
             for row in rows:
                 child = _chunk_from_row(row)

@@ -9,7 +9,7 @@ _LIST_MARKER_RE = re.compile(r"[\s]*[•●▪◦\-]\s*")
 
 def normalize_for_quote_match(text: str) -> str:
     """Collapse bullets, whitespace, and case for tolerant substring checks."""
-    cleaned = (text or "").replace("\u2022", "•")
+    cleaned = (text or "").replace("\u2022", "•").replace("\ufffd", "")
     cleaned = _LIST_MARKER_RE.sub(" ", cleaned)
     return re.sub(r"\s+", " ", cleaned.strip().lower())
 

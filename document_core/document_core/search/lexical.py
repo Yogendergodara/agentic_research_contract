@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from collections import Counter
 
@@ -13,13 +14,7 @@ def tokenize(text: str) -> list[str]:
 
 
 def score_query(query: str, document_text: str) -> float:
-    """Lexical term-overlap score in [0, 1] (BM25 term-frequency saturation).
-
-    No corpus stats are available here (scored per-candidate, not over a
-    collection), so there's no real IDF or average length to normalize
-    against — every matched term is weighted equally and only term
-    frequency is saturated via the BM25 k1 term.
-    """
+    """BM25-like lexical overlap score in [0, 1]."""
     q_tokens = tokenize(query)
     if not q_tokens:
         return 0.0
@@ -29,13 +24,17 @@ def score_query(query: str, document_text: str) -> float:
 
     q_counts = Counter(q_tokens)
     d_counts = Counter(d_tokens)
-    k1 = 1.2
+    d_len = len(d_tokens)
+    avg_dl = max(d_len, 1)
+    k1, b = 1.2, 0.75
     score = 0.0
     for term, qf in q_counts.items():
-        tf = d_counts.get(term, 0)
-        if not tf:
+        if term not in d_counts:
             continue
-        score += ((tf * (k1 + 1)) / (tf + k1)) * qf
+        tf = d_counts[term]
+        idf = math.log(1 + (1) / (1 + tf))
+        denom = tf + k1 * (1 - b + b * (d_len / avg_dl))
+        score += idf * ((tf * (k1 + 1)) / denom) * qf
 
     # Normalize to rough 0-1 range
     return min(1.0, score / (len(q_counts) * 3.0))

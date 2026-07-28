@@ -6,22 +6,10 @@ Review **logic** lives here. The **public API** is only:
 legal_ai_platform  →  POST /query  (task_type: review)
 ```
 
-## Platform integration
-
-This package is a **library** consumed by the platform via a path dependency
-(`review-agent @ file:../review_agent` in `legal_ai_platform/pyproject.toml`):
-
-- Entry point: `review_agent/graph/review_graph.py` → `run_review()` (async, LangGraph)
-- Platform wrapper: `legal_ai_platform/src/legal_ai_platform/agents/review/review_agent.py`
-- Registered under task_type `review` in `legal_ai_platform/src/legal_ai_platform/container.py`
-  (aliases: `contract`, `compliance`)
-- Routing rules: `legal_ai_platform/src/legal_ai_platform/orchestration/classifier.py`
-- E2E test: `legal_ai_platform/tests/test_review_gateway.py`
-
 ## Layout
 
 ```text
-review_agent/
+review/review_agent/
 ├── graph/           LangGraph pipeline
 ├── clients/         DocumentMCPClient (used in tests)
 ├── dimensions/      review_dimensions.yaml (static mode only)
@@ -30,10 +18,10 @@ review_agent/
 └── reports/
 ```
 
-Supporting packages:
+Supporting packages (outside `review/`):
 
 - `document_core/` — ingest, search, grounding library
-- `infra/mcp/document_server/` — MCP tools HTTP server
+- `Legal ai/mcp/document_server/` — MCP tools HTTP server
 
 ## Run via unified gateway
 
@@ -127,13 +115,13 @@ Copy `review_agent/.env.example` → `.env` and set `LLM_BASE_URL`, `LLM_API_KEY
 
 ## Development
 
-**Implementation plans (dynamic review):** see [`docs/review_plans/`](docs/review_plans/) — Phase 1 (dynamic plan), Phase 2 (fetch/retry), Phase 3 (LLM filter).
+**Implementation plans (dynamic review):** see [`plans/`](./plans/) — Phase 1 (dynamic plan), Phase 2 (fetch/retry), Phase 3 (LLM filter).
 
 Run graph tests without the platform:
 
 ```bash
-cd review_agent
-pip install -e ".[dev]" -e ../document_core
+cd review/review_agent
+pip install -e ".[dev]" -e ../../document_core
 pytest tests/
 ```
 

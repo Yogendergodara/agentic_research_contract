@@ -48,6 +48,11 @@ class IngestRequest(BaseModel):
         description="Ignored at ingest — categories assigned by document_core (Phase 37C).",
     )
     effective_date: str | None = None
+    target_index_generation: int | None = Field(
+        default=None,
+        ge=0,
+        description="Generation build target. Policy writes to non-legacy indexes require this.",
+    )
     metadata: dict[str, Any] = Field(default_factory=dict)
 
     @field_validator("categories", mode="before")
@@ -120,6 +125,11 @@ class SearchRequest(BaseModel):
     contract_type: str | None = None
     top_k: int = Field(default=5, ge=1, le=50)
     return_parents_only: bool = True
+    expected_index_generation: int | None = Field(
+        default=None,
+        description="Pinned tenant index generation. None resolves to the active generation.",
+    )
+    expected_review_id: str | None = None
     metadata: dict[str, Any] = Field(
         default_factory=dict,
         description="Extensible payload; category search uses metadata.categories (P0-1 contract).",
@@ -136,12 +146,16 @@ class GetSectionRequest(BaseModel):
     tenant_id: str
     document_id: UUID
     section_id: str
+    expected_index_generation: int | None = None
+    expected_review_id: str | None = None
 
 
 class ListSectionsRequest(BaseModel):
     tenant_id: str
     document_id: UUID
     kind: DocumentKind | None = None
+    expected_index_generation: int | None = None
+    expected_review_id: str | None = None
 
 
 class GroundingCheckRequest(BaseModel):
@@ -149,6 +163,8 @@ class GroundingCheckRequest(BaseModel):
     document_id: UUID
     quote: str = Field(..., min_length=1)
     section_id: str | None = None
+    expected_index_generation: int | None = None
+    expected_review_id: str | None = None
 
 
 class GroundingCheckResult(BaseModel):

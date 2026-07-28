@@ -94,9 +94,16 @@ def get_policy_by_ref(
     policy_ref: str,
     *,
     store: DocumentStore | None = None,
+    expected_index_generation: int | None = None,
+    expected_review_id: str | None = None,
 ) -> PolicyRegistryRecord | None:
     doc_store = store or get_store()
-    return doc_store.get_policy_by_ref(tenant_id, policy_ref)
+    return doc_store.get_policy_by_ref(
+        tenant_id,
+        policy_ref,
+        expected_index_generation=expected_index_generation,
+        expected_review_id=expected_review_id,
+    )
 
 
 def get_contract_by_ref(
@@ -104,8 +111,16 @@ def get_contract_by_ref(
     contract_ref: str,
     *,
     store: DocumentStore | None = None,
+    expected_index_generation: int | None = None,
+    expected_review_id: str | None = None,
 ) -> PolicyRegistryRecord | None:
-    record = get_policy_by_ref(tenant_id, contract_ref, store=store)
+    record = get_policy_by_ref(
+        tenant_id,
+        contract_ref,
+        store=store,
+        expected_index_generation=expected_index_generation,
+        expected_review_id=expected_review_id,
+    )
     if record is None or record.kind != "contract":
         return None
     return record
@@ -138,5 +153,7 @@ def list_policy_registry(
         request.tenant_id,
         kind=request.kind,
         index_status=request.index_status,
+        expected_index_generation=request.expected_index_generation,
+        expected_review_id=request.expected_review_id,
     )
     return ListPolicyRegistryResponse(tenant_id=request.tenant_id, policies=policies)

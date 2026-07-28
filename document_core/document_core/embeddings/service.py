@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 from functools import lru_cache
 from typing import Literal
 
@@ -11,6 +12,43 @@ from document_core.config import get_settings
 logger = logging.getLogger(__name__)
 
 InputType = Literal["query", "document"]
+
+# M3 — process-global encode bound (sync path; used from asyncio.to_thread too).
+_embed_sema_lock = threading.Lock()
+_embed_sema: threading.Semaphore | None = None
+_embed_sema_limit: int | None = None
+
+
+def reset_embed_concurrency_limiter() -> None:
+    """Reset embed semaphore (tests / settings reload)."""
+    global _embed_sema, _embed_sema_limit  # noqa: PLW0603
+    with _embed_sema_lock:
+        _embed_sema = None
+        _embed_sema_limit = None
+
+
+def _embed_concurrency_limit() -> int:
+    """Effective limit: >=1 bounded; <=0 means unlimited."""
+    settings = get_settings()
+    try:
+        return int(settings.embedding_max_concurrency)
+    except (TypeError, ValueError):
+        return 2
+
+
+def _get_embed_semaphore() -> threading.Semaphore | None:
+    """Return a threading.Semaphore for limit>=1, or None when unlimited (limit<=0)."""
+    global _embed_sema, _embed_sema_limit  # noqa: PLW0603
+    limit = _embed_concurrency_limit()
+    if limit <= 0:
+        return None
+    limit = max(1, limit)
+    with _embed_sema_lock:
+        if _embed_sema is None or _embed_sema_limit != limit:
+            _embed_sema = threading.Semaphore(limit)
+            _embed_sema_limit = limit
+            logger.info("embedding_max_concurrency=%s (threading.Semaphore)", limit)
+        return _embed_sema
 
 
 def _uses_search_prefixes(model_name: str) -> bool:
@@ -52,12 +90,12 @@ def embeddings_available() -> bool:
     return True
 
 
-def embed_texts(
+def _embed_texts_unlocked(
     texts: list[str],
     *,
     input_type: InputType = "document",
 ) -> list[list[float]] | None:
-    """Return normalized embedding vectors or None if embeddings unavailable."""
+    """Encode without acquiring the concurrency semaphore (caller holds it if needed)."""
     if not texts:
         return []
     settings = get_settings()
@@ -74,11 +112,145 @@ def embed_texts(
         return None
 
 
+def embed_texts(
+    texts: list[str],
+    *,
+    input_type: InputType = "document",
+) -> list[list[float]] | None:
+    """Return normalized embedding vectors or None if embeddings unavailable.
+
+    M3: concurrent calls are bounded by ``embedding_max_concurrency`` via a
+    ``threading.Semaphore`` (not asyncio — this runs in worker threads).
+    """
+    if not texts:
+        return []
+    settings = get_settings()
+    if not settings.embedding_enabled:
+        return None
+
+    sem = _get_embed_semaphore()
+    if sem is None:
+        return _embed_texts_unlocked(texts, input_type=input_type)
+
+    sem.acquire()
+    try:
+        return _embed_texts_unlocked(texts, input_type=input_type)
+    finally:
+        sem.release()
+
+
 def embed_query(text: str) -> list[float] | None:
     batch = embed_texts([text], input_type="query")
     if batch is None:
         return None
     return batch[0]
+
+
+def warm_embeddings() -> dict[str, object]:
+    """Load the embedding model and run a tiny encode (sync, for startup warm).
+
+    Safe to call repeatedly — ``_load_model`` is cached. Returns a small status
+    dict for logging; never raises for "unavailable" (returns warmed=False).
+    """
+    import time
+
+    started = time.perf_counter()
+    if not embeddings_available():
+        return {
+            "warmed": False,
+            "skipped": True,
+            "reason": "embeddings_unavailable",
+            "latency_ms": 0,
+        }
+    settings = get_settings()
+    truncate_dim = settings.embedding_truncate_dim or None
+    try:
+        _load_model(settings.embedding_model, truncate_dim)
+        vector = embed_query("warmup")
+    except Exception as exc:  # noqa: BLE001
+        latency_ms = int((time.perf_counter() - started) * 1000)
+        logger.warning("embedding warmup failed: %s", exc)
+        return {
+            "warmed": False,
+            "skipped": False,
+            "reason": f"error:{type(exc).__name__}",
+            "latency_ms": latency_ms,
+        }
+    latency_ms = int((time.perf_counter() - started) * 1000)
+    if not vector:
+        return {
+            "warmed": False,
+            "skipped": False,
+            "reason": "embed_query_empty",
+            "latency_ms": latency_ms,
+        }
+    return {
+        "warmed": True,
+        "skipped": False,
+        "reason": "ok",
+        "latency_ms": latency_ms,
+        "dim": len(vector),
+    }
+
+
+async def run_bounded_embed_warmup(
+    *,
+    enabled: bool = True,
+    timeout_seconds: float = 45.0,
+) -> dict[str, object]:
+    """Run ``warm_embeddings`` in a thread with a hard timeout (MCP lifespan).
+
+    On timeout/failure returns warmed=False so the server can still serve.
+    Note: a timed-out worker thread may continue loading in the background;
+    that is acceptable vs blocking readiness forever.
+    """
+    import asyncio
+
+    if not enabled:
+        return {
+            "warmed": False,
+            "skipped": True,
+            "reason": "warmup_disabled",
+            "latency_ms": 0,
+        }
+    if not embeddings_available():
+        return {
+            "warmed": False,
+            "skipped": True,
+            "reason": "embeddings_unavailable",
+            "latency_ms": 0,
+        }
+    timeout = max(1.0, float(timeout_seconds))
+    try:
+        result = await asyncio.wait_for(
+            asyncio.to_thread(warm_embeddings),
+            timeout=timeout,
+        )
+        return dict(result) if isinstance(result, dict) else {
+            "warmed": False,
+            "skipped": False,
+            "reason": "invalid_result",
+            "latency_ms": 0,
+        }
+    except TimeoutError:
+        logger.warning(
+            "embedding warmup timed out after %.1fs — continuing without warm cache",
+            timeout,
+        )
+        return {
+            "warmed": False,
+            "skipped": False,
+            "reason": "timeout",
+            "latency_ms": int(timeout * 1000),
+        }
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("embedding warmup failed: %s", exc)
+        return {
+            "warmed": False,
+            "skipped": False,
+            "reason": f"error:{type(exc).__name__}",
+            "latency_ms": 0,
+        }
 
 
 def embed_documents(texts: list[str]) -> list[list[float]] | None:
