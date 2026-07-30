@@ -32,30 +32,26 @@ Client → POST /query (legal_ai_platform :8080)
 Aliases `contract` and `compliance` also route to the review agent. Review requests
 require `contract_text` or `contract_document_id` (see `legal_ai_platform/README.md`).
 
-## Quick start (Windows)
+## Quick start (Podman / Windows)
 
 ```powershell
-# 1. Postgres + MCP servers
-& "infra/scripts/start_postgres_podman.ps1"
-& "infra/scripts/start_document_mcp.ps1"
-
-# 2. Platform gateway (installs all editable packages, starts :8080)
-& "infra/scripts/start_legal_ai_platform.ps1"
-
-# 3. Verify both agents registered
-curl http://localhost:8080/agents
+# Rebuild all production containers and launch stack:
+.\build.ps1 -Start
 ```
 
-## Ports
+## Service Ports
 
-| Service | Port |
-|---------|------|
-| Platform gateway | `8080` |
-| retrieval-mcp | `8001` |
-| document-mcp | `8003` |
-| reasoning-mcp | `8004` |
-| Postgres (pgvector) | `5435` |
-| open-websearch | `3002` |
+| Service | Port | Endpoint |
+|---------|------|----------|
+| Frontend UI | `3000` | `http://localhost:3000` |
+| Platform Gateway | `8000` | `http://localhost:8000/health` |
+| Java Backend | `8081` | `http://localhost:8081/api/v1/health` |
+| retrieval-mcp | `8002` | `http://localhost:8002/health` |
+| document-mcp | `8003` | `http://localhost:8003/health` |
+| reasoning-mcp | `8004` | `http://localhost:8004/health` |
+| SearXNG Metasearch | `3003` | `http://localhost:3003/` |
+| Postgres (pgvector) | `5435` | `localhost:5435` |
+| Redis Cache | `6379` | `localhost:6379` |
 
 ## Tests / CI
 
