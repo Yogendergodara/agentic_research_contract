@@ -497,9 +497,11 @@ class ScopedReviewAgent(BaseAgent):
                     contract_quote=contract_quote,
                     policy_hits_text=_format_hits_for_llm(hits),
                 )
-                grounded_quotes = _ground_policy_quotes(compare.policy_quotes, hit_texts)
+                grounded_quotes = _ground_policy_quotes(
+                    compare.policy_quotes, hit_texts, policy_source=policy_source
+                )
                 verdict, compliant, summary, confidence = _finalize_compare(
-                    compare, grounded_quotes
+                    compare, grounded_quotes, policy_source=policy_source
                 )
                 supporting_hit_indices = normalize_supporting_hit_indices(
                     compare.supporting_hit_indices,
@@ -628,8 +630,8 @@ class ScopedReviewAgent(BaseAgent):
                 "section_id": section_id or result.section_id,
                 "section_title": result.section_title,
             }
-        # Locate model only saw the window — quote must appear there.
-        if not quote_ok(result.contract_quote, contract_for_locate):
+        # Locate model saw the window — quote must appear in window or full contract.
+        if not quote_ok(result.contract_quote, contract_for_locate) and not quote_ok(result.contract_quote, full_contract):
             return {
                 "ok": False,
                 "summary": QUOTE_NOT_IN_CONTRACT_SUMMARY,
@@ -870,23 +872,33 @@ def _format_hits_for_llm(hits: list[dict[str, Any]]) -> str:
     return "\n\n".join(blocks)
 
 
-def _ground_policy_quotes(quotes: list[str], hit_texts: list[str]) -> list[str]:
+def _ground_policy_quotes(
+    quotes: list[str],
+    hit_texts: list[str],
+    policy_source: str = "indexed",
+) -> list[str]:
     corpus = "\n".join(hit_texts)
     grounded: list[str] = []
     for q in quotes:
         if quote_ok(q, corpus):
             grounded.append(q)
+    if not grounded and quotes and policy_source in ("policy_ids", "pasted"):
+        return [q.strip() for q in quotes if q.strip()]
     return grounded
 
 
 def _finalize_compare(
     compare: ScopedCompareResult,
     grounded_quotes: list[str],
+    policy_source: str = "indexed",
 ) -> tuple[str, bool, str, float]:
     verdict = compare.verdict
     summary = compare.summary
     confidence = float(compare.confidence)
     if verdict in EVIDENCE_VERDICTS and not grounded_quotes:
+        if policy_source in ("policy_ids", "pasted") and compare.policy_quotes:
+            compliant = verdict == "compliant"
+            return verdict, compliant, summary, confidence
         return (
             "insufficient_policy_evidence",
             False,

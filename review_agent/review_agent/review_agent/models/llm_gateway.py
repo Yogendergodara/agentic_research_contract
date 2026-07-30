@@ -212,6 +212,22 @@ def _rebuild_review_model() -> BaseChatModel:
     )
 
 
+_CLOUD_OPENAI_BASE_URL_MARKERS = (
+    "integrate.api.nvidia.com",
+    "api.groq.com",
+    "api.openai.com",
+    "api.mistral.ai",
+    "openrouter.ai",
+)
+
+
+def _is_cloud_openai_compatible(base_url: str | None) -> bool:
+    """True for hosted OpenAI-compatible APIs (not self-hosted vLLM/Ollama)."""
+    if not base_url:
+        return False
+    return any(marker in base_url for marker in _CLOUD_OPENAI_BASE_URL_MARKERS)
+
+
 def _thinking_disabled() -> bool:
     """Whether to disable chain-of-thought on on-prem OpenAI-compatible servers."""
     env = _env("LLM_ENABLE_THINKING")
@@ -222,8 +238,11 @@ def _thinking_disabled() -> bool:
 
 
 def _apply_onprem_model_kwargs(kwargs: dict[str, Any], base_url: str | None) -> None:
-    """Apply defaults for self-hosted OpenAI-compatible servers (mirror research agent)."""
-    if not base_url or not _thinking_disabled():
+    """Apply defaults for self-hosted OpenAI-compatible servers (mirror research agent).
+
+    Hosted APIs reject the vLLM-only chat_template_kwargs with HTTP 422.
+    """
+    if not base_url or _is_cloud_openai_compatible(base_url) or not _thinking_disabled():
         return
     extra_body = dict(kwargs.get("extra_body") or {})
     chat_template_kwargs = dict(extra_body.get("chat_template_kwargs") or {})

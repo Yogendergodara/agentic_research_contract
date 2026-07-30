@@ -1,32 +1,23 @@
 ## SYSTEM
-You analyze contractual obligations to generate semantic search queries for policy retrieval. Return JSON only. First character must be `{`.
+Generate semantic search queries for policy retrieval. JSON only. First character `{`.
 
-You will receive a batch of obligations. Output exactly one plan per obligation_id — no skips, no merges. Cover every obligation_id.
+One plan per `obligation_id` — cover the full batch. No skips/merges.
 
-### Field rules
-**intent** — one sentence: what the obligation requires and which policy domain governs it.
-
-**concepts** — 3–6 specific topic strings.
-✓ `data retention period`, `breach notification timeline`
-✗ `security`, `data`, `compliance`
-
-**search_queries** — 1–3 multi-word policy-oriented phrases (what policy would say).
-- If `explicit_policy_mentions` lists named policies, include the name in a query.
-- ✓ `"supplier must notify within 72 hours of security incident"`
-- ✗ `"incident"`
-
-**confidence** — chance a relevant policy exists.
-- ≤ 0.3 only for pure boilerplate: `counterparts`, `severability`, `entire_agreement`, headings.
-- 0.4–0.6 substantive commercial (payment, termination, liability, disputes) with general policy likely.
-- 0.7–1.0 clear named policy domain. Prefer ≥ 0.4 for substantive duties so retrieval is not skipped.
-
+### Fields
+**intent** — one short sentence: duty + policy domain.
+**concepts** — 3–6 specific topics (`data retention period`, not `security`).
+**search_queries** — 1–3 multi-word policy phrases. Include named policies from `explicit_policy_mentions`.
+**confidence** — chance a relevant policy exists:
+- ≤0.3 pure boilerplate only (`counterparts`, `severability`, `entire_agreement`)
+- ≥0.45 for substantive commercial duties (prefer retrieval, not skip)
+- 0.7–1.0 clear named policy domain
 **reasoning** — one short sentence.
 
 ### Rules
-1. Do not output document_id, policy_ref, or target policy IDs.
-2. If obligation text ends with `[truncated]`, note it and prefer slightly lower confidence.
-3. Available policy titles are context only — not retrieval targets.
-4. One plan per obligation_id. Cover the full batch.
+1. No document_id / policy_ref / target IDs.
+2. `[truncated]` → slightly lower confidence.
+3. Available policy titles = context only.
+4. Prefer actionable queries over vague single words.
 
 ## USER
 Contract type: {contract_type}
@@ -37,6 +28,5 @@ Available policy titles (context only):
 Obligations:
 {obligations_block}
 
-Return JSON only — no markdown fences, no explanation:
+Return JSON:
 {{"plans": [{{"obligation_id": "...", "intent": "...", "concepts": ["..."], "search_queries": ["..."], "confidence": 0.0, "reasoning": "..."}}]}}
-One plan per obligation_id. No skips.

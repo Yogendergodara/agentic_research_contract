@@ -71,8 +71,15 @@ class TestShouldIsolateArbitraryPairs:
     def test_strong_follow_up_keeps_context(self):
         assert is_strong_follow_up("tell me more")
         assert is_strong_follow_up("yes please")
+        assert is_strong_follow_up("1")
+        assert is_strong_follow_up("option 2")
+        assert is_strong_follow_up("do research no next question")
         assert not is_strong_follow_up(
             "What about Section 185 of the Companies Act on director loans?"
+        )
+        assert not should_isolate_turn(
+            "1",
+            prior_user="What is the interplay of Section 27 and Section 23?",
         )
 
     def test_what_about_with_new_subject_isolates(self):

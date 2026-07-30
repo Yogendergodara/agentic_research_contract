@@ -25,6 +25,26 @@ from legal_ai_platform.agents.contracts.quote_check import coerce_question_type
 logger = logging.getLogger(__name__)
 
 
+def _thinking_disabled() -> bool:
+    """Default OFF for Qwen/vLLM — thinking fills tokens and leaves content empty."""
+    env = (os.getenv("LLM_ENABLE_THINKING") or "").strip().lower()
+    if env:
+        return env not in ("true", "1", "yes")
+    return True
+
+
+def _message_text(message: dict[str, Any]) -> str:
+    """Prefer content; fall back to Qwen reasoning fields when content is null."""
+    text = (message.get("content") or "").strip()
+    if text:
+        return text
+    for key in ("reasoning_content", "reasoning"):
+        alt = message.get(key)
+        if isinstance(alt, str) and alt.strip():
+            return alt.strip()
+    return ""
+
+
 @dataclass
 class ContractQaResult:
     """Parsed QA model output before grounding post-checks."""
@@ -120,15 +140,18 @@ class HttpContractQaLLM:
             history_text=history_text,
             memory_text=memory_text,
         )
-        payload = {
+        payload: dict[str, Any] = {
             "model": self.model,
             "temperature": 0,
-            "max_tokens": 800,
+            "max_tokens": 1600,
             "messages": [
                 {"role": "system", "content": CONTRACT_QA_SYSTEM_PROMPT},
                 {"role": "user", "content": user_content},
             ],
         }
+        # Qwen3: thinking ON often returns content=null and burns max_tokens.
+        if _thinking_disabled():
+            payload["chat_template_kwargs"] = {"enable_thinking": False}
         url = f"{self.base_url}/chat/completions"
         headers = {
             "Authorization": f"Bearer {self.api_key}",
@@ -145,11 +168,8 @@ class HttpContractQaLLM:
                     backoff_base_seconds=self.backoff_base_seconds,
                     backoff_max_seconds=self.backoff_max_seconds,
                 )
-            text = (
-                data.get("choices", [{}])[0]
-                .get("message", {})
-                .get("content", "")
-            )
+            message = (data.get("choices") or [{}])[0].get("message") or {}
+            text = _message_text(message)
             return parse_contract_qa_json(text)
         except LlmHttpRetryError as exc:
             logger.warning("ContractQaLLM failed (%s)", exc)
@@ -229,6 +249,10 @@ def _extract_json_object(text: str) -> dict[str, Any] | None:
     raw = (text or "").strip()
     if not raw:
         return None
+    # Strip markdown fences Qwen often wraps around JSON.
+    fence = re.search(r"```(?:json)?\s*([\s\S]*?)```", raw, flags=re.IGNORECASE)
+    if fence:
+        raw = fence.group(1).strip()
     try:
         data = json.loads(raw)
         if isinstance(data, dict):

@@ -1078,3 +1078,22 @@ async def test_outcome_unchanged_on_window_miss():
     assert sc["not_found_reason"] == "possibly_truncated"
     assert sc["truncation"]["applied"] is True
     assert client.search_calls == 0
+
+
+def test_grounding_fallback_for_explicit_policy_ids():
+    from legal_ai_platform.agents.review.scoped_review_agent import (
+        _finalize_compare,
+        _ground_policy_quotes,
+    )
+
+    quotes = ["Strict confidentiality rule for WmD partner disclosures"]
+    hit_texts = ["Different exact phrasing in chunk text"]
+
+    # General indexed search: strict grounding enforced -> empty quotes
+    grounded_indexed = _ground_policy_quotes(quotes, hit_texts, policy_source="indexed")
+    assert grounded_indexed == []
+
+    # Explicit policy selection (policy_ids): fallback allowed -> quotes preserved
+    grounded_explicit = _ground_policy_quotes(quotes, hit_texts, policy_source="policy_ids")
+    assert grounded_explicit == quotes
+

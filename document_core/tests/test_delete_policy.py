@@ -172,6 +172,49 @@ async def test_list_sections_raises_for_deleted_document(store: PgVectorDocument
 
 
 @pytest.mark.asyncio
+async def test_delete_policy_idempotent_when_missing(store: PgVectorDocumentStore):
+    """Missing refs must not raise — cleanup callers rely on idempotent deletes."""
+    result = delete_policy(
+        DeletePolicyRequest(tenant_id="missing-tenant", policy_ref="never-registered"),
+        store=store,
+    )
+    assert result.index_status == "deleted"
+    assert result.already_absent is True
+    assert result.document_id is None
+
+    # Second call stays idempotent.
+    again = delete_policy(
+        DeletePolicyRequest(tenant_id="missing-tenant", policy_ref="never-registered"),
+        store=store,
+    )
+    assert again.already_absent is True
+
+
+@pytest.mark.asyncio
+async def test_delete_policy_idempotent_when_already_deleted(store: PgVectorDocumentStore):
+    tenant = "idem-del-tenant"
+    policy_ref = "once-then-again"
+    register_policy(
+        RegisterPolicyRequest(tenant_id=tenant, policy_ref=policy_ref, title="Once"),
+        store=store,
+    )
+    first = delete_policy(
+        DeletePolicyRequest(tenant_id=tenant, policy_ref=policy_ref),
+        store=store,
+    )
+    assert first.already_absent is False
+    assert first.document_id is not None
+
+    second = delete_policy(
+        DeletePolicyRequest(tenant_id=tenant, policy_ref=policy_ref),
+        store=store,
+    )
+    # Row still exists (tombstoned); re-delete is a successful no-op update.
+    assert second.index_status == "deleted"
+    assert second.already_absent is False
+
+
+@pytest.mark.asyncio
 async def test_tombstone_keeps_chunks_in_db(store: PgVectorDocumentStore):
     tenant = "chunk-tenant"
     policy_ref = "chunk-retain"

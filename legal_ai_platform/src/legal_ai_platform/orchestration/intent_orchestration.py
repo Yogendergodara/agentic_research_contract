@@ -34,6 +34,14 @@ from legal_ai_platform.observability.events import (
 from legal_ai_platform.observability.hooks import HookRegistry
 from legal_ai_platform.orchestration.registry import AgentRegistry
 from legal_ai_platform.response.strategy_selector import ResponseStrategySelector
+from legal_ai_platform.session.service import SessionService
+from legal_ai_platform.session.v1_contract_reuse import (
+    is_contract_clause_qa_query,
+    is_doc_deictic_query,
+    is_session_contract_followup,
+    is_whole_doc_summary_query,
+    prepare_reuse_context,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -185,6 +193,116 @@ def _apply_summarization_override(
     return intent_result, routing_result
 
 
+def _apply_contract_reuse_routing(
+    query: str,
+    ctx: dict[str, Any],
+    intent_result: IntentResult,
+    routing_result: RoutingResult,
+) -> tuple[IntentResult, RoutingResult]:
+    """Route session-backed contract Q&A to Case 1; keep whole-doc asks on summary.
+
+    Production rule: when a session holds contract text and the follow-up refers
+    to that document, never leave the user on Research / OUT_OF_SCOPE solely
+    because the word "contract" is a legal signal.
+    """
+    if not ctx.get("has_session_contract") and not ctx.get("session_contract_text"):
+        return intent_result, routing_result
+
+    if not is_session_contract_followup(query):
+        return intent_result, routing_result
+
+    # Whole-document summary / "explain the contract" → SummaryAgent with reused text.
+    if is_whole_doc_summary_query(query) and not is_contract_clause_qa_query(query):
+        intent = IntentResult(
+            primary_intent=UserIntent.DOC_PARSING,
+            secondary_intents=[],
+            confidence=0.95,
+            reasoning="Orchestration gate: session contract whole-doc summary",
+            requires_upload=False,
+            requires_web_retrieval=False,
+            agent_required=UserIntent.DOC_PARSING,
+        )
+        route = RoutingResult(
+            decision=RoutingDecision.DOC_PARSING_AGENT,
+            agent_name="summary",
+            web_retrieval_enabled=False,
+            guardrails_level="minimal",
+            timeout_seconds=30,
+            reason="Orchestration gate: reused session contract summary",
+        )
+        return intent, route
+
+    # Clause / definition / obligation Qs → Review Case 1 (contract_qa).
+    # Also catch RESEARCH / OUT_OF_SCOPE / CLARIFY when deixis points at the doc.
+    if is_contract_clause_qa_query(query) or (
+        is_doc_deictic_query(query)
+        and routing_result.decision
+        in (
+            RoutingDecision.CLARIFY_USER,
+            RoutingDecision.DOC_PARSING_AGENT,
+            RoutingDecision.RESEARCH_AGENT,
+            RoutingDecision.OUT_OF_SCOPE,
+        )
+    ):
+        intent = IntentResult(
+            primary_intent=UserIntent.CONTRACT_REVIEW,
+            secondary_intents=[],
+            confidence=0.93,
+            reasoning="Orchestration gate: session contract clause QA → Case 1",
+            requires_upload=False,
+            requires_web_retrieval=False,
+            agent_required=UserIntent.CONTRACT_REVIEW,
+        )
+        route = RoutingResult(
+            decision=RoutingDecision.CONTRACT_REVIEW_AGENT,
+            agent_name="review",
+            web_retrieval_enabled=False,
+            guardrails_level="standard",
+            timeout_seconds=60,
+            reason="Orchestration gate: reused session contract → contract_qa",
+        )
+        logger.info(
+            "route_case1_reuse session_id=%s query=%r",
+            ctx.get("session_id"),
+            (query or "")[:120],
+        )
+        return intent, route
+
+    return intent_result, routing_result
+
+
+def _divert_oos_research_when_session_contract(
+    query: str,
+    *,
+    has_session_contract: bool,
+    routing_result: RoutingResult,
+) -> RoutingResult | None:
+    """If OUT_OF_SCOPE would become Research via legal-signal, keep doc follow-ups on summary.
+
+    Returns a replacement RoutingResult, or None to keep the caller's Research divert.
+    """
+    if not has_session_contract:
+        return None
+    if not is_session_contract_followup(query):
+        return None
+    if is_whole_doc_summary_query(query) and not is_contract_clause_qa_query(query):
+        return RoutingResult(
+            decision=RoutingDecision.DOC_PARSING_AGENT,
+            agent_name="summary",
+            web_retrieval_enabled=False,
+            guardrails_level="minimal",
+            timeout_seconds=30,
+            reason="Session contract follow-up — summary instead of research OOS divert",
+        )
+    return RoutingResult(
+        decision=RoutingDecision.CONTRACT_REVIEW_AGENT,
+        agent_name="review",
+        web_retrieval_enabled=False,
+        guardrails_level="standard",
+        timeout_seconds=60,
+        reason="Session contract follow-up — contract_qa instead of research OOS divert",
+    )
+
 def build_agent_request(
     *,
     query: str,
@@ -201,6 +319,8 @@ def build_agent_request(
     resolved_entity: dict[str, Any] | None = None,
     uploaded_files: list[Any] | None = None,
     auth_token: str | None = None,
+    session_contract_text: str | None = None,
+    session_state: Any | None = None,
 ) -> AgentRequest:
     """Bridge routing output to the existing AgentRequest model."""
     mode = (
@@ -216,38 +336,25 @@ def build_agent_request(
         "timeout_seconds": routing_result.timeout_seconds,
         "original_query": original_query or query,
         "resolved_entity": resolved_entity,
-        "uploaded_file": bool(uploaded_files),
+        "uploaded_file": bool(uploaded_files) or bool(session_contract_text),
     }
-    # Thread the already-validated inbound bearer token into the research agent's
-    # context. retrieval-mcp requires AUTH_REQUIRED=true, and the research graph
-    # authenticates its /tools/search + /tools/fetch calls via
-    # configurable["auth_token"] -> retrieval_bridge.set_request_context (in the
-    # load_memory node). This v1 path builds a fresh AgentRequest and previously
-    # dropped the token, so EVERY research retrieval call 401'd -> zero sources ->
-    # LLM-only answers and the "schedule not retrieved" guardrail.
-    #
-    # Must be passed EXPLICITLY: set_outbound_auth_token()'s contextvar does NOT
-    # survive into the StreamingResponse body iteration (Starlette iterates the
-    # body in a different context than the request handler), so get_outbound_auth_token()
-    # reads None there. get_outbound_auth_token() is only a fallback for the
-    # non-streaming /query call chain where the contextvar is still in scope.
     from legal_ai_platform.mcp.auth_context import get_outbound_auth_token
 
     effective_auth_token = auth_token or get_outbound_auth_token()
     if effective_auth_token:
         context["auth_token"] = effective_auth_token
-    uploaded_text = _extract_uploaded_text(uploaded_files)
+    uploaded_text = _extract_uploaded_text(uploaded_files) or (
+        (session_contract_text or "").strip() or None
+    )
     if uploaded_text:
         context["content"] = uploaded_text
         context["source_type"] = "uploaded_document"
-        # Prefer document_id when the client already indexed the file.
         for item in uploaded_files or []:
             if isinstance(item, dict) and item.get("document_id"):
                 context["document_id"] = str(item["document_id"])
                 break
 
-    # Review-lane agents (ReviewAgent, ReviewRouter, ContractAgent) read
-    # contract_text/contract_document_id, not content/document_id.
+    # Review-lane agents read contract_text/contract_document_id.
     if routing_result.decision == RoutingDecision.CONTRACT_REVIEW_AGENT:
         if uploaded_text:
             context["contract_text"] = uploaded_text
@@ -256,10 +363,20 @@ def build_agent_request(
                 context["contract_document_id"] = str(item["document_id"])
                 break
 
+    # Attach platform session matter so ReviewRouter / ContractAgent can resolve text.
+    if session_state is not None:
+        try:
+            context["session"] = session_state.to_context_dict()
+        except Exception:  # noqa: BLE001
+            pass
+
     return AgentRequest(
         query=query,
         session_id=session_id,
         tenant_id=tenant_id,
+        contract_text=uploaded_text
+        if routing_result.decision == RoutingDecision.CONTRACT_REVIEW_AGENT
+        else None,
         mode=mode,
         context=context,
         conversation_history=conversation_history,
@@ -282,6 +399,10 @@ class OrchestrationFlow:
         strategy_selector: ResponseStrategySelector | None = None,
         entity_resolution: EntityResolutionService | None = None,
         retrieval_client: Any | None = None,
+        session_service: SessionService | None = None,
+        *,
+        v1_session_contract_reuse_enabled: bool = True,
+        v1_session_contract_max_chars: int = 80_000,
     ) -> None:
         self._llm_client = llm_client
         self.intent_classifier = IntentClassifier(llm_client)
@@ -293,6 +414,37 @@ class OrchestrationFlow:
         self.strategy_selector = strategy_selector or ResponseStrategySelector()
         self.entity_resolution = entity_resolution or EntityResolutionService()
         self._retrieval_client = retrieval_client
+        self._session_service = session_service
+        self._v1_session_contract_reuse_enabled = v1_session_contract_reuse_enabled
+        self._v1_session_contract_max_chars = v1_session_contract_max_chars
+
+    def _bootstrap_contract_reuse(
+        self,
+        *,
+        query: str,
+        session_id: str,
+        tenant_id: str | None,
+        uploaded_files: list[Any] | None,
+        ctx: dict[str, Any],
+    ) -> dict[str, Any]:
+        uploaded_text = _extract_uploaded_text(uploaded_files)
+        reuse = prepare_reuse_context(
+            enabled=self._v1_session_contract_reuse_enabled,
+            session_service=self._session_service,
+            session_id=session_id,
+            tenant_id=tenant_id,
+            query=query,
+            uploaded_files=uploaded_files,
+            uploaded_text=uploaded_text,
+            max_chars=self._v1_session_contract_max_chars,
+        )
+        ctx["has_session_contract"] = reuse["has_session_contract"]
+        ctx["session_contract_text"] = reuse["session_contract_text"]
+        ctx["reused_contract"] = reuse["reused_contract"]
+        ctx["effective_uploaded_file"] = reuse["effective_uploaded_file"]
+        if reuse["effective_uploaded_file"]:
+            ctx["uploaded_file"] = True
+        return reuse
 
     async def _resolve_entity(self, query: str) -> dict[str, Any] | None:
         resolved = await self.entity_resolution.resolve(
@@ -321,6 +473,14 @@ class OrchestrationFlow:
         ctx.setdefault("uploaded_file", uploaded_files is not None and len(uploaded_files) > 0)
         ctx.setdefault("research_type", research_type)
 
+        reuse = self._bootstrap_contract_reuse(
+            query=query,
+            session_id=session_id,
+            tenant_id=tenant_id,
+            uploaded_files=uploaded_files,
+            ctx=ctx,
+        )
+
         # Context pipeline: aggregate history → rewrite follow-ups
         history = conversation_history or []
         # A new file upload is a new task — never rewrite "summarize this" into
@@ -336,7 +496,11 @@ class OrchestrationFlow:
             )
             effective_query = query
         else:
-            context_summary = self.context_manager.process(query, history)
+            context_summary = self.context_manager.process(
+                query,
+                history,
+                has_session_contract=bool(reuse.get("has_session_contract")),
+            )
             effective_query = await self.query_rewriter.rewrite(query, context_summary)
         ctx["is_follow_up"] = context_summary.is_follow_up
         ctx["original_query"] = query
@@ -365,12 +529,14 @@ class OrchestrationFlow:
 
         logger.info(
             "context_pipeline session_id=%s history_received=%d history_used=%d "
-            "is_follow_up=%s uploaded_files=%s original_query=%r effective_query=%r",
+            "is_follow_up=%s uploaded_files=%s has_session_contract=%s "
+            "original_query=%r effective_query=%r",
             session_id,
             len(history),
             len(context_summary.recent_messages),
             context_summary.is_follow_up,
             bool(uploaded_files),
+            bool(reuse.get("has_session_contract")),
             (query or "")[:120],
             (effective_query or "")[:120],
         )
@@ -431,6 +597,12 @@ class OrchestrationFlow:
             intent_result,
             routing_result,
         )
+        intent_result, routing_result = _apply_contract_reuse_routing(
+            effective_query,
+            ctx,
+            intent_result,
+            routing_result,
+        )
 
         # Select response strategy based on intent + context
         response_config = self.strategy_selector.select(
@@ -453,6 +625,8 @@ class OrchestrationFlow:
             original_query=query,
             resolved_entity=resolved_entity,
             auth_token=auth_token,
+            session_contract_text=reuse.get("session_contract_text"),
+            session_state=reuse.get("session_state"),
         )
 
         self.hooks.emit(
@@ -500,6 +674,14 @@ class OrchestrationFlow:
             "timestamp_ms": int(time.time() * 1000),
         }
 
+        reuse = self._bootstrap_contract_reuse(
+            query=query,
+            session_id=session_id,
+            tenant_id=tenant_id,
+            uploaded_files=uploaded_files,
+            ctx=ctx,
+        )
+
         # Context pipeline: aggregate history → rewrite follow-ups
         history = conversation_history or []
         # A new file upload is a new task — never rewrite "summarize this" into
@@ -514,7 +696,11 @@ class OrchestrationFlow:
             )
             effective_query = query
         else:
-            context_summary = self.context_manager.process(query, history)
+            context_summary = self.context_manager.process(
+                query,
+                history,
+                has_session_contract=bool(reuse.get("has_session_contract")),
+            )
             effective_query = await self.query_rewriter.rewrite(query, context_summary)
         ctx["is_follow_up"] = context_summary.is_follow_up
         ctx["original_query"] = query
@@ -541,12 +727,14 @@ class OrchestrationFlow:
 
         logger.info(
             "context_pipeline session_id=%s history_received=%d history_used=%d "
-            "is_follow_up=%s uploaded_files=%s original_query=%r effective_query=%r",
+            "is_follow_up=%s uploaded_files=%s has_session_contract=%s "
+            "original_query=%r effective_query=%r",
             session_id,
             len(history),
             len(context_summary.recent_messages),
             context_summary.is_follow_up,
             bool(uploaded_files),
+            bool(reuse.get("has_session_contract")),
             (query or "")[:120],
             (effective_query or "")[:120],
         )
@@ -628,6 +816,12 @@ class OrchestrationFlow:
                 intent_result,
                 routing_result,
             )
+            intent_result, routing_result = _apply_contract_reuse_routing(
+                effective_query,
+                ctx,
+                intent_result,
+                routing_result,
+            )
 
             # Select response strategy
             response_config = self.strategy_selector.select(
@@ -665,7 +859,19 @@ class OrchestrationFlow:
                 # If the query contains legal vocabulary, attempt research rather
                 # than refusing — the system should flag uncertainty in the answer,
                 # not gate the user entirely (detect-don't-gate).
-                if _query_has_legal_signal(query):
+                # Exception: session already holds a contract and the user is
+                # asking about that document — never divert to Research (Art. 372 bug).
+                diverted = _divert_oos_research_when_session_contract(
+                    query,
+                    has_session_contract=bool(
+                        reuse.get("has_session_contract")
+                        or reuse.get("session_contract_text")
+                    ),
+                    routing_result=routing_result,
+                )
+                if diverted is not None:
+                    routing_result = diverted
+                elif _query_has_legal_signal(query):
                     routing_result = RoutingResult(
                         decision=RoutingDecision.RESEARCH_AGENT,
                         agent_name="research",
@@ -694,6 +900,7 @@ class OrchestrationFlow:
             if (
                 routing_result.decision == RoutingDecision.DOC_PARSING_AGENT
                 and _file_upload_missing_text(uploaded_files)
+                and not reuse.get("session_contract_text")
             ):
                 status = "error"
                 yield {"content": _EMPTY_DOCUMENT_TEXT_MESSAGE}
@@ -723,6 +930,8 @@ class OrchestrationFlow:
                 resolved_entity=resolved_entity,
                 uploaded_files=uploaded_files,
                 auth_token=auth_token,
+                session_contract_text=reuse.get("session_contract_text"),
+                session_state=reuse.get("session_state"),
             )
 
             execute_sse = getattr(agent, "execute_sse_stream", None)
@@ -788,6 +997,8 @@ class OrchestrationFlow:
         original_query: str | None = None,
         resolved_entity: dict[str, Any] | None = None,
         auth_token: str | None = None,
+        session_contract_text: str | None = None,
+        session_state: Any | None = None,
     ) -> dict[str, Any]:
         """Execute routing decision and return v1 response dict."""
         elapsed_ms = lambda: int((time.time() - start_time) * 1000)
@@ -809,7 +1020,14 @@ class OrchestrationFlow:
             }
 
         if routing_result.decision == RoutingDecision.OUT_OF_SCOPE:
-            if _query_has_legal_signal(query):
+            diverted = _divert_oos_research_when_session_contract(
+                query,
+                has_session_contract=bool((session_contract_text or "").strip()),
+                routing_result=routing_result,
+            )
+            if diverted is not None:
+                routing_result = diverted
+            elif _query_has_legal_signal(query):
                 routing_result = RoutingResult(
                     decision=RoutingDecision.RESEARCH_AGENT,
                     agent_name="research",
@@ -844,6 +1062,7 @@ class OrchestrationFlow:
         if (
             routing_result.decision == RoutingDecision.DOC_PARSING_AGENT
             and _file_upload_missing_text(uploaded_files)
+            and not (session_contract_text or "").strip()
         ):
             return {
                 "status": "error",
@@ -869,6 +1088,8 @@ class OrchestrationFlow:
             resolved_entity=resolved_entity,
             uploaded_files=uploaded_files,
             auth_token=auth_token,
+            session_contract_text=session_contract_text,
+            session_state=session_state,
         )
 
         try:

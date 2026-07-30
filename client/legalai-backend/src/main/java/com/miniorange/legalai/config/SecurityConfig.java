@@ -1,9 +1,14 @@
 package com.miniorange.legalai.config;
 
 import java.util.List;
+
 import jakarta.servlet.DispatcherType;
+import jakarta.servlet.http.HttpServletResponse;
+
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.MediaType;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.config.annotation.authentication.configuration.AuthenticationConfiguration;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
@@ -16,6 +21,7 @@ import org.springframework.security.web.authentication.UsernamePasswordAuthentic
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
+
 import com.miniorange.legalai.security.JwtAuthFilter;
 
 @Configuration
@@ -34,20 +40,38 @@ public class SecurityConfig {
             .csrf(csrf -> csrf.disable())
             .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
             .authorizeHttpRequests(auth -> auth
-                .dispatcherTypeMatchers(DispatcherType.ASYNC).permitAll()
-                .requestMatchers("/auth/login", "/auth/register", "/auth/logout").permitAll()
+                // ASYNC = SSE; ERROR/FORWARD = Spring Boot /error dispatch (otherwise → 403)
+                .dispatcherTypeMatchers(
+                        DispatcherType.ASYNC,
+                        DispatcherType.ERROR,
+                        DispatcherType.FORWARD)
+                    .permitAll()
+                // CORS preflight (browser OPTIONS before POST /auth/login)
+                .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
+                .requestMatchers("/error").permitAll()
+                // Public auth — match servlet path AND full path if context-path is visible to matchers
+                .requestMatchers(
+                        "/auth/login",
+                        "/auth/register",
+                        "/auth/logout",
+                        "/api/v1/auth/login",
+                        "/api/v1/auth/register",
+                        "/api/v1/auth/logout")
+                    .permitAll()
                 .requestMatchers("/chat/stream").permitAll()
                 .requestMatchers("/chat/share/**").permitAll()
                 .requestMatchers("/health").permitAll()
-                // Browser error reports — errors can occur before login; rate-limited in controller
                 .requestMatchers("/client-errors").permitAll()
-                // OAuth callbacks arrive as browser redirects — no JWT present
                 .requestMatchers("/oauth/callback/**").permitAll()
-                // Webhooks are validated by HMAC/provider token, not JWT
                 .requestMatchers("/webhooks/**").permitAll()
-                // Logo served as public asset — loaded by <img> tags cross-origin
                 .requestMatchers("/organization/logo/**").permitAll()
                 .anyRequest().authenticated())
+            // Anonymous on protected routes → 401 (not opaque 403 Access Denied)
+            .exceptionHandling(ex -> ex.authenticationEntryPoint((request, response, authException) -> {
+                response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+                response.setContentType(MediaType.APPLICATION_JSON_VALUE);
+                response.getWriter().write("{\"status\":401,\"message\":\"Unauthorized\"}");
+            }))
             .addFilterBefore(jwtAuthFilter, UsernamePasswordAuthenticationFilter.class)
             .build();
     }
@@ -56,13 +80,9 @@ public class SecurityConfig {
     public CorsConfigurationSource corsConfigurationSource() {
         CorsConfiguration config = new CorsConfiguration();
         config.setAllowedOrigins(List.of(
-                // nginx is the single entrypoint now (see infra/nginx/nginx.conf) —
-                // the browser's Origin header is https://localhost even for same-
-                // origin requests (Spring's CORS filter checks Origin regardless
-                // of same-origin-ness, so it must still be allowlisted explicitly).
                 "https://localhost",
-                // Local frontend dev servers (running outside Docker), unaffected
-                // by the nginx/TLS setup used for the containerized stack.
+                "http://localhost:3000",
+                "http://127.0.0.1:3000",
                 "http://localhost:5173",
                 "http://127.0.0.1:5173"));
         config.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));

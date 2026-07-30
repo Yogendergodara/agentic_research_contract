@@ -37,8 +37,11 @@ class DeletePolicyRequest(BaseModel):
 class DeletePolicyResult(BaseModel):
     tenant_id: str
     policy_ref: str
-    document_id: UUID
-    index_status: Literal["deleted"]
+    # None when the ref was already gone (idempotent delete).
+    document_id: UUID | None = None
+    index_status: Literal["deleted"] = "deleted"
+    # True when no registry row existed — safe no-op for cleanup callers.
+    already_absent: bool = False
 
 
 class GetPolicyByRefRequest(BaseModel):

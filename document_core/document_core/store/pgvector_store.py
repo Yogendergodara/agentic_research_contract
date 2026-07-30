@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import time
 from typing import Any, Literal
 from uuid import UUID
@@ -566,10 +567,17 @@ class PgVectorDocumentStore:
         if embeddings_available():
             vectors = embed_documents([profile_text])
             if vectors is None:
-                raise RuntimeError(
-                    "catalog embedding service returned None; refusing catalog upsert "
-                    f"for tenant={tenant_id} document_id={document_id}"
+                # Embedding service failed transiently — store catalog entry without
+                # a vector rather than crashing the whole indexing generation.
+                # Keyword-based catalog search still works; semantic catalog search
+                # will resume on the next re-index when embeddings are available.
+                logger.warning(
+                    "catalog embedding returned None for tenant=%s document_id=%s; "
+                    "storing catalog entry without embedding vector",
+                    tenant_id,
+                    document_id,
                 )
+                vectors = []
             if vectors:
                 embedding_literal = _vector_literal(vectors[0])
         conn.execute(
@@ -635,7 +643,7 @@ class PgVectorDocumentStore:
         t_embed = time.perf_counter()
         query_vec = embed_query(request.query) if use_hybrid else None
         embed_ms = (time.perf_counter() - t_embed) * 1000.0 if use_hybrid else 0.0
-        if query_vec:
+        if query_vec and _is_valid_query_vector(query_vec):
             params["vec"] = _vector_literal(query_vec)
             params["alpha"] = self._hybrid_alpha
             sql = f"""
@@ -690,6 +698,8 @@ class PgVectorDocumentStore:
             rows = conn.execute(text(sql), params).mappings()
             for row in rows:
                 score = float(row["score"] or 0.0)
+                if not math.isfinite(score):
+                    score = 0.0
                 if score <= 0 and not query_vec:
                     continue
                 hits.append(
@@ -1302,7 +1312,7 @@ class PgVectorDocumentStore:
             t_embed = time.perf_counter()
             query_vec = embed_query(request.query)
             embed_ms = (time.perf_counter() - t_embed) * 1000.0
-            if query_vec:
+            if query_vec and _is_valid_query_vector(query_vec):
                 t_sql = time.perf_counter()
                 scored = self._search_hybrid(request, document_ids, query_vec)
                 _log_search_timing(
@@ -1389,6 +1399,7 @@ class PgVectorDocumentStore:
             WHERE tenant_id = :tenant_id
               AND chunk_role = 'child'
               AND index_generation = :index_generation
+              AND embedding IS NOT NULL
               AND EXISTS (
                 SELECT 1 FROM policy_document_versions pdv
                 WHERE pdv.tenant_id = document_chunks.tenant_id
@@ -1416,12 +1427,23 @@ class PgVectorDocumentStore:
             rows = conn.execute(text(sql), params).mappings()
             for row in rows:
                 child = _chunk_from_row(row)
-                scored.append((float(row["combined_score"]), child))
+                score = float(row["combined_score"] or 0.0)
+                if not math.isfinite(score):
+                    score = 0.0
+                scored.append((score, child))
         return scored
 
 
 def _vector_literal(vec: list[float]) -> str:
     return "[" + ",".join(f"{v:.8f}" for v in vec) + "]"
+
+
+def _is_valid_query_vector(vec: list[float] | None) -> bool:
+    if not vec or not isinstance(vec, (list, tuple)):
+        return False
+    if not all(math.isfinite(float(v)) for v in vec):
+        return False
+    return sum(float(v) * float(v) for v in vec) > 1e-12
 
 
 def _child_matches_filters(child: IndexedChunk, request: SearchRequest) -> bool:

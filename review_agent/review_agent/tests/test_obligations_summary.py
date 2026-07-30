@@ -156,11 +156,12 @@ def test_report_obligations_section_after_findings():
         ],
     )
     md = render_markdown_report(report, artifact=artifact)
-    findings_pos = md.index("## Findings")
-    obligations_pos = md.index("## Key contract obligations")
-    ops_pos = md.index("## Appendix: Pipeline operations")
-    assert findings_pos < obligations_pos < ops_pos
+    findings_pos = md.index("## 2. Findings")
+    obligations_pos = md.index("### Key contract obligations")
+    assert findings_pos < obligations_pos
     assert "Vendor shall indemnify Client." in md
+    assert "## 5. Pipeline / Reliability Appendix" not in md
+    assert "## 5. Final Disclaimer" in md
 
 
 def test_linked_finding_ids_from_metadata():

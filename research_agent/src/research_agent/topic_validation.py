@@ -37,6 +37,30 @@ _CONTINUATION_SIGNALS = re.compile(
     re.IGNORECASE,
 )
 
+# Document deixis when a session already holds uploaded contract text.
+# Keep aligned with legal_ai_platform.session.v1_contract_reuse (explicit typos only).
+_DOC_DET = r"(?:this|the|his|her|that|our|my|said|hihs|hsi|ths|htis)"
+_DOC_NOUN = (
+    r"(?:contract|conrtact|contrcat|contrat|agreements?|agrement|agreemnt|"
+    r"nda|msa|sow|document|pdf|file|attachment)"
+)
+_DOC_DEICTIC_FOLLOWUP_RE = re.compile(
+    rf"\b("
+    rf"{_DOC_DET}\s+{_DOC_NOUN}|"
+    rf"under\s+{_DOC_DET}\s+(?:agreement|contract|nda|conrtact)|"
+    rf"in\s+{_DOC_DET}\s+(?:agreement|contract|nda|conrtact)|"
+    rf"attached|uploaded|"
+    rf"explain\s+(?:me\s+)?(?:about\s+)?{_DOC_DET}\s+{_DOC_NOUN}|"
+    rf"explain\s+{_DOC_NOUN}"
+    rf")\b",
+    re.IGNORECASE,
+)
+
+
+def is_document_deictic_followup(query: str) -> bool:
+    """True when the query refers to a previously uploaded agreement/document."""
+    return bool(_DOC_DEICTIC_FOLLOWUP_RE.search(query or ""))
+
 # "what about X" often introduces a NEW subject; treat as weak unless short.
 _WEAK_WHAT_ABOUT_RE = re.compile(r"\bwhat about\b", re.IGNORECASE)
 
@@ -45,8 +69,22 @@ _STRONG_FOLLOW_UP_RE = re.compile(
     r"yes(?:\s+please)?|yep|yeah|sure|ok|okay|please|go (?:on|ahead)|continue|"
     r"tell me more|elaborate|more detail|in detail|expand(?:\s+on\s+that)?|"
     r"explain (?:that|this|more)|same (?:topic|question)|"
-    r"and\?|then\?|so\?|what else\?|what next\?"
+    r"and\?|then\?|so\?|what else\?|what next\?|"
+    # Direction picker / proceed after suggest_directions
+    r"(?:option|angle|choice|number)\s*[#:]?\s*[1-4]|"
+    r"[1-4](?:\s*[\.\)\:])?|"
+    r"go\s+with\s+(?:the\s+)?(?:first|second|third|fourth|option\s*[1-4]|angle\s*[1-4])|"
+    r"(?:do|start|begin|run)\s+(?:the\s+)?research|"
+    r"research\s+(?:this|that|it|now)|"
+    r"no\s+next\s+question|"
+    r"proceed(?:\s+with\s+research)?"
     r")\s*[.!]?\s*$",
+    re.IGNORECASE,
+)
+
+# Bare "1" / "2." / "option 3" selections from the direction picker.
+_DIRECTION_SELECT_RE = re.compile(
+    r"^\s*(?:(?:option|angle|choice|number)\s*[#:]?\s*)?([1-4])(?:\s*[\.\)\:])?\s*$",
     re.IGNORECASE,
 )
 
@@ -177,6 +215,25 @@ def has_continuation_signals(query: str) -> bool:
     return bool(_CONTINUATION_SIGNALS.search(query or ""))
 
 
+def is_direction_selection(query: str) -> bool:
+    """True when the user is picking a numbered research angle (1–4)."""
+    return bool(_DIRECTION_SELECT_RE.match((query or "").strip()))
+
+
+def parse_direction_selection_index(query: str) -> int | None:
+    """Return 0-based direction index when query is a picker selection, else None."""
+    match = _DIRECTION_SELECT_RE.match((query or "").strip())
+    if not match:
+        return None
+    try:
+        n = int(match.group(1))
+    except (TypeError, ValueError):
+        return None
+    if 1 <= n <= 4:
+        return n - 1
+    return None
+
+
 def is_strong_follow_up(query: str) -> bool:
     """True only when the query is clearly continuing the prior exchange.
 
@@ -186,9 +243,20 @@ def is_strong_follow_up(query: str) -> bool:
     text = (query or "").strip()
     if not text:
         return False
+    if is_direction_selection(text):
+        return True
     if _STRONG_FOLLOW_UP_RE.match(text):
         return True
     word_count = len(text.split())
+    # "do research" / "start research now" after direction picker
+    if word_count <= 12 and re.search(
+        r"\b(?:do|start|begin|run)\s+(?:the\s+)?research\b|"
+        r"\bresearch\s+(?:this|that|it|now)\b|"
+        r"\bno\s+next\s+question\b",
+        text,
+        re.IGNORECASE,
+    ):
+        return True
     # Short pronoun-heavy follow-ups ("what about that?", "and this clause?")
     if word_count <= 8 and _CONTINUATION_SIGNALS.search(text):
         if not _SECTION_ACT_RE.search(text) and not _NAMED_CODE_QUERY_RE.search(text):
@@ -241,16 +309,26 @@ def should_isolate_turn(
     prior_user: str = "",
     topic_lock: str = "",
     reset_pending: bool = False,
+    has_session_contract: bool = False,
 ) -> bool:
     """Unified isolation decision — isolate unless proven strong follow-up.
 
     Default when prior context exists: isolate. Only clear follow-ups
     (affirmatives, short expand requests, pronoun+short without a new subject)
     keep context. Arbitrary new topic pairs must never bleed.
+
+    When ``has_session_contract`` is True and the query is document-deictic
+    ("this agreement", "under this NDA", …), do **not** isolate — the user is
+    continuing work on the uploaded contract.
     """
+    if has_session_contract and is_document_deictic_followup(latest):
+        return False
     if reset_pending or is_topic_change_signal(latest) or is_self_contained_new_topic(latest):
         return True
     if is_strong_follow_up(latest):
+        # Direction picker ("1", "option 2") has no topical tokens — never treat as disjoint.
+        if is_direction_selection(latest):
+            return False
         # Still isolate if the "follow-up" is actually disjoint from prior topic
         if prior_user and topics_are_disjoint(latest, prior_user):
             return True

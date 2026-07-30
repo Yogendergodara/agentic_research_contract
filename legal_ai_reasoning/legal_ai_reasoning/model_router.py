@@ -3,6 +3,10 @@ Maps abstract tiers to provider-specific model names.
 When switching providers, only this mapping changes.
 """
 
+from __future__ import annotations
+
+import os
+
 TIER_MODEL_MAP: dict[str, dict[str, str]] = {
     "groq": {
         "fast": "llama-3.1-8b-instant",
@@ -15,10 +19,10 @@ TIER_MODEL_MAP: dict[str, dict[str, str]] = {
         "complex": "mistral-large-latest",
     },
     "vllm_selfhosted": {
-        # Nemotron gateway serves a single model id for all tiers.
-        "fast": "nvidia/nemotron-3-nano",
-        "medium": "nvidia/nemotron-3-nano",
-        "complex": "nvidia/nemotron-3-nano",
+        # OpenAI-compatible gateway (Qwen / Nemotron / etc.). Override via VLLM_MODEL.
+        "fast": "qwen3.6-27b",
+        "medium": "qwen3.6-27b",
+        "complex": "qwen3.6-27b",
     },
 }
 
@@ -29,6 +33,10 @@ def resolve_model_name(tier: str, provider: str) -> str:
     provider: value of LLM_PROVIDER env var
     Raises ValueError if tier or provider unknown — do NOT silently default.
     """
+    override = (os.getenv("VLLM_MODEL") or "").strip()
+    if provider == "vllm_selfhosted" and override:
+        return override
+
     provider_map = TIER_MODEL_MAP.get(provider)
     if provider_map is None:
         raise ValueError(f"Unknown LLM provider: {provider}")

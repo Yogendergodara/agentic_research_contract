@@ -10,15 +10,15 @@
     "id": "paste_quote_clause_comply",
     "query": "Does this indemnity clause comply with the pasted policy?",
     "expected_mode": "scoped_check",
-    "hard_rule": false,
-    "notes": "request quote + clause comply → Case 3 (intent LLM path)"
+    "hard_rule": true,
+    "notes": "request quote + clause comply → hard-rule Case 3"
   },
   {
     "id": "paste_quote_full_review",
     "query": "Please run a full review of this draft against the pasted policies",
     "expected_mode": "adhoc_test",
-    "hard_rule": false,
-    "notes": "quote present but query is full review → Case 4"
+    "hard_rule": true,
+    "notes": "quote present but query is full review → hard-rule Case 4"
   },
   {
     "id": "session_quote_stale_full_test",
@@ -31,8 +31,8 @@
     "id": "no_policy_contract_qa",
     "query": "What does the contract say about indemnity?",
     "expected_mode": "contract_qa",
-    "hard_rule": false,
-    "notes": "contract read only, no policy compare"
+    "hard_rule": true,
+    "notes": "contract read only, no policy compare → hard-rule Case 1"
   },
   {
     "id": "indexed_full_review",
@@ -45,7 +45,14 @@
     "id": "topic_vs_policy_no_paste",
     "query": "Does payment match our policy?",
     "expected_mode": "scoped_check",
-    "hard_rule": false,
-    "notes": "topic vs indexed policy, no paste — scoped_check when intent picks Case 3"
+    "hard_rule": true,
+    "notes": "topic vs policy; IDs optional — hard-rule Case 3 (indexed KB)"
+  },
+  {
+    "id": "hybrid_survival_vs_policy",
+    "query": "What's the confidentiality survival period in the contract, and does the policy specify anything different?",
+    "expected_mode": "scoped_check",
+    "hard_rule": true,
+    "notes": "hybrid contract + policy differ ask → Case 3 even without policy IDs"
   }
 ]

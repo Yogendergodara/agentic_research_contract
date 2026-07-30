@@ -158,6 +158,17 @@ def _build_request(row_id: str) -> AgentRequest:
             policy_document_ids=[str(uuid4())],
         )
 
+    if row_id == "hybrid_survival_vs_policy":
+        return AgentRequest(
+            query=(
+                "What's the confidentiality survival period in the contract, "
+                "and does the policy specify anything different?"
+            ),
+            contract_text=(
+                "Confidentiality obligations survive termination for three (3) years."
+            ),
+        )
+
     raise ValueError(f"unknown golden row id: {row_id}")
 
 
@@ -178,6 +189,7 @@ def test_golden_fixture_has_minimum_rows():
         "no_policy_contract_qa",
         "indexed_full_review",
         "topic_vs_policy_no_paste",
+        "hybrid_survival_vs_policy",
     ):
         assert required in GOLDEN_IDS
 
@@ -214,7 +226,14 @@ async def test_golden_hard_rule_rows(row_id: str):
     row = _row_by_id(row_id)
     engine = _TrackingReviewAgent()
     adhoc = _RecordingAdhocAgent()
-    router = ReviewRouter(case2_agent=engine, case4_agent=adhoc)
+    scoped = _RecordingScopedAgent()
+    case1 = _case1_agent()
+    router = ReviewRouter(
+        case1_agent=case1,
+        case2_agent=engine,
+        case3_agent=scoped,
+        case4_agent=adhoc,
+    )
 
     response = await router.execute(_build_request(row_id))
 
@@ -224,9 +243,20 @@ async def test_golden_hard_rule_rows(row_id: str):
     if expected == "adhoc_test":
         assert adhoc.calls == 1
         assert engine.calls == 0
+        assert scoped.calls == 0
     elif expected == "policy_compare":
         assert engine.calls == 1
         assert adhoc.calls == 0
+        assert scoped.calls == 0
+    elif expected == "scoped_check":
+        assert scoped.calls == 1
+        assert engine.calls == 0
+        assert adhoc.calls == 0
+    elif expected == "contract_qa":
+        assert engine.calls == 0
+        assert adhoc.calls == 0
+        assert scoped.calls == 0
+        assert response.success is True
     else:
         raise AssertionError(f"unexpected hard_rule mode: {expected}")
 
@@ -294,7 +324,7 @@ async def test_golden_dispatch_scoped_with_quote_comply():
         case2_agent=_TrackingReviewAgent(),
         case3_agent=scoped,
         case4_agent=_RecordingAdhocAgent(),
-        intent_llm=FixedIntentLLM(mode="scoped_check"),
+        intent_llm=FixedIntentLLM(mode="contract_qa"),  # hard rule must win
     )
 
     response = await router.execute(_build_request("paste_quote_clause_comply"))
@@ -302,6 +332,7 @@ async def test_golden_dispatch_scoped_with_quote_comply():
     assert response.success is True
     assert scoped.calls == 1
     assert response.artifacts["review_mode"] == "scoped_check"
+    assert response.artifacts["review_mode_reason"] == "hard_rule"
 
 
 @pytest.mark.asyncio
@@ -311,7 +342,7 @@ async def test_golden_dispatch_adhoc_full_review_with_quote():
         case2_agent=_TrackingReviewAgent(),
         case3_agent=_RecordingScopedAgent(),
         case4_agent=adhoc,
-        intent_llm=FixedIntentLLM(mode="adhoc_test"),
+        intent_llm=FixedIntentLLM(mode="scoped_check"),  # hard rule must win
     )
 
     response = await router.execute(_build_request("paste_quote_full_review"))
@@ -319,3 +350,20 @@ async def test_golden_dispatch_adhoc_full_review_with_quote():
     assert response.success is True
     assert adhoc.calls == 1
     assert response.artifacts["review_mode"] == "adhoc_test"
+    assert response.artifacts["review_mode_reason"] == "hard_rule"
+
+
+@pytest.mark.asyncio
+async def test_hybrid_survival_vs_policy_hard_routes_case3():
+    scoped = _RecordingScopedAgent()
+    router = ReviewRouter(
+        case1_agent=_case1_agent(),
+        case2_agent=_TrackingReviewAgent(),
+        case3_agent=scoped,
+        case4_agent=_RecordingAdhocAgent(),
+        intent_llm=FixedIntentLLM(mode="contract_qa"),
+    )
+    response = await router.execute(_build_request("hybrid_survival_vs_policy"))
+    assert response.artifacts["review_mode"] == "scoped_check"
+    assert response.artifacts["review_mode_reason"] == "hard_rule"
+    assert scoped.calls == 1

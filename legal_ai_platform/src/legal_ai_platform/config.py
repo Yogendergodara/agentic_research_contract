@@ -99,6 +99,12 @@ class PlatformSettings(BaseSettings):
     scoped_check_fts_fallback_enabled: bool = True
     scoped_check_history_turns: int = 5
 
+    # V1 chat — persist uploaded contract on session matter and reuse on follow-ups
+    # (no re-upload). Kill-switch: V1_SESSION_CONTRACT_REUSE_ENABLED=false
+    v1_session_contract_reuse_enabled: bool = True
+    # Cap persisted extract (align with Case 1 / Java Tika practical limits)
+    v1_session_contract_max_chars: int = 80_000
+
 
 @lru_cache
 def get_settings() -> PlatformSettings:

@@ -573,11 +573,21 @@ def clone_generation_data(
                 applies_to_contract_types, policy_ref, content_hash, source, metadata,
                 index_status, indexed_at, last_verified_at
             )
-            SELECT tenant_id, :target_generation, document_id, kind, title, policy_type,
-                   applies_to_contract_types, policy_ref, content_hash, source, metadata,
-                   index_status, indexed_at, last_verified_at
-            FROM policy_document_versions
-            WHERE tenant_id = :tenant_id AND index_generation = :source_generation
+            SELECT pdv.tenant_id, :target_generation, pdv.document_id, pdv.kind, pdv.title, pdv.policy_type,
+                   pdv.applies_to_contract_types, pdv.policy_ref, pdv.content_hash, pdv.source, pdv.metadata,
+                   pdv.index_status, pdv.indexed_at, pdv.last_verified_at
+            FROM policy_document_versions pdv
+            WHERE pdv.tenant_id = :tenant_id AND pdv.index_generation = :source_generation
+              AND (
+                pdv.index_status != 'indexed'
+                OR EXISTS (
+                    SELECT 1 FROM document_chunks dc
+                    WHERE dc.tenant_id = pdv.tenant_id
+                      AND dc.index_generation = pdv.index_generation
+                      AND dc.document_id = pdv.document_id
+                      AND dc.chunk_role = 'parent'
+                )
+              )
             ON CONFLICT (tenant_id, index_generation, document_id) DO NOTHING
             """
         ),

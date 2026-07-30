@@ -6,6 +6,7 @@ clients can call ingest, search, and grounding without importing server code.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 import uuid
@@ -28,6 +29,14 @@ from document_core.schemas.chunk import (
     RetrievalHit,
     SearchRequest,
 )
+from document_core.schemas.index_generation import (
+    AcquireIndexLeaseRequest,
+    HeartbeatIndexLeaseRequest,
+    IndexLeaseResponse,
+    IndexStateRequest,
+    IndexStateResponse,
+    ReleaseIndexLeaseRequest,
+)
 from document_core.schemas.policy_catalog import CatalogSearchHit, CatalogSearchRequest
 from document_core.schemas.policy_sync import SyncPoliciesRequest, SyncPoliciesResponse
 from document_core.schemas.registry import (
@@ -41,6 +50,14 @@ from document_core.schemas.registry import (
     RegisterPolicyRequest,
 )
 from document_core.services.grounding import verify_quote
+from document_core.services.index_generation import (
+    IndexGenerationError,
+    acquire_review_lease,
+    ensure_legacy_active_generation,
+    get_generation,
+    heartbeat_review_lease,
+    release_review_lease,
+)
 from document_core.services.ingest import ingest_document
 from document_core.services.policy_sync import sync_policies
 from document_core.services.registry_async import (
@@ -238,11 +255,9 @@ async def get_contract_by_ref_tool(http_request: Request, request: GetPolicyByRe
 
 @app.post("/tools/delete_policy", response_model=DeletePolicyResult)
 async def delete_policy_tool(http_request: Request, request: DeletePolicyRequest) -> DeletePolicyResult:
+    """Idempotent tombstone — missing refs return already_absent=true (HTTP 200)."""
     authorize_tool_request(http_request, request.tenant_id)
-    try:
-        return await delete_policy_async(request)
-    except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return await delete_policy_async(request)
 
 
 @app.post("/tools/list_policy_registry", response_model=ListPolicyRegistryResponse)
@@ -370,6 +385,114 @@ async def list_policies_tool(http_request: Request, request: ListPoliciesRequest
         tenant_id=request.tenant_id,
         document_ids=[str(doc_id) for doc_id in doc_ids],
     )
+
+
+# ── Index generation + review leases ─────────────────────────────────────────
+# review_agent pins an index generation for the duration of a review; without
+# these the review graph fails closed at run_review().
+
+
+def _store_engine():
+    store = get_store()
+    engine = getattr(store, "engine", None)
+    if engine is None:
+        raise HTTPException(status_code=503, detail="index generations require the pgvector store")
+    return engine
+
+
+def _lease_response(lease, state) -> IndexLeaseResponse:
+    return IndexLeaseResponse(
+        tenant_id=lease.tenant_id,
+        review_id=lease.review_id,
+        index_generation=lease.index_generation,
+        expires_at=lease.expires_at,
+        index_fingerprint_hash=state.fingerprint_hash if state else "",
+        catalog_snapshot_hash=state.catalog_snapshot_hash if state else "",
+    )
+
+
+@app.post("/tools/get_index_state", response_model=IndexStateResponse)
+async def get_index_state_tool(http_request: Request, request: IndexStateRequest) -> IndexStateResponse:
+    authorize_tool_request(http_request, request.tenant_id)
+
+    def _run() -> IndexStateResponse:
+        with _store_engine().begin() as conn:
+            state = ensure_legacy_active_generation(conn, request.tenant_id)
+        return IndexStateResponse(
+            tenant_id=state.tenant_id,
+            active_index_generation=state.index_generation,
+            index_fingerprint=state.fingerprint,
+            index_fingerprint_hash=state.fingerprint_hash,
+            catalog_snapshot_hash=state.catalog_snapshot_hash,
+            state=state.state,
+        )
+
+    return await asyncio.to_thread(_run)
+
+
+@app.post("/tools/acquire_index_lease", response_model=IndexLeaseResponse)
+async def acquire_index_lease_tool(
+    http_request: Request, request: AcquireIndexLeaseRequest
+) -> IndexLeaseResponse:
+    authorize_tool_request(http_request, request.tenant_id)
+
+    def _run() -> IndexLeaseResponse:
+        with _store_engine().begin() as conn:
+            lease = acquire_review_lease(
+                conn,
+                tenant_id=request.tenant_id,
+                review_id=request.review_id,
+                ttl_seconds=request.ttl_seconds,
+                index_generation=request.expected_index_generation,
+            )
+            state = get_generation(conn, request.tenant_id, lease.index_generation)
+        return _lease_response(lease, state)
+
+    try:
+        return await asyncio.to_thread(_run)
+    except IndexGenerationError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.post("/tools/heartbeat_index_lease", response_model=IndexLeaseResponse)
+async def heartbeat_index_lease_tool(
+    http_request: Request, request: HeartbeatIndexLeaseRequest
+) -> IndexLeaseResponse:
+    authorize_tool_request(http_request, request.tenant_id)
+
+    def _run() -> IndexLeaseResponse:
+        with _store_engine().begin() as conn:
+            lease = heartbeat_review_lease(
+                conn,
+                tenant_id=request.tenant_id,
+                review_id=request.review_id,
+                ttl_seconds=request.ttl_seconds,
+            )
+            state = get_generation(conn, request.tenant_id, lease.index_generation)
+        return _lease_response(lease, state)
+
+    try:
+        return await asyncio.to_thread(_run)
+    except IndexGenerationError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/tools/release_index_lease")
+async def release_index_lease_tool(
+    http_request: Request, request: ReleaseIndexLeaseRequest
+) -> dict[str, Any]:
+    authorize_tool_request(http_request, request.tenant_id)
+
+    def _run() -> None:
+        with _store_engine().begin() as conn:
+            release_review_lease(
+                conn,
+                tenant_id=request.tenant_id,
+                review_id=request.review_id,
+            )
+
+    await asyncio.to_thread(_run)
+    return {"tenant_id": request.tenant_id, "review_id": request.review_id, "released": True}
 
 
 @app.middleware("http")

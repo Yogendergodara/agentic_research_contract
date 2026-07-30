@@ -20,6 +20,26 @@ MAX_RETRIES = 2
 BASE_RETRY_DELAY_MS = 500
 
 
+def _thinking_disabled() -> bool:
+    """Default OFF for Qwen/vLLM — thinking fills tokens and leaves content empty."""
+    env = (os.getenv("LLM_ENABLE_THINKING") or "").strip().lower()
+    if env:
+        return env not in ("true", "1", "yes")
+    return True
+
+
+def _message_text(message: dict[str, Any]) -> str:
+    """Prefer content; fall back to Qwen reasoning fields when content is null."""
+    text = (message.get("content") or "").strip()
+    if text:
+        return text
+    for key in ("reasoning_content", "reasoning"):
+        alt = message.get(key)
+        if isinstance(alt, str) and alt.strip():
+            return alt.strip()
+    return ""
+
+
 class VLLMClient(BaseLLMClient):
     """
     Self-hosted vLLM provider using OpenAI-compatible /v1/chat/completions.
@@ -38,6 +58,12 @@ class VLLMClient(BaseLLMClient):
         raw_base = base_url or os.getenv("VLLM_BASE_URL", "http://localhost:8004/v1")
         self.base_url = raw_base.rstrip("/")
         self.timeout_seconds = timeout_seconds or config.DEFAULT_TIMEOUT_SECONDS
+        self.api_key = (
+            os.getenv("VLLM_API_KEY")
+            or os.getenv("LLM_API_KEY")
+            or os.getenv("MISTRAL_API_KEY")
+            or ""
+        )
 
     @property
     def chat_completions_url(self) -> str:
@@ -74,6 +100,9 @@ class VLLMClient(BaseLLMClient):
         }
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
+        # Qwen3: thinking ON often returns content=null and burns max_tokens.
+        if _thinking_disabled():
+            payload["chat_template_kwargs"] = {"enable_thinking": False}
 
         start = time.perf_counter()
         try:
@@ -89,7 +118,7 @@ class VLLMClient(BaseLLMClient):
         latency_ms = int((time.perf_counter() - start) * 1000)
         choice = (data.get("choices") or [{}])[0]
         message = choice.get("message") or {}
-        text = (message.get("content") or "").strip()
+        text = _message_text(message)
         if not text:
             raise LLMProviderError(
                 "vLLM returned empty completion",
@@ -140,6 +169,8 @@ class VLLMClient(BaseLLMClient):
         request_id: str | None,
     ) -> dict[str, Any]:
         headers = {"Content-Type": "application/json"}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
         last_error: LLMProviderError | None = None
 
         for attempt in range(MAX_RETRIES + 1):

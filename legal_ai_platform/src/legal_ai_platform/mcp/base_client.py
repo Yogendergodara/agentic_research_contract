@@ -94,8 +94,10 @@ class BaseMCPClient(ABC):
         tool_name = tool_path.rsplit("/", 1)[-1]
         last_error: Exception | None = None
         headers = self._request_headers()
+        attempts_used = 0
 
         for attempt in range(1, self.max_retries + 1):
+            attempts_used = attempt
             started = time.perf_counter()
             try:
                 async with self._acquire_client(timeout=timeout) as client:
@@ -155,7 +157,7 @@ class BaseMCPClient(ABC):
             )
         )
         raise MCPClientError(
-            f"{self.server_name} tool '{tool_name}' failed after {self.max_retries} attempts: {last_error}"
+            f"{self.server_name} tool '{tool_name}' failed after {attempts_used} attempt(s): {last_error}"
         ) from last_error
 
     async def health(self) -> dict[str, Any]:

@@ -1,0 +1,12 @@
+﻿function Import-EnvFile([string]$Path) {
+    if (-not (Test-Path $Path)) { return }
+    Get-Content $Path | ForEach-Object {
+        $line = $_.Trim()
+        if ($line -and -not $line.StartsWith("#") -and $line.Contains("=")) {
+            $pair = $line.Split("=", 2)
+            Set-Item -Path ("env:" + $pair[0].Trim()) -Value $pair[1]
+        }
+    }
+}
+Set-Location 'D:\miniOrange_Projects\legal-ai-platform_fork_ankit\client\legalai-frontend'
+npm run dev

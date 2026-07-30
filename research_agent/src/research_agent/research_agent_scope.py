@@ -162,6 +162,63 @@ def _latest_user_text(state: AgentState) -> str:
     return ""
 
 
+_NUMBERED_DIRECTION_LINE_RE = re.compile(
+    r"^\s*([1-4])\s*[\.\)\:]\s+(.+?)\s*$",
+    re.MULTILINE,
+)
+_LEGAL_PROVISION_QUERY_RE = re.compile(
+    r"\b(?:section|article|s\.?|art\.?)\s*\d+[A-Za-z]?\b|"
+    r"\b(?:ipc|bns|bnss|bsa|crpc|cpc|evidence\s+act|contract\s+act|"
+    r"constitution|nda|non[- ]?compete)\b",
+    re.IGNORECASE,
+)
+
+
+def _prior_assistant_text(state: AgentState) -> str:
+    for msg in reversed(state.get("messages", [])):
+        if isinstance(msg, AIMessage) and isinstance(msg.content, str) and msg.content.strip():
+            return msg.content.strip()
+    return ""
+
+
+def _directions_from_state(state: AgentState) -> list[str]:
+    stored = state.get("research_directions") or []
+    if isinstance(stored, list) and stored:
+        return [str(d).strip() for d in stored if str(d).strip()]
+    prior = _prior_assistant_text(state)
+    if not prior:
+        return []
+    return [m.group(2).strip() for m in _NUMBERED_DIRECTION_LINE_RE.finditer(prior) if m.group(2).strip()]
+
+
+def _resolve_selected_direction(query: str, directions: list[str]) -> str | None:
+    """Map picker reply / pasted direction text onto a concrete research focus."""
+    from research_agent.topic_validation import parse_direction_selection_index
+
+    if not directions:
+        return None
+    idx = parse_direction_selection_index(query)
+    if idx is not None and idx < len(directions):
+        return directions[idx]
+    q = (query or "").strip().lower().rstrip(":")
+    if not q:
+        return None
+    for direction in directions:
+        d = direction.strip().lower().rstrip(":")
+        if not d:
+            continue
+        if q == d or q in d or d in q:
+            return direction.strip()
+        # Prefix match on first ~40 chars (user often pastes the direction title)
+        if len(q) >= 20 and (d.startswith(q[:40]) or q.startswith(d[:40])):
+            return direction.strip()
+    return None
+
+
+def _looks_like_legal_provision_query(text: str) -> bool:
+    return bool(_LEGAL_PROVISION_QUERY_RE.search(text or ""))
+
+
 def _normalize_persona(persona: str) -> str:
     p = (persona or "").strip().lower()
     valid = {"judge", "lawyer", "layperson", "law_student", "regulator"}
@@ -597,6 +654,32 @@ def clarify_with_user(state: AgentState, config: RunnableConfig) -> Command[Lite
             _DEFAULT_GREETING_REPLY, session_id, config, reset_pending=True
         )
 
+    # Deterministic: user picked / pasted a research angle → proceed (no LLM gate).
+    directions = _directions_from_state(state)
+    selected = _resolve_selected_direction(latest_user_text, directions)
+    if selected:
+        verification = (
+            f"Researching: {selected}. Starting legal research on your selected angle now."
+        )
+        try:
+            group_end("scope", "Direction selected — researching")
+        except Exception:
+            pass
+        record_transcript(session_id, "assistant", verification, config=config)
+        # Replace the short picker reply with the full direction for the brief writer.
+        return Command(
+            goto="write_research_brief",
+            update={
+                "messages": [
+                    HumanMessage(content=selected),
+                    AIMessage(content=verification),
+                ],
+                "research_directions": [],
+                "isolate_turn": False,
+                "reset_pending": False,
+            },
+        )
+
     if not app_config.ALLOW_CLARIFICATION:
         return Command(
             goto="resolve_entities",
@@ -678,27 +761,80 @@ def clarify_with_user(state: AgentState, config: RunnableConfig) -> Command[Lite
 
     if response.action == "direct_response":
         text = (response.direct_response or _DEFAULT_GREETING_REPLY).strip()
-        return _direct_response_command(text, session_id, config)
+        # Model sometimes "clarifies" a clear provision query — force directions instead.
+        if _looks_like_legal_provision_query(latest_user_text) and not _is_greeting_or_meta(
+            latest_user_text
+        ):
+            logger.info(
+                "clarify_override direct_response→suggest_directions query=%r",
+                latest_user_text[:120],
+            )
+        else:
+            return _direct_response_command(text, session_id, config)
 
-    if response.action == "suggest_directions":
-        directions_list = "\n".join(
-            f"{i + 1}. {d}" for i, d in enumerate(response.research_directions)
-        )
-        text = f"{response.direction_context}\n\n{directions_list}"
-        try:
-            group_end("scope", "Awaiting your selection")
-        except Exception:
-            pass
-        record_transcript(session_id, "assistant", text, config=config)
+    if response.action in ("suggest_directions", "direct_response") and (
+        response.action == "suggest_directions"
+        or _looks_like_legal_provision_query(latest_user_text)
+    ):
+        dirs = list(response.research_directions or [])
+        if not dirs and _looks_like_legal_provision_query(latest_user_text):
+            # Proceed directly when the model gave no angles for a clear provision ask.
+            return Command(
+                goto="resolve_entities",
+                update={
+                    "messages": [
+                        AIMessage(
+                            content="Proceeding with research based on the information provided."
+                        )
+                    ],
+                    "research_directions": [],
+                },
+            )
+        if dirs:
+            directions_list = "\n".join(f"{i + 1}. {d}" for i, d in enumerate(dirs))
+            ctx = (response.direction_context or "").strip() or (
+                "I can research this from these angles. Please select the one that best fits your needs:"
+            )
+            text = f"{ctx}\n\n{directions_list}"
+            try:
+                group_end("scope", "Awaiting your selection")
+            except Exception:
+                pass
+            record_transcript(session_id, "assistant", text, config=config)
+            return Command(
+                goto=END,
+                update={
+                    "messages": [AIMessage(content=text)],
+                    "research_directions": dirs,
+                },
+            )
+        # Empty direction list — research rather than stall.
         return Command(
-            goto=END,
+            goto="resolve_entities",
             update={
-                "messages": [AIMessage(content=text)],
-                "research_directions": response.research_directions,
+                "messages": [
+                    AIMessage(
+                        content="Proceeding with research based on the information provided."
+                    )
+                ],
+                "research_directions": [],
             },
         )
 
     if response.action == "ask_clarification":
+        # Only offence-date clarifications are valid; provision queries should research.
+        if _looks_like_legal_provision_query(latest_user_text):
+            return Command(
+                goto="resolve_entities",
+                update={
+                    "messages": [
+                        AIMessage(
+                            content="Proceeding with research based on the information provided."
+                        )
+                    ],
+                    "research_directions": [],
+                },
+            )
         try:
             group_end("scope", "Awaiting clarification")
         except Exception:

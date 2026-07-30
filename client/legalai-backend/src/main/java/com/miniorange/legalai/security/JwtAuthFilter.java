@@ -41,18 +41,23 @@ public class JwtAuthFilter extends OncePerRequestFilter {
             return;
         }
 
-        String emailId = jwtService.extractSubject(token);
+        try {
+            String emailId = jwtService.extractSubject(token);
 
-        if (emailId != null && SecurityContextHolder.getContext().getAuthentication() == null) {
-            User user = userService.getUser(emailId).orElse(null);
-            if (user != null && jwtService.isTokenValid(token, emailId)) {
-                // Store the full User as principal — controllers use getPrincipal() directly,
-                // no second DB hit. User implements Principal so getName() returns the email.
-                UsernamePasswordAuthenticationToken authToken =
-                        new UsernamePasswordAuthenticationToken(user, null, List.of());
-                authToken.setDetails(new WebAuthenticationDetailsSource().buildDetails(request));
-                SecurityContextHolder.getContext().setAuthentication(authToken);
+            if (emailId != null && SecurityContextHolder.getContext().getAuthentication() == null) {
+                User user = userService.getUser(emailId).orElse(null);
+                if (user != null && jwtService.isTokenValid(token, emailId)) {
+                    // Store the full User as principal — controllers use getPrincipal() directly,
+                    // no second DB hit. User implements Principal so getName() returns the email.
+                    UsernamePasswordAuthenticationToken authToken =
+                            new UsernamePasswordAuthenticationToken(user, null, List.of());
+                    authToken.setDetails(new WebAuthenticationDetailsSource().buildDetails(request));
+                    SecurityContextHolder.getContext().setAuthentication(authToken);
+                }
             }
+        } catch (RuntimeException ex) {
+            // Bad/expired/weak-key tokens must not 500 public routes like /auth/login.
+            // Leave SecurityContext empty and continue as anonymous.
         }
 
         filterChain.doFilter(request, response);

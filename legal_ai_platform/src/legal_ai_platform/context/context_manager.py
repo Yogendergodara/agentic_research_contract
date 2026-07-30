@@ -104,6 +104,8 @@ class ContextManager:
         self,
         query: str,
         history: list[dict[str, str]],
+        *,
+        has_session_contract: bool = False,
     ) -> ContextSummary:
         """
         Score history messages for relevance to the current query, detect
@@ -112,6 +114,7 @@ class ContextManager:
         Args:
             query: Current user query.
             history: List of dicts with 'role' ('user'|'assistant') and 'content'.
+            has_session_contract: When True, document-deictic follow-ups keep history.
 
         Returns:
             ContextSummary with scored history, topic, and follow-up flag.
@@ -123,6 +126,7 @@ class ContextManager:
         # be treated as follow-ups — that causes the rewriter to inject prior topics.
         try:
             from research_agent.topic_validation import (
+                is_document_deictic_followup,
                 is_self_contained_new_topic,
                 is_topic_change_signal,
                 should_isolate_turn,
@@ -137,10 +141,18 @@ class ContextManager:
                         prior_user = c
                         break
 
-            if (
+            # Session holds an uploaded contract and the user refers to it —
+            # keep history (do not Track-A isolate).
+            if has_session_contract and is_document_deictic_followup(query):
+                pass  # fall through to normal scoring
+            elif (
                 is_self_contained_new_topic(query)
                 or is_topic_change_signal(query)
-                or should_isolate_turn(query, prior_user=prior_user)
+                or should_isolate_turn(
+                    query,
+                    prior_user=prior_user,
+                    has_session_contract=has_session_contract,
+                )
                 or (prior_user and topics_are_disjoint(query, prior_user))
             ):
                 return ContextSummary(
@@ -185,6 +197,14 @@ class ContextManager:
             recent_messages = [history[i] for i in sorted(kept)]
 
         is_follow_up = self._is_follow_up(query, detected_refs, history)
+        if has_session_contract:
+            try:
+                from research_agent.topic_validation import is_document_deictic_followup
+
+                if is_document_deictic_followup(query):
+                    is_follow_up = True
+            except Exception:  # noqa: BLE001
+                pass
         current_topic = self._extract_topic(history)
 
         return ContextSummary(

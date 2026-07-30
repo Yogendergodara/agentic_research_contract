@@ -101,16 +101,52 @@ async def test_cleanup_inline_contract_success():
 
 
 @pytest.mark.asyncio
-async def test_cleanup_inline_contract_failure():
+async def test_cleanup_inline_contract_treats_not_found_as_cleaned():
+    """Idempotent cleanup: missing refs are success (already absent)."""
     client = MagicMock()
-    client.delete_policy = AsyncMock(side_effect=ValueError("policy not found"))
+    client.delete_policy = AsyncMock(side_effect=ValueError("policy not found: query-review-t1"))
+    result = await cleanup_inline_contract(
+        tenant_id="demo",
+        thread_id="t1",
+        client=client,
+    )
+    assert result["contract_cleaned_up"] is True
+    assert result["already_absent"] is True
+
+
+@pytest.mark.asyncio
+async def test_cleanup_inline_contract_hard_failure():
+    client = MagicMock()
+    client.delete_policy = AsyncMock(side_effect=RuntimeError("connection reset"))
     result = await cleanup_inline_contract(
         tenant_id="demo",
         thread_id="t1",
         client=client,
     )
     assert result["contract_cleaned_up"] is False
-    assert "policy not found" in result["error"]
+    assert "connection reset" in result["error"]
+
+
+@pytest.mark.asyncio
+async def test_cleanup_inline_contract_already_absent_result():
+    client = MagicMock()
+    client.delete_policy = AsyncMock(
+        return_value=DeletePolicyResult(
+            tenant_id="demo",
+            policy_ref="query-review-t1",
+            document_id=None,
+            index_status="deleted",
+            already_absent=True,
+        )
+    )
+    result = await cleanup_inline_contract(
+        tenant_id="demo",
+        thread_id="t1",
+        client=client,
+    )
+    assert result["contract_cleaned_up"] is True
+    assert result["already_absent"] is True
+    assert result["document_id"] is None
 
 
 @pytest.mark.asyncio

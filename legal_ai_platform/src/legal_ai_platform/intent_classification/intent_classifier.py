@@ -734,8 +734,10 @@ _CHAT_SUMMARY_RE = re.compile(
 
 _DEICTIC_DOC_RE = re.compile(
     r"\b("
-    r"this\s+(pdf|document|file|attachment|contract|report)|"
-    r"the\s+(pdf|document|file|attachment|contract|report)|"
+    r"this\s+(pdf|document|file|attachment|contract|agreement|nda|msa|sow|report)|"
+    r"the\s+(pdf|document|file|attachment|contract|agreement|nda|msa|sow|report)|"
+    r"under\s+this\s+(agreement|contract|nda)|"
+    r"in\s+this\s+(agreement|contract|nda)|"
     r"attached|uploaded|\.pdf"
     r")\b",
     re.IGNORECASE,

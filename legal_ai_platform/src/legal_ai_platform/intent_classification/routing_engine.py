@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from dataclasses import dataclass
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 # Advisory/risk queries should never trigger the upload gate — they are answerable
 # from general legal knowledge without case documents.
@@ -147,7 +150,11 @@ class RoutingEngine:
         """Check if preconditions are met for routing decision."""
         _ = intent_result
 
-        has_file = tenant_context.get("uploaded_file", False)
+        has_file = bool(
+            tenant_context.get("uploaded_file")
+            or tenant_context.get("has_session_contract")
+            or tenant_context.get("effective_uploaded_file")
+        )
         has_parties = tenant_context.get("parties_mentioned", False)
 
         if decision == RoutingDecision.CONTRACT_REVIEW_AGENT and not has_file:
@@ -174,6 +181,10 @@ class RoutingEngine:
         if decision == RoutingDecision.DOC_PARSING_AGENT and not has_file:
             if tenant_context.get("allow_chat_summary"):
                 return (decision, "")
+            logger.info(
+                "clarify_missing_contract decision=doc_parsing session_has_contract=%s",
+                bool(tenant_context.get("has_session_contract")),
+            )
             return (
                 RoutingDecision.CLARIFY_USER,
                 "Please upload the document you want me to analyze.",

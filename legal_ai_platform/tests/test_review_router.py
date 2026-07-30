@@ -186,12 +186,12 @@ async def test_router_case3_without_agent_still_stubs():
 
 
 @pytest.mark.asyncio
-async def test_router_request_quote_plus_paste_defers_to_intent_llm():
-    """Fresh request quote + paste is dynamic — LLM chooses Case 3 vs 4 (not hard Case 3)."""
+async def test_router_request_quote_plus_paste_hard_routes_scoped():
+    """Fresh request quote + paste + clause check → hard-rule Case 3."""
     engine = _TrackingReviewAgent()
     adhoc = _RecordingAdhocAgent()
     scoped = _RecordingScopedAgent()
-    intent = _RecordingIntent(mode="scoped_check")
+    intent = _RecordingIntent(mode="adhoc_test")
     router = ReviewRouter(
         case2_agent=engine,
         case3_agent=scoped,
@@ -207,21 +207,21 @@ async def test_router_request_quote_plus_paste_defers_to_intent_llm():
         )
     )
     assert response.success is True
-    assert intent.calls == 1
+    assert intent.calls == 0
     assert scoped.calls == 1
     assert adhoc.calls == 0
     assert response.artifacts["review_mode"] == "scoped_check"
-    assert response.artifacts["intent_source"] == "llm"
+    assert response.artifacts["review_mode_reason"] == "hard_rule"
     assert response.artifacts["signals"]["has_request_quote"] is True
 
 
 @pytest.mark.asyncio
-async def test_router_request_quote_plus_paste_can_choose_adhoc_via_llm():
-    """Same structure as scoped, but LLM may still pick full adhoc review."""
+async def test_router_request_quote_plus_paste_hard_routes_adhoc_full_review():
+    """Quote + paste + full/whole draft review → hard-rule Case 4."""
     engine = _TrackingReviewAgent()
     adhoc = _RecordingAdhocAgent()
     scoped = _RecordingScopedAgent()
-    intent = _RecordingIntent(mode="adhoc_test")
+    intent = _RecordingIntent(mode="scoped_check")
     router = ReviewRouter(
         case2_agent=engine,
         case3_agent=scoped,
@@ -236,10 +236,11 @@ async def test_router_request_quote_plus_paste_can_choose_adhoc_via_llm():
             context={"contract_quote": "Payment within 45 days."},
         )
     )
-    assert intent.calls == 1
+    assert intent.calls == 0
     assert adhoc.calls == 1
     assert scoped.calls == 0
     assert response.artifacts["review_mode"] == "adhoc_test"
+    assert response.artifacts["review_mode_reason"] == "hard_rule"
 
 
 @pytest.mark.asyncio
@@ -303,11 +304,11 @@ async def test_router_session_quote_does_not_block_case4_hard_rule():
 
 
 @pytest.mark.asyncio
-async def test_router_topic_query_uses_intent_not_keyword_hard_rule():
-    """No Case 3 keyword hard rule — intent LLM decides scoped vs compare."""
+async def test_router_topic_query_hard_routes_scoped_check():
+    """Topic vs policy → hard-rule Case 3 (IDs optional; indexed KB)."""
     engine = _TrackingReviewAgent()
     scoped = _RecordingScopedAgent()
-    intent = _RecordingIntent(mode="scoped_check")
+    intent = _RecordingIntent(mode="contract_qa")
     router = ReviewRouter(
         case2_agent=engine,
         case3_agent=scoped,
@@ -320,10 +321,10 @@ async def test_router_topic_query_uses_intent_not_keyword_hard_rule():
             policy_document_ids=[str(uuid4())],
         )
     )
-    assert intent.calls == 1
+    assert intent.calls == 0
     assert scoped.calls == 1
     assert response.artifacts["review_mode"] == "scoped_check"
-    assert response.artifacts["intent_source"] == "llm"
+    assert response.artifacts["review_mode_reason"] == "hard_rule"
 
 
 @pytest.mark.asyncio
@@ -359,9 +360,10 @@ async def test_router_section_id_alone_does_not_hard_route_case3():
             context={"section_id": "2.1"},
         )
     )
-    assert intent.calls == 1
+    assert intent.calls == 0
     assert scoped.calls == 0
     assert response.artifacts["review_mode"] == "contract_qa"
+    assert response.artifacts["review_mode_reason"] == "hard_rule"
     assert response.artifacts["signals"]["has_request_section_id"] is True
 
 
@@ -449,7 +451,7 @@ async def test_router_hard_rule_requires_contract_text_not_id_only():
 
     response = await router.execute(
         AgentRequest(
-            query="Review against pasted policy",
+            query="Need a general compliance assessment of the document",
             contract_document_id=str(uuid4()),
             policies=[PolicyInput(title="P", text="Some policy text")],
         )
@@ -639,7 +641,8 @@ async def test_router_routing_unavailable_does_not_dispatch_case2():
 
     response = await router.execute(
         AgentRequest(
-            query="What does indemnity say?",
+            # Ambiguous enough to skip hard rules and hit the intent LLM.
+            query="Thoughts on next steps for this?",
             contract_text="Vendor shall indemnify Client.",
         )
     )

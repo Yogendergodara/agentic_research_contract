@@ -26,15 +26,25 @@ class DocumentCoreSettings(BaseSettings):
     retrieval_recall_top_k: int = 20
     retrieval_final_top_k: int = 10
     reranker_enabled: bool = True
-    reranker_backend: Literal["lexical", "cross_encoder"] = "cross_encoder"
+    reranker_backend: Literal["lexical", "cross_encoder", "tei", "http"] = "cross_encoder"
     reranker_model: str = "BAAI/bge-reranker-v2-m3"
+    reranker_base_url: str | None = None
+    reranker_api_key: str | None = None
+    reranker_timeout_seconds: float = 30.0
+    # When tei/http fails, fall back to local CrossEncoder if sentence-transformers is installed.
+    reranker_fallback_local: bool = True
     reranker_max_passage_chars: int = 2000
     reranker_fusion_retrieval_weight: float = 0.10
     embedding_model: str = "nomic-ai/modernbert-embed-base"
     embedding_enabled: bool = True
+    # local = SentenceTransformer; openai = /v1/embeddings; tei = TEI /embed
+    embedding_backend: Literal["local", "openai", "tei"] = "local"
+    embedding_base_url: str | None = None
+    embedding_api_key: str | None = None
+    embedding_timeout_seconds: float = 60.0
     embedding_dim: int = 768
     embedding_truncate_dim: int | None = None
-    # M3 — max concurrent SentenceTransformer encode calls (threading.Semaphore).
+    # M3 — max concurrent encode calls (threading.Semaphore).
     # Default 2. Set 0 for unlimited (legacy / emergency). Env: EMBEDDING_MAX_CONCURRENCY
     embedding_max_concurrency: int = 2
     # C2 — log embed_ms/sql_ms for search paths (default OFF; staging diagnosis only).

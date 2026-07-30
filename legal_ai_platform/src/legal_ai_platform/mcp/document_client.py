@@ -82,15 +82,16 @@ class DocumentMCPClient(BaseMCPClient):
         categories: list[str],
         *,
         contract_type: str | None = None,
+        expected_index_generation: int | None = None,
     ) -> list[UUID]:
-        data = await self._post(
-            "/tools/list_policy_ids_by_categories",
-            {
-                "tenant_id": tenant_id,
-                "categories": categories,
-                "contract_type": contract_type,
-            },
-        )
+        payload: dict[str, Any] = {
+            "tenant_id": tenant_id,
+            "categories": categories,
+            "contract_type": contract_type,
+        }
+        if expected_index_generation is not None:
+            payload["expected_index_generation"] = int(expected_index_generation)
+        data = await self._post("/tools/list_policy_ids_by_categories", payload)
         return [UUID(doc_id) for doc_id in data.get("document_ids", [])]
 
     async def probe_search_metadata_capability(self, *, tenant_id: str = "e2e-demo") -> None:
@@ -181,6 +182,7 @@ class DocumentMCPClient(BaseMCPClient):
         *,
         kind: str | None = None,
         index_status: str | None = None,
+        expected_index_generation: int | None = None,
     ):
         from document_core.schemas.registry import ListPolicyRegistryResponse
 
@@ -189,6 +191,8 @@ class DocumentMCPClient(BaseMCPClient):
             payload["kind"] = kind
         if index_status is not None:
             payload["index_status"] = index_status
+        if expected_index_generation is not None:
+            payload["expected_index_generation"] = int(expected_index_generation)
         data = await self._post("/tools/list_policy_registry", payload)
         return ListPolicyRegistryResponse.model_validate(data)
 
@@ -210,19 +214,57 @@ class DocumentMCPClient(BaseMCPClient):
         )
         return DeletePolicyResult.model_validate(data)
 
-    async def list_policy_registry(
-        self,
-        tenant_id: str,
-        *,
-        kind: str | None = None,
-        index_status: str | None = None,
-    ):
-        from document_core.schemas.registry import ListPolicyRegistryResponse
+    async def get_index_state(self, tenant_id: str):
+        from document_core.schemas.index_generation import IndexStateResponse
 
-        payload: dict[str, Any] = {"tenant_id": tenant_id}
-        if kind is not None:
-            payload["kind"] = kind
-        if index_status is not None:
-            payload["index_status"] = index_status
-        data = await self._post("/tools/list_policy_registry", payload)
-        return ListPolicyRegistryResponse.model_validate(data)
+        data = await self._post("/tools/get_index_state", {"tenant_id": tenant_id})
+        return IndexStateResponse.model_validate(data)
+
+    async def acquire_index_lease(
+        self,
+        *,
+        tenant_id: str,
+        review_id: str,
+        ttl_seconds: int = 3600,
+        expected_index_generation: int | None = None,
+    ):
+        from document_core.schemas.index_generation import IndexLeaseResponse
+
+        payload: dict[str, Any] = {
+            "tenant_id": tenant_id,
+            "review_id": review_id,
+            "ttl_seconds": ttl_seconds,
+        }
+        if expected_index_generation is not None:
+            payload["expected_index_generation"] = expected_index_generation
+        data = await self._post("/tools/acquire_index_lease", payload)
+        return IndexLeaseResponse.model_validate(data)
+
+    async def heartbeat_index_lease(
+        self,
+        *,
+        tenant_id: str,
+        review_id: str,
+        ttl_seconds: int = 3600,
+    ):
+        from document_core.schemas.index_generation import IndexLeaseResponse
+
+        data = await self._post(
+            "/tools/heartbeat_index_lease",
+            {
+                "tenant_id": tenant_id,
+                "review_id": review_id,
+                "ttl_seconds": ttl_seconds,
+            },
+        )
+        return IndexLeaseResponse.model_validate(data)
+
+    async def release_index_lease(self, *, tenant_id: str, review_id: str) -> dict[str, Any]:
+        return await self._post(
+            "/tools/release_index_lease",
+            {"tenant_id": tenant_id, "review_id": review_id},
+        )
+
+    # review_agent's own client exposes aclose(); the platform base client uses close().
+    async def aclose(self) -> None:
+        await self.close()

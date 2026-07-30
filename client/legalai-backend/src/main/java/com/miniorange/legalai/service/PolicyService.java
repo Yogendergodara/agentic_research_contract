@@ -118,8 +118,16 @@ public class PolicyService {
         PolicyFolder folder = folderRepository.findByIdAndTenant(folderId, requireTenant(user))
                 .orElseThrow(() -> new RuntimeException("Folder not found"));
         String folderName = folder.getName();
-        documentRepository.findAllByFolderAndDeletedAtIsNullOrderByCreatedAtDesc(folder)
-                .forEach(this::deindexAndSoftDelete);
+        List<PolicyDocument> docs =
+                documentRepository.findAllByFolderAndDeletedAtIsNullOrderByCreatedAtDesc(folder);
+        // Tombstone every policy in MCP first. Soft-delete only after all succeed
+        // so a mid-folder MCP failure cannot hide rows while vectors remain live.
+        for (PolicyDocument doc : docs) {
+            pythonIndexClient.deindex(doc.getTenantId(), doc.getExternalId());
+        }
+        for (PolicyDocument doc : docs) {
+            softDeleteLocal(doc);
+        }
         folderRepository.delete(folder);
         auditService.log(user, AuditAction.FOLDER_DELETE, "folder", folderId, folderName);
     }
@@ -280,12 +288,26 @@ public class PolicyService {
         return saved;
     }
 
+    /**
+     * Deindex in document-mcp, then soft-delete locally. Soft-delete is skipped
+     * when MCP tombstone fails so the UI cannot report success while vectors remain searchable.
+     * MCP delete is idempotent (already-absent / never-indexed refs succeed).
+     */
     private void deindexAndSoftDelete(PolicyDocument doc) {
-        try { pythonIndexClient.deindex(doc.getTenantId(), doc.getExternalId()); } catch (Exception ignored) {}
+        pythonIndexClient.deindex(doc.getTenantId(), doc.getExternalId());
+        softDeleteLocal(doc);
+    }
+
+    private void softDeleteLocal(PolicyDocument doc) {
         doc.setDeletedAt(Instant.now());
         doc.setIndexStatus(IndexStatus.DEINDEXED);
         documentRepository.save(doc);
-        try { Files.deleteIfExists(uploadRoot.resolve(doc.getStoragePath())); } catch (IOException ignored) {}
+        try {
+            Files.deleteIfExists(uploadRoot.resolve(doc.getStoragePath()));
+        } catch (IOException e) {
+            log.warn("Failed to delete policy file {} for doc {}: {}",
+                    doc.getStoragePath(), doc.getId(), e.getMessage());
+        }
     }
 
     private PolicyDocumentResponse toResponse(PolicyDocument d) {

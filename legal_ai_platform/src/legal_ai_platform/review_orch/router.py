@@ -1,8 +1,7 @@
 """Review lane router — sits on registry key ``review``.
 
 Main orch keeps calling ``registry.get("review").execute(request)``.
-Mode selection is **LLM-first** (dynamic). Hard rules are only thin
-production safety nets for unambiguous structural cases.
+Unambiguous Cases 1–4 are hard-routed; the intent LLM covers leftovers.
 """
 
 from __future__ import annotations
@@ -28,6 +27,11 @@ from legal_ai_platform.review_orch.response_envelope import apply_response_envel
 
 logger = logging.getLogger(__name__)
 
+_POLICY_REF_RE = re.compile(
+    r"\b(polic\w*|playbook|knowledge\s*base|company\s+standard|our\s+rules)\b",
+    re.IGNORECASE,
+)
+
 _FULL_POLICY_COMPARE_RE = re.compile(
     r"("
     # "full/whole/entire compliance review … against our policies"
@@ -44,6 +48,73 @@ _FULL_POLICY_COMPARE_RE = re.compile(
     r"\bany\s+red\s*flags?\b.*\b(agreement|contract)\b"
     r")",
     re.IGNORECASE | re.DOTALL,
+)
+
+# Case 3 — one specific topic/obligation/clause vs policy.
+# IMPORTANT: bare "compare with policies" / "check against policies" without a
+# named topic or clause is NOT hard-routed here — those fall to the Intent LLM
+# which correctly classifies them as policy_compare (Full Review, Case 2).
+_SCOPED_POLICY_CHECK_RE = re.compile(
+    r"("
+    # Named obligation/topic vs policy — unambiguous Case 3 signal
+    r"\b(indemnit\w*|payment|confidential\w*|liability|termination|retention|"
+    r"governing\s+law|survival|non[- ]?compete|intellectual\s+property|ip\s+ownership|"
+    r"data\s+protection|privacy|warranty|warranties|limitation\s+of\s+liability|"
+    r"penalty|penalties|force\s+majeure|dispute|arbitration|notice|notices)\b"
+    r".{0,120}\b(polic\w*|playbook|knowledge\s*base|company\s+standard|our\s+rules)\b"
+    r"|"
+    r"\b(polic\w*|playbook|knowledge\s*base|company\s+standard|our\s+rules)\b"
+    r".{0,120}\b(indemnit\w*|payment|confidential\w*|liability|termination|retention|"
+    r"governing\s+law|survival|non[- ]?compete|intellectual\s+property|ip\s+ownership|"
+    r"data\s+protection|privacy|warranty|warranties|limitation\s+of\s+liability|"
+    r"penalty|penalties|force\s+majeure|dispute|arbitration|notice|notices)\b"
+    r"|"
+    # Explicit single-clause/section compliance check (clause/section/provision MUST be named)
+    r"\b(this\s+)?(clause|section|provision|quote)\b.{0,80}"
+    r"\b(comply|complies|compliant|meet|meets|align|ok|okay|match|matches|allowed|permitted|legal)\b"
+    r".{0,60}\b(polic\w*|playbook|company\s+standard|our\s+rules)\b"
+    r"|"
+    r"\b(according\s+to|per|under)\s+(our\s+|the\s+|company\s+)?(polic\w*|playbook)\b"
+    r"|"
+    r"\bdoes\s+(the\s+|our\s+|this\s+)?polic\w*\b"
+    r")",
+    re.IGNORECASE | re.DOTALL,
+)
+
+# Bare generic compare/check: "compare with policies", "check against our policies",
+# "compare the contract with policies" — no named topic/clause → NOT Case 3.
+# These should fall through to the Intent LLM (Case 2 / Full Review).
+_BARE_POLICY_COMPARE_RE = re.compile(
+    r"^\s*"
+    r"(compare|check|review|analyse|analyze|assess|evaluate|scan|run|do\s+a|look\s+at)\b"
+    r".{0,80}"
+    r"\b(polic\w*|policies|playbook|knowledge\s*base|company\s+standard|our\s+rules)\b"
+    r"\s*$",
+    re.IGNORECASE | re.DOTALL,
+)
+
+_FULL_ADHOC_REVIEW_RE = re.compile(
+    r"("
+    r"\b(full|whole|entire|complete)\b.{0,40}\b(review|test)\b"
+    r"|"
+    r"\b(review|test)\b.{0,40}\b(full|whole|entire|complete)\b"
+    r"|"
+    r"\brun\s+a\s+(full|complete)\b"
+    r"|"
+    r"\b(review|test)\s+(this|the)\s+(draft|agreement|contract|nda)\b"
+    r")",
+    re.IGNORECASE | re.DOTALL,
+)
+
+_CONTRACT_QA_SIGNAL_RE = re.compile(
+    r"("
+    r"\b(what\s+(does|is|are)|where|locate|find|summarize|summarise|explain|"
+    r"tell\s+me|how\s+long|survival|period|definition|defined|mean|"
+    r"who\s+(must|shall)|obligation|clause|section)\b"
+    r"|"
+    r"\bin\s+the\s+(contract|agreement|nda|document)\b"
+    r")",
+    re.IGNORECASE,
 )
 
 
@@ -130,15 +201,14 @@ class ReviewRouter(BaseAgent):
                 signals=signals,
             )
 
+        query = request.query or ""
         has_contract_text = bool(signals.get("has_contract_text"))
         has_pasted = bool(signals.get("has_pasted_policies"))
         has_request_quote = bool(signals.get("has_request_quote"))
+        has_contract = bool(signals.get("has_contract"))
 
-        # 2) Sole structural hard rule (production safety for ingest):
-        # pasted contract + pasted policies, and no *request* quote → Case 4.
+        # 2) Pasted policies + contract, no fresh request quote → Case 4 (adhoc ingest).
         # Session-only leftover quotes must NOT block this (avoids stale-scope steal).
-        # If the client sends a fresh contract_quote, defer to the intent LLM
-        # so Case 3 vs Case 4 stays dynamic.
         if has_pasted and has_contract_text and not has_request_quote:
             return ReviewModeDecision(
                 mode="adhoc_test",
@@ -149,14 +219,32 @@ class ReviewRouter(BaseAgent):
                 signals=signals,
             )
 
-        # 3) Explicit full/compliance review against indexed policies → Case 2.
-        # Prevents the intent LLM from collapsing these into contract_qa.
-        has_contract = bool(signals.get("has_contract"))
+        # 3) Pasted policies + request quote: full draft review → Case 4; clause check → Case 3.
+        if has_pasted and has_contract_text and has_request_quote:
+            if _looks_like_full_adhoc_review(query):
+                return ReviewModeDecision(
+                    mode="adhoc_test",
+                    confidence=1.0,
+                    reason="hard_rule",
+                    intent_source="fallback",
+                    rationale="pasted_policies_request_quote_full_review",
+                    signals=signals,
+                )
+            if _looks_like_scoped_policy_check(query):
+                return ReviewModeDecision(
+                    mode="scoped_check",
+                    confidence=1.0,
+                    reason="hard_rule",
+                    intent_source="fallback",
+                    rationale="pasted_policies_request_quote_clause_check",
+                    signals=signals,
+                )
+
+        # 4) Full / whole-contract compliance vs indexed policies → Case 2.
         if (
             has_contract
             and not has_pasted
-            and not has_request_quote
-            and _looks_like_full_policy_compare(request.query or "")
+            and _looks_like_full_policy_compare(query)
         ):
             return ReviewModeDecision(
                 mode="policy_compare",
@@ -167,8 +255,30 @@ class ReviewRouter(BaseAgent):
                 signals=signals,
             )
 
-        # 4) Everything else: intent LLM (Case 1 / 2 / 3 / 4 when ambiguous)
-        return await self._intent_llm.classify(request.query or "", signals=signals)
+        # 5) One topic/obligation vs policy (indexed KB OK without policy IDs) → Case 3.
+        if has_contract and _looks_like_scoped_policy_check(query):
+            return ReviewModeDecision(
+                mode="scoped_check",
+                confidence=1.0,
+                reason="hard_rule",
+                intent_source="fallback",
+                rationale="topic_or_obligation_vs_policy_scoped_check",
+                signals=signals,
+            )
+
+        # 6) Clear contract-only read (no policy language) → Case 1.
+        if has_contract_text and _looks_like_contract_only_qa(query):
+            return ReviewModeDecision(
+                mode="contract_qa",
+                confidence=1.0,
+                reason="hard_rule",
+                intent_source="fallback",
+                rationale="contract_only_qa_no_policy_compare",
+                signals=signals,
+            )
+
+        # 7) Ambiguous leftovers → intent LLM
+        return await self._intent_llm.classify(query, signals=signals)
 
     async def _dispatch(
         self,
@@ -262,6 +372,7 @@ def _routing_warnings(mode: ReviewMode, signals: dict[str, Any]) -> list[str]:
     if mode == "scoped_check" and not (
         signals.get("has_pasted_policies") or signals.get("has_policy_ids")
     ):
+        # Informational: Case 3 still searches tenant-indexed policies.
         warnings.append("scoped_check_without_policy_signal")
     if mode == "adhoc_test" and not signals.get("has_pasted_policies"):
         warnings.append("adhoc_test_without_pasted_policies")
@@ -278,6 +389,40 @@ def _looks_like_full_policy_compare(query: str) -> bool:
     if not text:
         return False
     return bool(_FULL_POLICY_COMPARE_RE.search(text))
+
+
+def _looks_like_scoped_policy_check(query: str) -> bool:
+    """True for one specific topic/obligation/clause compared to policy/playbook/standard.
+
+    Returns False for bare generic compare/check queries (no named topic or clause)
+    so they fall through to the Intent LLM instead of being hard-routed to Case 3.
+    """
+    text = (query or "").strip()
+    if not text or _looks_like_full_policy_compare(text):
+        return False
+    # Bare generic compare: let Intent LLM decide (usually policy_compare)
+    if _BARE_POLICY_COMPARE_RE.search(text):
+        return False
+    return bool(_SCOPED_POLICY_CHECK_RE.search(text))
+
+
+def _looks_like_full_adhoc_review(query: str) -> bool:
+    text = (query or "").strip()
+    if not text:
+        return False
+    return bool(_FULL_ADHOC_REVIEW_RE.search(text))
+
+
+def _looks_like_contract_only_qa(query: str) -> bool:
+    """Contract-read questions with no policy/playbook comparison language."""
+    text = (query or "").strip()
+    if not text:
+        return False
+    if _looks_like_full_policy_compare(text) or _looks_like_scoped_policy_check(text):
+        return False
+    if _POLICY_REF_RE.search(text):
+        return False
+    return bool(_CONTRACT_QA_SIGNAL_RE.search(text))
 
 
 def _collect_signals(request: AgentRequest, context: dict[str, Any]) -> dict[str, Any]:

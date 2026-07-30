@@ -131,15 +131,27 @@ def delete_policy(
     *,
     store: DocumentStore | None = None,
 ) -> DeletePolicyResult:
+    """Tombstone a registry row by ref.
+
+    Idempotent: missing refs return ``already_absent=True`` instead of raising,
+    so post-review cleanup can safely retry / race without noisy 404s.
+    """
     doc_store = store or get_store()
     record = doc_store.tombstone_policy_by_ref(request.tenant_id, request.policy_ref)
     if record is None:
-        raise ValueError(f"policy not found: {request.policy_ref}")
+        return DeletePolicyResult(
+            tenant_id=request.tenant_id,
+            policy_ref=request.policy_ref,
+            document_id=None,
+            index_status="deleted",
+            already_absent=True,
+        )
     return DeletePolicyResult(
         tenant_id=request.tenant_id,
         policy_ref=request.policy_ref,
         document_id=record.document_id,
         index_status="deleted",
+        already_absent=False,
     )
 
 

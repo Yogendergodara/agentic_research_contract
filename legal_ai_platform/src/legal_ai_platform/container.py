@@ -156,6 +156,9 @@ class PlatformContainer:
             strategy_selector=self.strategy_selector,
             entity_resolution=self.entity_resolution,
             retrieval_client=self.retrieval_client,
+            session_service=self.session_service,
+            v1_session_contract_reuse_enabled=self.settings.v1_session_contract_reuse_enabled,
+            v1_session_contract_max_chars=self.settings.v1_session_contract_max_chars,
         )
 
     def _register_agents(self) -> None:

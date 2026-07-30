@@ -292,14 +292,14 @@ def test_report_section_order_worth_seeing():
         findings=[],
     )
     md = render_markdown_report(report, artifact=artifact)
-    findings_pos = md.index("## Findings")
-    obligations_pos = md.index("## Key contract obligations")
-    worth_pos = md.index("## Worth seeing")
-    ops_pos = md.index("## Appendix: Pipeline operations")
-    assert findings_pos < obligations_pos < worth_pos < ops_pos
-    assert "not legal advice" in md
-    assert "## Appendix: Pipeline operations" in md
-    assert md.count("## Pipeline operations") == 0
+    findings_pos = md.index("## 2. Findings")
+    worth_pos = md.index("## 4. Worth Reviewing")
+    obligations_pos = md.index("### Key contract obligations")
+    assert findings_pos < worth_pos < obligations_pos
+    assert "not legal advice" in md.lower()
+    assert "## 5. Pipeline / Reliability Appendix" not in md
+    assert "## Appendix: Pipeline operations" not in md
+    assert "## 5. Final Disclaimer" in md
 
 
 def test_report_worth_seeing_unavailable_not_fake_empty():
@@ -318,7 +318,7 @@ def test_report_worth_seeing_unavailable_not_fake_empty():
         findings=[],
     )
     md = render_markdown_report(report, artifact=artifact)
-    assert "Worth seeing unavailable" in md
+    assert "Worth reviewing unavailable" in md
     assert "No additional focus areas" not in md
 
 
@@ -346,7 +346,7 @@ def test_report_policy_recs_none_identified_when_ipc():
         contract_title="MSA",
     ))
     assert "None identified" in md
-    assert "Recommended policy library additions" in md
+    assert "Recommended policy additions" in md
 
 
 @pytest.mark.asyncio

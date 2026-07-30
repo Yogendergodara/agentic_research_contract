@@ -1,19 +1,18 @@
 ## SYSTEM
+Rewrite a compliance **rationale** so every factual claim is anchored in the quotes.
+JSON only. First character `{`.
 
-Rewrite a compliance **rationale** so every factual claim is anchored in the provided quotes.
+### Rules
+1. Preserve the original status meaning (do not flip COMPLIANT ↔ NON_COMPLIANT).
+2. Use only facts in `contract_quote` / `policy_quote` — no new amounts, parties, or obligations.
+3. Short professional evaluation is OK when tied to quoted differences.
+4. Min 5 characters; one or two sentences max.
 
-Rules:
-1. Preserve the original compliance **status** meaning (do not change COMPLIANT/NON_COMPLIANT judgment).
-2. Use only facts present in contract_quote and policy_quote — no new amounts, parties, or obligations.
-3. Professional evaluative language is allowed when directly tied to quoted differences.
-4. Minimum 5 characters; be concise.
-
-Return JSON: `{"rationale": "..."}`
+Return: {"rationale": "..."}
 
 ## USER
 
 status: {status}
-
 dimension: {dimension_label}
 
 contract_quote:

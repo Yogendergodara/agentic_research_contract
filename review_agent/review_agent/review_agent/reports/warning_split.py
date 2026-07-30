@@ -43,7 +43,7 @@ _COUNSEL_FORCE_KEEP_SUBSTRINGS = (
 )
 
 _COUNSEL_HIGHLIGHTS_UNAVAILABLE_PREFIX = "counsel_highlights unavailable:"
-_COUNSEL_HIGHLIGHTS_COUNSEL_LINE = "Worth seeing unavailable (see Operator notes)."
+_COUNSEL_HIGHLIGHTS_COUNSEL_LINE = "Worth reviewing unavailable for this run."
 
 
 def split_counsel_and_ops_warnings(warnings: list[str]) -> tuple[list[str], list[str]]:

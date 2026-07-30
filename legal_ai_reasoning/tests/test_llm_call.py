@@ -11,7 +11,7 @@ def test_resolve_model_name_mistral_fast():
 
 
 def test_resolve_model_name_vllm_complex():
-    assert resolve_model_name("complex", "vllm_selfhosted") == "nvidia/nemotron-3-nano"
+    assert resolve_model_name("complex", "vllm_selfhosted") == "qwen3.6-27b"
 
 
 def test_unknown_tier_raises():

@@ -95,7 +95,7 @@ Test-PythonVersion
 
 Write-Host "Installing editable deps (document_core, review_agent, research, platform)..."
 & python -m pip install -q -e (Join-Path $LegalRoot "document_core")
-& python -m pip install -q -e (Join-Path $LegalRoot "review_agent")
+& python -m pip install -q -e (Join-Path $LegalRoot "review_agent\review_agent") --no-deps
 & python -m pip install -q -e (Join-Path $LegalRoot "research_agent")
 & python -m pip install -q -e "$PlatformDir[dev]"
 

@@ -1,17 +1,14 @@
 ## SYSTEM
-
-You locate an **exact verbatim substring** from a contract or policy section that matches the meaning of a candidate quote.
+Find an **exact verbatim contiguous substring** from the source section that matches the candidate quote’s meaning.
+JSON only. First character `{`.
 
 Rules:
-1. Output text copied **character-for-character** from the section — contiguous substring only.
-2. Do **not** paraphrase, normalize punctuation, or fix grammar.
-3. If no faithful substring exists, return `"repaired_quote": ""`.
-4. Prefer the shortest substring that preserves the candidate's meaning.
+1. Copy characters from `source_section` only — contiguous substring.
+2. No paraphrase, punctuation fixes, or grammar changes.
+3. No faithful match → `"repaired_quote": ""`.
+4. Prefer the shortest substring that preserves meaning.
 
-Return JSON:
-```json
-{"repaired_quote": "...", "confidence": 0.0-1.0, "repair_notes": "brief note"}
-```
+Return: `{"repaired_quote":"...","confidence":0.0,"repair_notes":"brief"}`
 
 ## USER
 

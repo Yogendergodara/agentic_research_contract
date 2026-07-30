@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import threading
 from functools import lru_cache
 from typing import Literal
@@ -83,11 +84,23 @@ def embeddings_available() -> bool:
     settings = get_settings()
     if not settings.embedding_enabled:
         return False
+    backend = (settings.embedding_backend or "local").lower()
+    if backend in ("openai", "tei"):
+        return bool(settings.embedding_base_url)
     try:
         import sentence_transformers  # noqa: F401
     except ImportError:
         return False
     return True
+
+
+def _embed_api_key(settings) -> str:
+    return (
+        settings.embedding_api_key
+        or os.environ.get("EMBEDDING_API_KEY")
+        or os.environ.get("LLM_API_KEY")
+        or ""
+    )
 
 
 def _embed_texts_unlocked(
@@ -101,10 +114,36 @@ def _embed_texts_unlocked(
     settings = get_settings()
     if not settings.embedding_enabled:
         return None
+    backend = (settings.embedding_backend or "local").lower()
+    prepared = _prepare_texts(texts, input_type, settings.embedding_model)
+    if backend == "openai":
+        from document_core.embeddings.remote import embed_texts_openai
+
+        if not settings.embedding_base_url:
+            logger.warning("embedding_backend=openai but embedding_base_url is unset")
+            return None
+        return embed_texts_openai(
+            prepared,
+            base_url=settings.embedding_base_url,
+            api_key=_embed_api_key(settings),
+            model=settings.embedding_model,
+            timeout_seconds=settings.embedding_timeout_seconds,
+        )
+    if backend == "tei":
+        from document_core.embeddings.remote import embed_texts_tei
+
+        if not settings.embedding_base_url:
+            logger.warning("embedding_backend=tei but embedding_base_url is unset")
+            return None
+        return embed_texts_tei(
+            prepared,
+            base_url=settings.embedding_base_url,
+            api_key=_embed_api_key(settings),
+            timeout_seconds=settings.embedding_timeout_seconds,
+        )
     try:
         truncate_dim = settings.embedding_truncate_dim or None
         model = _load_model(settings.embedding_model, truncate_dim)
-        prepared = _prepare_texts(texts, input_type, settings.embedding_model)
         vectors = model.encode(prepared, normalize_embeddings=True)
         return [vector.tolist() for vector in vectors]
     except Exception as exc:  # noqa: BLE001
@@ -165,7 +204,9 @@ def warm_embeddings() -> dict[str, object]:
     settings = get_settings()
     truncate_dim = settings.embedding_truncate_dim or None
     try:
-        _load_model(settings.embedding_model, truncate_dim)
+        backend = (settings.embedding_backend or "local").lower()
+        if backend == "local":
+            _load_model(settings.embedding_model, truncate_dim)
         vector = embed_query("warmup")
     except Exception as exc:  # noqa: BLE001
         latency_ms = int((time.perf_counter() - started) * 1000)
