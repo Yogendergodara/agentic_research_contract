@@ -30,6 +30,9 @@ infra/venv/
 **/target/
 *.log
 *.log.*
+*.pid
+_policy_extract.txt
+research_agent/eval/reports/
 
 # IDE
 .idea/
