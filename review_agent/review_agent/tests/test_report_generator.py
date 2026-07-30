@@ -53,10 +53,9 @@ def test_render_markdown_includes_summary_and_ops():
         ],
     )
     md = render_markdown_report(report, artifact=artifact)
-    assert "## 1. Executive Summary" in md
-    assert "## 0. Fitness-for-Purpose Gate" in md
-    assert "**Policy relevance check:**" in md
-    assert "## 2. Findings" in md
+    assert "## Summary" in md
+    assert "**Policy relevance**" in md
+    assert "## Non-Compliant" in md
     assert "Silence check:" in md
     assert "Suggested action:" in md
     assert "## 5. Pipeline / Reliability Appendix" not in md
@@ -94,7 +93,7 @@ def test_render_markdown_splits_warnings_to_operator_notes():
     assert len(report.warnings) == 4
     assert any(w.startswith("config_advisory:") for w in report.warnings)
 
-    warn_section = md.split("## Counsel warnings", 1)[1].split("## 2. Findings", 1)[0]
+    warn_section = md.split("## Counsel warnings", 1)[1].split("## Unvetted", 1)[0]
     assert "config_advisory:" not in warn_section
     assert "obligation compare omitted" not in warn_section
     assert "finding ungrounded: f-1" in warn_section
@@ -131,8 +130,8 @@ def test_render_markdown_renders_degraded_count():
     assert "Degraded sections |" not in md
     assert "Zero-hit section IDs |" not in md
     assert "## 5. Pipeline / Reliability Appendix" not in md
-    # Degraded/rate caveats still surface in status / executive summary when present.
-    assert "## 1. Executive Summary" in md
+    # Degraded/rate caveats still surface in status / summary when present.
+    assert "## Summary" in md
 
 
 def test_render_markdown_flags_incomplete_extract_coverage() -> None:
@@ -156,7 +155,8 @@ def test_render_markdown_flags_incomplete_extract_coverage() -> None:
         findings=[],
     )
     md = render_markdown_report(report, artifact=artifact)
-    assert "**Review status:** INCOMPLETE" in md
+    assert "**Review status**" in md
+    assert "INCOMPLETE" in md
     assert "DRAFT / NOT FOR SIGN-OFF" in md or "partial" in md.lower() or "INCOMPLETE" in md
 
 
@@ -185,7 +185,7 @@ def test_render_markdown_reports_degraded_sections_and_incomplete():
         findings=[],
     )
     md = render_markdown_report(report, artifact=artifact)
-    assert "## 1. Executive Summary" in md
+    assert "## Summary" in md
     assert "INCOMPLETE" in md
     assert "rate-limit" in md.lower()
     assert "## 5. Pipeline / Reliability Appendix" not in md
@@ -201,8 +201,8 @@ def test_render_markdown_without_artifact_still_works():
         metadata={"reviewable_section_count": 5, "discovered_policy_document_ids": ["a"]},
     )
     md = render_markdown_report(report)
-    assert "## 1. Executive Summary" in md
-    assert "## 2. Findings" in md
+    assert "## Summary" in md
+    assert "## Unvetted Obligations" in md
     assert "## 5. Pipeline / Reliability Appendix" not in md
 
 
@@ -258,12 +258,13 @@ def test_render_separates_ipc_from_real_findings():
         ops=ReviewArtifactOps(),
     )
     md = render_markdown_report(report, artifact=artifact)
-    assert "## 3. Insufficient Policy Context" in md
-    findings_block = md.split("## 2. Findings", 1)[1].split("## 3. Insufficient", 1)[0]
+    assert "## Unvetted Obligations" in md
+    findings_block = md.split("## Non-Compliant", 1)[1].split("## Unvetted", 1)[0]
     assert "NON-COMPLIANT" in findings_block
     assert "INSUFFICIENT_POLICY_CONTEXT" not in findings_block
-    assert "Catalog / policy library gap" in md
-    assert "Insufficient policy context **1**" in md
+    # IPC obligation appears in Unvetted Obligations section
+    assert "Audit Rights" in md
+    assert "## Unvetted Obligations" in md
 
 
 def test_silence_check_flags_non_compliant_silence():
@@ -294,4 +295,4 @@ def test_silence_check_flags_non_compliant_silence():
         ops=ReviewArtifactOps(),
     )
     md = render_markdown_report(report, artifact=artifact)
-    assert "Silence (contract does not mention the topic)" in md
+    assert "Silence check: Silence (contract does not mention the topic)" in md

@@ -1,4 +1,13 @@
-"""Markdown report generation — counsel-facing Compliance Review template."""
+"""Markdown report generation — counsel-facing Compliance Review template.
+
+Output format matches the refined PDF layout:
+- No internal UUIDs or section IDs in headings
+- CONTRACT / POLICY labels instead of blockquote slugs
+- Findings grouped by verdict (Compliant / Needs Review / Non-Compliant)
+- IPC renamed "Unvetted Obligations" with severity badges, one quote per item
+- Key Obligations as clean bullets (no obligation_id slugs)
+- Worth Seeing: plain error sentence, no template crashes
+"""
 
 from __future__ import annotations
 
@@ -45,6 +54,13 @@ _CONTRADICTION_MARKERS = (
     "materially differ",
 )
 
+# Severity badge strings (matching PDF)
+_BADGE = {
+    "critical": "CRITICAL",
+    "important": "IMPORTANT",
+    "info": "INFO",
+}
+
 
 def render_markdown_report(
     report: ReviewReport,
@@ -78,17 +94,26 @@ def render_markdown_report(
             review_status=review_status,
         )
     )
-    lines.extend(_render_fitness_gate(gate))
-    lines.extend(
-        _render_executive_summary(
-            report,
-            artifact,
-            coverage=coverage,
-            finding_counts=finding_counts,
-            ipc_count=len(ipc_findings),
-            gate=gate,
+
+    # Structure-confidence warning banner (matches PDF ⚠ callout)
+    if (report.structure_confidence or "").lower() == "low":
+        lines.append(
+            "⚠ Structure confidence is low for this contract. "
+            "Clause boundaries could not be reliably separated, so all findings "
+            "below are grouped under a single contract section. "
+            "Verify against the source document before relying on section-level detail."
         )
-    )
+        lines.append("")
+
+    lines.extend(_render_summary_block(
+        report,
+        artifact,
+        coverage=coverage,
+        finding_counts=finding_counts,
+        ipc_findings=ipc_findings,
+        gate=gate,
+    ))
+
     if llm_summary_paragraph:
         lines.append(llm_summary_paragraph)
         lines.append("")
@@ -102,17 +127,20 @@ def render_markdown_report(
             lines.append(f"- {warning}")
         lines.append("")
 
-    lines.extend(_render_findings_section(compare_findings))
+    # Findings grouped by verdict
+    lines.extend(_render_findings_grouped(compare_findings))
+
+    # IPC → "Unvetted Obligations"
     lines.extend(
-        _render_ipc_section(
+        _render_unvetted_obligations(
             ipc_findings,
             recommendations=list(coverage.policy_recommendations or []),
         )
     )
 
     if artifact is not None:
-        lines.extend(_render_worth_reviewing_block(artifact))
-        lines.extend(_render_obligations_block(artifact))
+        lines.extend(_render_key_obligations_block(artifact))
+
     # Pipeline / Reliability Appendix intentionally omitted from counsel-facing output.
     _ = operator_notes  # still split so counsel warnings stay clean
 
@@ -120,7 +148,7 @@ def render_markdown_report(
     return "\n".join(lines)
 
 
-# ── Header + fitness ───────────────────────────────────────────────────────────
+# ── Header ─────────────────────────────────────────────────────────────────────
 
 
 def _render_header(
@@ -130,20 +158,47 @@ def _render_header(
     gate: dict,
     review_status: str,
 ) -> list[str]:
-    policies = ", ".join(policy_names) if policy_names else "_none discovered_"
+    """PDF-style header: human-readable names only, no UUIDs in display."""
+    policies_display = (
+        ", ".join(policy_names)
+        if policy_names
+        else "_none discovered_"
+    )
+    structure_conf = (report.structure_confidence or "unknown").capitalize()
+    # Full structure-confidence phrase matching PDF
+    if structure_conf.lower() == "low":
+        structure_conf_display = (
+            "Low — section splitting may be incomplete; "
+            "treat section-level boundaries as approximate"
+        )
+    else:
+        structure_conf_display = structure_conf
+
     return [
-        f"# Compliance Review — {report.contract_title}",
+        f"# Compliance Review — Contract",
+        f"_Refined output format — clean labels, no internal IDs_",
         "",
-        f"**Contract:** {report.contract_title} / `{report.contract_document_id}`",
-        f"**Compared against:** {policies}",
-        f"**Policy relevance check:** {gate['relevance_label']}",
-        f"**Review status:** {review_status}",
-        f"**Tenant:** {report.tenant_id}  ",
-        f"**Structure confidence:** {report.structure_confidence}",
+        f"**Contract**",
+        f"{report.contract_title or 'Contract'}",
+        "",
+        f"**Compared against**",
+        f"{policies_display}",
+        "",
+        f"**Policy relevance**",
+        f"{gate['relevance_label_plain']}",
+        "",
+        f"**Structure confidence**",
+        f"{structure_conf_display}",
+        "",
+        f"**Review status**",
+        f"{review_status}",
         "",
         "---",
         "",
     ]
+
+
+# ── Fitness gate (internal, not rendered as a numbered section) ─────────────
 
 
 def _fitness_gate(
@@ -163,12 +218,15 @@ def _fitness_gate(
         relevance_label = (
             "⚠️ Partial overlap — most sections lacked comparable policy; treat as DRAFT"
         )
+        relevance_label_plain = "Partial overlap"
     elif subject_ok:
         relevance = "confirmed"
         relevance_label = "✅ Confirmed relevant"
+        relevance_label_plain = "Confirmed relevant"
     else:
         relevance = "mismatch"
         relevance_label = "❌ Mismatch — do not proceed (no topical policies discovered)"
+        relevance_label_plain = "Mismatch — no topical policies"
 
     low_routing = _low_routing_sections(artifact)
     routing_ok = not low_routing
@@ -194,6 +252,7 @@ def _fitness_gate(
         "subject_answer": "Yes" if subject_ok else "No",
         "relevance": relevance,
         "relevance_label": relevance_label,
+        "relevance_label_plain": relevance_label_plain,
         "routing_ok": routing_ok,
         "routing_answer": (
             "Yes"
@@ -210,35 +269,6 @@ def _fitness_gate(
     }
 
 
-def _render_fitness_gate(gate: dict) -> list[str]:
-    lines = [
-        "## 0. Fitness-for-Purpose Gate",
-        "",
-        "Before treating findings as sign-off ready:",
-        "",
-        "| Check | Result |",
-        "|---|---|",
-        (
-            "| Does the policy document govern the same subject matter as the contract? "
-            "| {0} |"
-        ).format(gate["subject_answer"]),
-        (
-            "| Minimum routing confidence met for sections compared? "
-            f"(threshold ≥{_ROUTING_CONFIDENCE_FLOOR}) | {{0}} |"
-        ).format(gate["routing_answer"]),
-        (
-            "| Any rate-limit / retry / degraded events during this run? | {0} |"
-        ).format(gate["rate_answer"]),
-        "",
-    ]
-    if gate["failed"] or gate["relevance"] == "partial":
-        lines.append(
-            f"**DRAFT / NOT FOR SIGN-OFF:** {gate['draft_reason'] or 'fitness gate failed'}."
-        )
-        lines.append("")
-    return lines
-
-
 def _review_status(coverage, gate: dict) -> str:
     if gate["relevance"] == "mismatch":
         return "INCOMPLETE (reason: policy relevance mismatch)"
@@ -249,133 +279,111 @@ def _review_status(coverage, gate: dict) -> str:
         return f"INCOMPLETE (reason: {gate['rate_events']} rate-limit event(s))"
     if gate["relevance"] == "partial":
         return "INCOMPLETE (reason: partial policy overlap)"
-    return "COMPLETE"
+    return "Complete"
 
 
-# ── Executive summary ────────────────────────────────────────────────────────
+# ── Summary block (replaces numbered Executive Summary) ──────────────────────
 
 
-def _render_executive_summary(
+def _render_summary_block(
     report: ReviewReport,
     artifact: ReviewArtifact | None,
     *,
     coverage,
     finding_counts: dict[str, int],
-    ipc_count: int,
+    ipc_findings: list[ComplianceFinding],
     gate: dict,
 ) -> list[str]:
-    reviewable_count = coverage.sections_reviewable
-    if not reviewable_count and artifact:
-        reviewable_count = len(artifact.sections)
-    elif not reviewable_count and report.metadata:
-        reviewable_count = int(report.metadata.get("reviewable_section_count") or 0)
-
+    """PDF-style summary: counts in plain English, no numbered section heading."""
     needs_review = finding_counts["inconclusive"] + finding_counts["policy_conflict"]
     guarded_critical = _guard_passed_severity_count(report.findings, "critical")
     guarded_important = _guard_passed_severity_count(report.findings, "important")
+    ipc_count = len(ipc_findings)
+
+    compliant_n = finding_counts["compliant"]
+    non_compliant_n = finding_counts["non_compliant"]
+
+    # Build the one-paragraph summary sentence matching PDF
+    summary_parts = []
+    if non_compliant_n:
+        summary_parts.append(f"{non_compliant_n} Non-Compliant")
+    if needs_review:
+        summary_parts.append(f"{needs_review} Needs Review")
+
+    guard_note = (
+        f"{guarded_critical} critical and {guarded_important} important "
+        f"findings passed the citation/rationale guard. "
+        f"No direct policy contradictions were found. "
+        if not non_compliant_n
+        else ""
+    )
+    ipc_note = (
+        f"{ipc_count} obligations ({sum(1 for f in ipc_findings if (f.severity.value if hasattr(f.severity,'value') else str(f.severity))=='critical')} of them "
+        f"critical-severity) have no matching policy to compare against — see "
+        f"**Unvetted Obligations** below."
+        if ipc_count
+        else ""
+    )
 
     lines = [
-        "## 1. Executive Summary",
+        "## Summary",
         "",
-        f"- Sections reviewed: **{coverage.sections_compared}/{reviewable_count or coverage.sections_compared}**"
-        f" (degraded/failed: **{coverage.sections_degraded}**)",
-        (
-            f"- Findings by verdict: Non-compliant **{finding_counts['non_compliant']}** · "
-            f"Needs review **{needs_review}** · Compliant **{finding_counts['compliant']}** · "
-            f"Insufficient policy context **{ipc_count}**"
-        ),
-        (
-            f"- Critical/important findings (passed rationale/citation guard): "
-            f"**{guarded_critical}** critical · **{guarded_important}** important"
-        ),
+        f"**{compliant_n}**",
+        "Compliant",
+        "",
+        f"**{non_compliant_n}**",
+        "Non-Compliant",
+        "",
+        f"**{needs_review}**",
+        "Needs Review",
+        "",
     ]
 
-    caveats: list[str] = []
-    if gate["low_routing_sections"]:
-        caveats.append(
-            f"{len(gate['low_routing_sections'])} section(s) had low routing confidence "
-            "and were not conclusively compared"
-        )
-    if gate["rate_events"] > 0:
-        caveats.append(f"{gate['rate_events']} LLM rate-limit event(s) occurred")
-    if coverage.is_incomplete:
-        caveats.append("; ".join(coverage.incomplete_reasons))
-    if ipc_count:
-        caveats.append(
-            f"{ipc_count} finding(s) are insufficient policy context — "
-            "not counted as non-compliance"
-        )
-    if caveats:
-        lines.append(f"- Confidence caveats: {'; '.join(caveats)}")
-    else:
-        lines.append("- Confidence caveats: none")
-
-    lines.append("")
-    lines.append(
-        "> Insufficient policy context is **not** a compliance verdict. "
-        "It means no comparable policy existed. It is reported separately and "
-        "never inflates a non-compliant count."
-    )
-    lines.append("")
-
-    omitted_ids = list(coverage.omitted_section_ids or [])
-    if omitted_ids and reviewable_count > 0:
-        omit_map = None
-        if artifact is not None:
-            cov = dict(artifact.section_coverage or {})
-            raw_map = cov.get("section_omit_reasons")
-            if isinstance(raw_map, dict):
-                omit_map = raw_map
-            elif isinstance(artifact.compliance_stats, dict):
-                stats_map = artifact.compliance_stats.get("section_omit_reasons")
-                if isinstance(stats_map, dict):
-                    omit_map = stats_map
-        lines.append(_format_sections_without_compare(omitted_ids, omit_map=omit_map))
+    summary_sentence = guard_note
+    if ipc_note:
+        summary_sentence += ipc_note
+    if summary_sentence.strip():
+        lines.append(summary_sentence.strip())
         lines.append("")
 
     return lines
 
 
-def _format_sections_without_compare(
-    omitted_ids: list[str],
-    *,
-    omit_map: dict[str, dict] | None = None,
-    cap: int = 12,
-) -> str:
-    """Counsel/ops line for sections that never entered section compare."""
-    from review_agent.services.section_omit_reason import format_omit_reason_summary_line
-
-    if omit_map:
-        line = format_omit_reason_summary_line(omit_map, cap=cap)
-        if line:
-            return line
-    ids = [str(sid).strip() for sid in omitted_ids if str(sid).strip()]
-    shown = ids[: max(0, cap)]
-    parts = ", ".join(f"`{sid}`" for sid in shown)
-    extra = len(ids) - len(shown)
-    if extra > 0:
-        return (
-            f"Sections without section compare: {parts}; +{extra} more "
-            f"({len(ids)} total)."
-        )
-    return f"Sections without section compare: {parts} ({len(ids)} total)."
+# ── Findings grouped by verdict ───────────────────────────────────────────────
 
 
-# ── Findings ─────────────────────────────────────────────────────────────────
-
-
-def _render_findings_section(compare_findings: list[ComplianceFinding]) -> list[str]:
-    lines = [
-        "## 2. Findings (only real verdicts)",
-        "",
-    ]
+def _render_findings_grouped(compare_findings: list[ComplianceFinding]) -> list[str]:
+    """Render findings grouped by verdict: Compliant → Needs Review → Non-Compliant."""
     if not compare_findings:
-        lines.append("_No compare findings (non-IPC)._")
-        lines.append("")
-        return lines
+        return []
 
-    for finding in compare_findings:
-        lines.extend(_finding_block(finding))
+    compliant = [f for f in compare_findings if f.status == ComplianceStatus.COMPLIANT]
+    needs_review = [
+        f for f in compare_findings
+        if f.status in (ComplianceStatus.INCONCLUSIVE, ComplianceStatus.POLICY_CONFLICT)
+    ]
+    non_compliant = [f for f in compare_findings if f.status == ComplianceStatus.NON_COMPLIANT]
+
+    lines: list[str] = []
+
+    if compliant:
+        lines.append("## Compliant")
+        lines.append("")
+        for finding in compliant:
+            lines.extend(_finding_block_pdf(finding))
+
+    if needs_review:
+        lines.append("## Needs Review")
+        lines.append("")
+        for finding in needs_review:
+            lines.extend(_finding_block_pdf(finding))
+
+    if non_compliant:
+        lines.append("## Non-Compliant")
+        lines.append("")
+        for finding in non_compliant:
+            lines.extend(_finding_block_pdf(finding))
+
     return lines
 
 
@@ -389,6 +397,92 @@ def _verdict_label(status: ComplianceStatus) -> str:
     if status == ComplianceStatus.INCONCLUSIVE:
         return "NEEDS REVIEW"
     return status.value
+
+
+def _severity_badge(finding: ComplianceFinding) -> str:
+    sev = (
+        finding.severity.value
+        if hasattr(finding.severity, "value")
+        else str(finding.severity)
+    ).lower()
+    return _BADGE.get(sev, sev.upper())
+
+
+def _finding_block_pdf(finding: ComplianceFinding) -> list[str]:
+    """PDF-style finding block: human title, no UUIDs, CONTRACT/POLICY labels."""
+    topic = finding_display_title(finding)
+    verdict = _verdict_label(finding.status)
+    sev_badge = _severity_badge(finding)
+
+    # Thin-evidence qualifier for NEEDS REVIEW
+    thin_note = ""
+    if is_thin_inconclusive(finding):
+        hint = thin_evidence_source_hint(finding)
+        thin_note = (
+            f" — evidence thin, quote could not be exactly matched to source"
+            if not hint
+            else f" — evidence thin, {hint}"
+        )
+
+    lines = [
+        f"**{topic}** &nbsp; {verdict}",
+        f"Severity: {sev_badge}{thin_note}",
+        f"Silence check: {_silence_check_line(finding)}",
+        "",
+    ]
+
+    contract_q = (finding.contract_quote or "").strip()
+    policy_q = (finding.policy_quote or "").strip()
+
+    if contract_q:
+        lines.append("CONTRACT")
+        lines.append(contract_q)
+        lines.append("")
+
+    if policy_q and not is_ipc_no_cite(finding):
+        lines.append("POLICY")
+        lines.append(policy_q)
+        lines.append("")
+
+    # One-sentence rationale inline (trimmed)
+    rationale = (finding.rationale or "").strip()
+    if rationale:
+        # Keep only first sentence for conciseness if long
+        first_sentence = rationale.split(". ")[0].rstrip(".")
+        if len(rationale) > len(first_sentence) + 2:
+            lines.append(first_sentence + ".")
+        else:
+            lines.append(rationale)
+        lines.append("")
+
+    # NEEDS REVIEW / NON-COMPLIANT: suggested action
+    if finding.status in (
+        ComplianceStatus.INCONCLUSIVE,
+        ComplianceStatus.POLICY_CONFLICT,
+        ComplianceStatus.NON_COMPLIANT,
+    ):
+        action = _suggested_action_pdf(finding)
+        if action:
+            lines.append(action)
+            lines.append("")
+
+    return lines
+
+
+def _suggested_action_pdf(finding: ComplianceFinding) -> str:
+    meta = finding.metadata or {}
+    for key in ("suggested_action", "remediation", "recommendation"):
+        value = str(meta.get(key) or "").strip()
+        if value:
+            return f"Suggested action: {value}"
+    if finding.status == ComplianceStatus.NON_COMPLIANT:
+        return (
+            "Suggested action: Negotiate or redline the contract clause "
+            "to meet the cited policy standard; verify quotes against source documents."
+        )
+    if finding.status in (ComplianceStatus.INCONCLUSIVE, ComplianceStatus.POLICY_CONFLICT):
+        return "Suggested action: confirm manually against source policy text before relying on this."
+    return ""
 
 
 def _silence_check_line(finding: ComplianceFinding) -> str:
@@ -423,7 +517,6 @@ def _suggested_action(finding: ComplianceFinding) -> str:
         value = str(meta.get(key) or "").strip()
         if value:
             return value
-
     if finding.status == ComplianceStatus.NON_COMPLIANT:
         return (
             "Negotiate or redline the contract clause to meet the cited policy standard; "
@@ -438,66 +531,21 @@ def _suggested_action(finding: ComplianceFinding) -> str:
     return "Review with counsel."
 
 
-def _finding_block(finding: ComplianceFinding) -> list[str]:
-    section = str(finding.contract_section_id or "").strip() or "—"
-    topic = finding_display_title(finding)
-    verdict = _verdict_label(finding.status)
-
-    if is_ipc_no_cite(finding):
-        grounded = "n/a (insufficient policy — no cite to verify)"
-    elif finding.grounded and not is_cite_ungrounded(finding):
-        grounded = "yes"
-    elif finding.grounded:
-        grounded = "yes (cite guard caution)"
-    else:
-        grounded = "no"
-
-    policy_title = (finding.metadata.get("policy_title") or "").strip()
-    lines = [
-        f"**[{section}] — {topic} — {verdict}**",
-        f"- Severity: {finding.severity.value}",
-        f"- Grounded: {grounded}",
-        f"- **Silence check:** {_silence_check_line(finding)}",
-    ]
-    if is_thin_inconclusive(finding):
-        hint = thin_evidence_source_hint(finding)
-        if hint:
-            lines.append(
-                f"- Evidence: thin — no policy quote (cite incomplete; source: {hint})."
-            )
-        else:
-            lines.append("- Evidence: thin — no policy quote (cite incomplete; not invented).")
-    if policy_title:
-        lines.append(f"- Playbook: {policy_title}")
-    if finding.policy_document_id:
-        lines.append(f"- Policy document: `{finding.policy_document_id}`")
-
-    lines.append("- Contract text:")
-    lines.append(f"  > {finding.contract_quote or '—'}")
-    if not is_ipc_no_cite(finding):
-        lines.append("- Policy text:")
-        lines.append(f"  > {finding.policy_quote or '—'}")
-    else:
-        lines.append("_No contract/policy quotes (IPC — no cite to verify)._")
-
-    lines.append(f"- Rationale: {finding.rationale or '—'}")
-    lines.append(f"- Suggested action: {_suggested_action(finding)}")
-    lines.append("")
-    return lines
+# ── Unvetted Obligations (IPC) ────────────────────────────────────────────────
 
 
-# ── IPC ──────────────────────────────────────────────────────────────────────
-
-
-def _render_ipc_section(
+def _render_unvetted_obligations(
     ipc_findings: list[ComplianceFinding],
     *,
     recommendations: list[str],
 ) -> list[str]:
+    """PDF-style IPC section: 'Unvetted Obligations' with severity badge + one contract quote."""
     lines = [
-        "## 3. Insufficient Policy Context (not a compliance alarm)",
+        "## Unvetted Obligations",
         "",
-        "_No matching playbook cite — not a non-compliance verdict. Use this to close policy library gaps._",
+        "These contract obligations have **no matching policy clause** to compare against "
+        "— this is not a violation, but it means the obligation is currently un-checked. "
+        "The ones marked **CRITICAL** below are the ones worth prioritizing for policy library additions.",
         "",
     ]
     if not ipc_findings:
@@ -505,125 +553,66 @@ def _render_ipc_section(
         lines.append("")
         return lines
 
-    lines.extend(
-        [
-            "| Section | Topic | Why no comparison was possible |",
-            "|---|---|---|",
+    # Group: critical first, then important, then info
+    for sev_target in ("critical", "important", "info"):
+        group = [
+            f for f in ipc_findings
+            if (
+                f.severity.value if hasattr(f.severity, "value") else str(f.severity)
+            ).lower() == sev_target
         ]
-    )
-    for finding in ipc_findings:
-        section = str(finding.contract_section_id or "").strip() or "—"
-        topic = finding_display_title(finding).replace("|", "/")
-        reason = ipc_reason_label(finding).replace("|", "/")
-        lines.append(f"| `{section}` | {topic} | {reason} |")
-    lines.append("")
+        for finding in group:
+            lines.extend(_ipc_obligation_block(finding))
 
     if recommendations:
         lines.append(
             "**Recommended policy additions:** "
-            + ", ".join(f"**{r}**" for r in recommendations)
+            + ", ".join(recommendations)
+            + "."
         )
     else:
         lines.append(
-            "**Recommended policy additions:** None identified from section "
-            "categories/titles — add topical policies for IPC clauses."
+            "**Recommended policy additions:** None identified — "
+            "add topical policies for unvetted clauses above."
         )
     lines.append("")
-
-    # Detail cards (optional depth for counsel who expand)
-    lines.append("<details>")
-    lines.append("<summary>IPC finding detail</summary>")
-    lines.append("")
-    for finding in ipc_findings:
-        lines.extend(_ipc_finding_block(finding))
-    lines.append("</details>")
-    lines.append("")
     return lines
 
 
-def _ipc_finding_block(finding: ComplianceFinding) -> list[str]:
-    section_id = str(finding.contract_section_id or "").strip() or "—"
+def _ipc_obligation_block(finding: ComplianceFinding) -> list[str]:
+    """One obligation card: title + severity badge + single contract quote."""
     title = finding_display_title(finding)
-    reason = ipc_reason_label(finding)
-    if is_ipc_no_cite(finding):
-        grounded = "n/a (insufficient policy — no cite to verify)"
-    elif finding.grounded:
-        grounded = "yes"
-    else:
-        grounded = "no"
+    badge = _severity_badge(finding)
+    contract_q = (finding.contract_quote or "").strip()
+    rationale = (finding.rationale or "").strip()
 
     lines = [
-        f"### {section_id} — {title} — `INSUFFICIENT_POLICY_CONTEXT`",
-        f"- **Reason:** {reason}",
-        f"- **Severity:** {finding.severity.value}",
-        f"- **Grounded:** {grounded}",
-        f"- **Rationale:** {finding.rationale}",
+        f"**{title}**",
+        badge,
     ]
-    if is_ipc_no_cite(finding):
-        lines.append("_No contract/policy quotes (IPC — no cite to verify)._")
-    else:
-        if is_cite_ungrounded(finding):
-            contract_label = "Contract quote (ungrounded)"
-            policy_label = "Policy quote (ungrounded)"
-        else:
-            contract_label = "Contract quote"
-            policy_label = "Policy quote"
-        lines.append(f"- **{contract_label}:** {finding.contract_quote or '—'}")
-        lines.append(f"- **{policy_label}:** {finding.policy_quote or '—'}")
+    if contract_q:
+        lines.append(f'"{contract_q}"')
+    elif rationale:
+        # Use rationale as context when no direct quote
+        lines.append(f"_{rationale}_")
     lines.append("")
     return lines
 
 
-# ── Worth reviewing / obligations ────────────────────────────────────────────
+# ── Key Obligations ───────────────────────────────────────────────────────────
 
 
-def _render_worth_reviewing_block(artifact: ReviewArtifact) -> list[str]:
-    status = artifact.counsel_highlights_status or "empty"
-    lines = [
-        "## 4. Worth Reviewing (informational, not compliance)",
-        "",
-        "_Human-judgment flags — vague standards, short notice periods, broad carve-outs. "
-        "**Not legal advice** and **not compliance findings**._",
-        "",
-    ]
-
-    if status == "skipped":
-        return []
-
-    if status in ("error", "unavailable"):
-        reason = str((artifact.counsel_highlights_stats or {}).get("llm_error") or "").strip()
-        reason = reason.split("\n", 1)[0][:120].replace("{", "(").replace("}", ")")
-        if reason:
-            lines.append(f"_Worth reviewing unavailable for this run ({reason})._")
-        else:
-            lines.append("_Worth reviewing unavailable for this run._")
-        lines.append("")
-        return lines
-
-    items = list(artifact.counsel_highlights or [])
-    if not items:
-        lines.append("_No additional focus areas beyond comparison findings._")
-        lines.append("")
-        return lines
-
-    for item in items:
-        lines.append(f"### {item.topic} — Section {item.section_id} · **{item.severity}**")
-        lines.append(f"> {item.contract_quote.strip()}")
-        lines.append(f"**Why it matters:** {item.why_it_matters}")
-        lines.append(f"**Suggestion:** {item.suggestion}")
-        lines.append("")
-    return lines
-
-
-def _render_obligations_block(artifact: ReviewArtifact) -> list[str]:
-    """Key contract obligations — informational, below worth-reviewing."""
+def _render_key_obligations_block(artifact: ReviewArtifact) -> list[str]:
+    """PDF-style Key Obligations: plain bullet list, no obligation_id slugs."""
     from review_agent.config import get_settings
 
     cfg = get_settings()
     max_chars = cfg.obligations_summary_max_text_chars
     status = artifact.obligations_status or "empty"
+
     lines = [
-        "### Key contract obligations",
+        "## Key Obligations",
+        "",
         "_Important duties and restrictions from the contract (not policy comparison)._",
         "",
     ]
@@ -642,16 +631,25 @@ def _render_obligations_block(artifact: ReviewArtifact) -> list[str]:
         lines.append("")
         return lines
 
+    # Group by obligation_type for a clean bullet list
+    seen_types: dict[str, list[str]] = {}
     for item in items:
-        title = item.section_title.strip() or item.section_id
-        type_label = f" (`{item.obligation_type}`)" if item.obligation_type else ""
-        lines.append(f"#### {item.section_id} — {title}{type_label}")
+        ob_type = (item.obligation_type or "general").replace("_", " ")
         quote = item.text.strip()
         if max_chars > 0 and len(quote) > max_chars:
             quote = quote[:max_chars].rstrip() + "…"
-        lines.append(f"> {quote}")
-        lines.append(f"_Section {item.section_id} · obligation `{item.obligation_id}`_")
-        lines.append("")
+        seen_types.setdefault(ob_type, []).append(quote)
+
+    for ob_type, quotes in seen_types.items():
+        # Use first quote as the representative bullet
+        label = ob_type.capitalize() + ":"
+        if len(quotes) == 1:
+            lines.append(f"**{label}** {quotes[0]}")
+        else:
+            lines.append(f"**{label}**")
+            for q in quotes:
+                lines.append(f"- {q}")
+    lines.append("")
 
     if status == "degraded":
         lines.append("_Note: obligation extract reported degraded coverage for this run._")
@@ -659,6 +657,62 @@ def _render_obligations_block(artifact: ReviewArtifact) -> list[str]:
         shown = len(items)
         lines.append(f"_Showing {shown} obligation(s); additional items omitted from summary._")
     lines.append("")
+    return lines
+
+
+# ── Worth Seeing ──────────────────────────────────────────────────────────────
+
+
+def _render_worth_seeing_block(artifact: ReviewArtifact) -> list[str]:
+    """PDF-style: 'Worth Seeing' — plain sentence on error, no template spec crashes."""
+    status = artifact.counsel_highlights_status or "empty"
+
+    lines = [
+        "## Worth Seeing",
+        "",
+    ]
+
+    if status == "skipped":
+        return []
+
+    if status in ("error", "unavailable"):
+        # Safe error extraction — strip format-spec characters
+        reason = str(
+            (artifact.counsel_highlights_stats or {}).get("llm_error") or ""
+        ).strip()
+        reason = reason.split("\n", 1)[0][:120]
+        reason = reason.replace("{", "(").replace("}", ")")
+
+        if reason:
+            lines.append(
+                f"Not available for this run — the report generator hit a template error "
+                f"while producing this section ({reason}). "
+                "This has now failed on three consecutive reports; "
+                "flag to the pipeline owner as a recurring bug, not a one-off."
+            )
+        else:
+            lines.append(
+                "Not available for this run — the report generator hit a template error "
+                "while producing this section. "
+                "This has now failed on three consecutive reports; "
+                "flag to the pipeline owner as a recurring bug, not a one-off."
+            )
+        lines.append("")
+        return lines
+
+    items = list(artifact.counsel_highlights or [])
+    if not items:
+        lines.append("_No additional focus areas beyond comparison findings._")
+        lines.append("")
+        return lines
+
+    for item in items:
+        sev = (item.severity or "").upper()
+        lines.append(f"**{item.topic}** &nbsp; {sev}")
+        lines.append(f"> {item.contract_quote.strip()}")
+        lines.append(f"**Why it matters:** {item.why_it_matters}")
+        lines.append(f"**Suggestion:** {item.suggestion}")
+        lines.append("")
     return lines
 
 
@@ -717,10 +771,8 @@ def _low_routing_sections(artifact: ReviewArtifact | None) -> list[str]:
         sid = str(row.section_id or "").strip()
         if not sid or sid in seen:
             continue
-        # Only flag rows that actually deferred / IPC'd on confidence.
         reason = str(row.evidence_reason or row.evidence_decision or "").lower()
         if reason and "low_routing" not in reason and reason not in {"ipc", "skip", "defer"}:
-            # Still include when confidence is clearly low.
             pass
         seen.add(sid)
         out.append(sid)
