@@ -21,6 +21,8 @@ class DocumentCoreSettings(BaseSettings):
 
     document_store_backend: Literal["pgvector"] = "pgvector"
     database_url: str | None = None
+    auth_required: bool = True
+    jwt_secret: str = "legalai-dev-shared-secret-change-me-32bytes-min"
     search_backend: Literal["lexical", "hybrid"] = "lexical"
     search_hybrid_alpha: float = 0.5
     retrieval_recall_top_k: int = 20
@@ -45,18 +47,23 @@ class DocumentCoreSettings(BaseSettings):
     embedding_dim: int = 768
     embedding_truncate_dim: int | None = None
     # M3 — max concurrent encode calls (threading.Semaphore).
-    # Default 2. Set 0 for unlimited (legacy / emergency). Env: EMBEDDING_MAX_CONCURRENCY
     embedding_max_concurrency: int = 2
     # C2 — log embed_ms/sql_ms for search paths (default OFF; staging diagnosis only).
-    # Env: MCP_SEARCH_TIMING_ENABLED
     mcp_search_timing_enabled: bool = False
+    mcp_to_thread_workers: int = 8
+    mcp_embed_warmup_enabled: bool = True
+    mcp_embed_warmup_timeout_seconds: float = 45.0
     # FTS-2 — query parser for policy child FTS (default plain = legacy AND).
-    # Env: FTS_QUERY_MODE=plain|websearch|or_terms
-    # Kill-switch: FTS_QUERY_MODE=plain
     fts_query_mode: Literal["plain", "websearch", "or_terms"] = "plain"
     # Max terms when FTS_QUERY_MODE=or_terms (and shared with compact helpers).
     fts_query_max_terms: int = 12
     policy_stale_days: int = 0
+    # Ingest LLM settings
+    llm_provider: str = "openai"
+    llm_base_url: str | None = None
+    llm_api_key: str | None = None
+    llm_model: str = "qwen3.6-27b"
+    llm_enable_thinking: bool = False
     category_tagger_enabled: bool = True
     category_tagger_mode: Literal["auto", "llm", "keyword"] = "llm"
     category_tagger_model: str = "mistral-small-latest"
@@ -88,18 +95,10 @@ class DocumentCoreSettings(BaseSettings):
     # Empty default keeps Java/legacy sync unbroken.
     policy_sync_require_manifest_tenants: str = ""
     # IDX-R2b: fail activate when material fingerprint changed but generation was cloned
-    # (stale embeddings under new fingerprint). Default OFF until staging proves.
     index_activate_block_material_clone_stale: bool = False
-    # Refuse incremental sync (replace_policies=False) when material fingerprint would change.
-    # Default OFF; prefer runbook. Enable for prod cutover windows.
     index_sync_require_replace_on_material_delta: bool = False
-    # IDX-R6: cutover profile — prod refuses literal unpinned embedding_revision at begin.
     index_cutover_profile: Literal["dev", "staging", "prod"] = "dev"
-    # IDX-R3: include chunk_config + embedding identity in content_hash. Default OFF —
-    # enable only for staging/prod rebuild windows (forces re-ingest).
     content_hash_include_chunk_config: bool = False
-    # IDX-R4: include per-section category digest in content_hash. Default OFF —
-    # prefer campaign replace_policies for retags.
     content_hash_include_section_categories: bool = False
 
     @field_validator("embedding_truncate_dim", mode="before")

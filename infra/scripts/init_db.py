@@ -24,16 +24,27 @@ def main() -> None:
         sys.exit(1)
 
     print(f"Connecting to {database_url.split('@')[-1]} ...")
+    conn = None
+    for attempt in range(1, 11):
+        try:
+            conn = psycopg2.connect(database_url)
+            break
+        except psycopg2.OperationalError as exc:
+            print(f"Attempt {attempt}/10 failed: {exc}", file=sys.stderr)
+            if attempt == 10:
+                sys.exit(1)
+            import time
+            time.sleep(2)
+
     try:
-        conn = psycopg2.connect(database_url)
         conn.autocommit = True
         with conn.cursor() as cur:
             for migration in migration_files:
                 print(f"Applying {migration.name} ...")
                 cur.execute(migration.read_text(encoding="utf-8"))
         conn.close()
-    except psycopg2.OperationalError as exc:
-        print(f"Connection failed: {exc}", file=sys.stderr)
+    except Exception as exc:
+        print(f"Migration error: {exc}", file=sys.stderr)
         sys.exit(1)
 
     print("Migrations applied successfully.")

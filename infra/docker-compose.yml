@@ -1,14 +1,8 @@
 services:
   searxng:
-    # Pinned to the digest currently validated in this stack — "latest" moves
-    # underneath you on every pull. Bump deliberately: `docker pull searxng/searxng:latest`,
-    # verify, then update this digest.
     image: searxng/searxng@sha256:5db870274800e0ed53ffe3c94806523f5313b00f5f7fc038f9e345e867c1f10b
     container_name: legalai-searxng
     ports:
-      # Host 3002 is frequently held by a stale binding (old open-websearch /
-      # wslrelay). In-network consumers use http://searxng:8080, so the host
-      # port is only for debugging from the host.
       - "3003:8080"
     volumes:
       - ./searxng:/etc/searxng:rw
@@ -44,7 +38,6 @@ services:
         -c max_connections=100
     volumes:
       - postgres_data:/var/lib/postgresql/data
-      # Init script creates legalai_java database for the Java backend
       - ./postgres-init:/docker-entrypoint-initdb.d
     networks:
       - legalai-internal
@@ -52,7 +45,7 @@ services:
       - "5432"
     restart: unless-stopped
     ports:
-      - "5435:5432"   # host 5435 — avoid conflict with local Postgres on 5432
+      - "5435:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U legalai -d legalai"]
       interval: 5s
@@ -90,25 +83,12 @@ services:
     environment:
       WEBSEARCH_BASE_URL: http://searxng:8080
       WEBSEARCH_BACKEND: searxng
-      # Gov/legal sites 403 the honest bot UA (indiacode: 403/407B vs
-      # 200/267KB with a browser UA; indiankanoon serves a 311B stub vs 27KB).
-      # Public documents; without this every statute-text fetch fails.
       PAGE_FETCH_USER_AGENT: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
-      # Jina Reader for full-content fetch fallback (free ~1M tokens/month)
       JINA_API_KEY: ${JINA_API_KEY:-}
       JINA_READER_ENABLED: "true"
-      # Disabled 2026-07-10: the configured JINA_API_KEY is rejected (401), so the
-      # search fallback only burned the remaining budget. Reader (r.jina.ai) works keyless.
       JINA_SEARCH_ENABLED: "false"
-      # Free SearXNG-first retrieval. Keep DDG fallback disabled unless explicitly needed.
       SEARCH_SKIP_REDUNDANT_WEB: "false"
       SEARXNG_FALLBACK_TO_DUCKDUCKGO: "false"
-      # Per-call budget must exceed searxng's own engine wait (~3s cold, see
-      # infra/searxng/settings.yml outgoing.request_timeout) or every call ReadTimeouts.
-      # Global budget sized for the full tier-0/1/2 escalation ladder
-      # (legal_authority_search.py) in the worst case where every earlier
-      # tier comes back empty — still well within the platform's 45s
-      # per-query research timeout.
       LEGAL_AUTHORITY_GLOBAL_TIMEOUT: "22"
       LEGAL_AUTHORITY_CALL_TIMEOUT: "8"
       LOG_LEVEL: INFO
@@ -116,10 +96,6 @@ services:
       DATABASE_URL: postgresql://legalai:${POSTGRES_PASSWORD}@postgres:5432/legalai
       EMBEDDING_MODEL: nomic-ai/modernbert-embed-base
       SEMANTIC_HYBRID_ALPHA: 0.5
-      # Semantic reranking of live SearXNG results.
-      # "local" = in-process MiniLM cosine (~300 ms/pool on CPU).
-      # Switch to "ollama" + RERANKER_MODEL=bge-m3 only with a GPU-backed Ollama —
-      # measured ~15 s/pool on CPU, which stalls every search call.
       RERANKER_ENABLED: "true"
       RERANKER_PROVIDER: local
       RERANKER_MODEL: nomic-embed-text
@@ -127,17 +103,9 @@ services:
       RERANKER_POOL_SIZE: 25
       RERANKER_TIMEOUT: 8
       RERANKER_WEIGHT: 0.55
-      # Must match legal-ai-platform and document-mcp — same shared-secret trust
-      # (a token minted by Java or legal-ai-platform's own /auth/login validates here).
-      # Sourced from infra/.env (auto-loaded by compose for ${...} interpolation
-      # since it sits next to this file) — rotate by editing that file, not here.
       AUTH_REQUIRED: "true"
       JWT_SECRET: ${JWT_SECRET}
     volumes:
-      # Persist the HuggingFace model cache: the embedding model
-      # (~600MB, EMBEDDING_MODEL above) is downloaded at first use, and
-      # without this volume every container recreation re-downloads it —
-      # stalling rerank/semantic search for minutes.
       - hf_cache:/root/.cache/huggingface
     extra_hosts:
       - "host.docker.internal:host-gateway"
@@ -159,7 +127,6 @@ services:
     deploy:
       resources:
         limits:
-          # Embedding model + reranker pool are the heaviest CPU/RAM consumers in the stack.
           memory: 3G
 
   legal-ai-platform:
@@ -174,37 +141,6 @@ services:
     environment:
       PLATFORM_PORT: "8000"
       PLATFORM_HOST: "0.0.0.0"
-      # LLM: Groq (OpenAI-compatible, hosted) — llama models are ~3.5x faster
-      # per token than the self-hosted Nemotron and far more reliable (no raw
-      # Tailscale-peer single point of failure). The self-hosted Nemotron path
-      # hung on transient blips and blew past the 300s research cap; Groq does a
-      # full research run in seconds.
-      #
-      # Groq PER-MODEL token/min (TPM) limits are the constraint. A single research
-      # run makes several LLM calls; concentrating the heavy ones on ONE model
-      # exhausts that model's TPM (and its daily TPD) and 429s the writer
-      # ("daily token limit reached"). So SPREAD roles across DISTINCT Groq models,
-      # each with its own TPM+TPD bucket — combined headroom ~64k TPM instead of a
-      # single 30k, and ~5x the daily capacity:
-      #   - writer  -> llama-3.3-70b-versatile (llama-4-scout was removed from Groq
-      #                2026-07-17; 70b is the durable writer replacement)
-      #   - reasoning(brief/search-plan) -> gpt-oss-120b (supports json_schema
-      #                structured output, which the brief needs)
-      #   - researcher -> gpt-oss-20b
-      #   - compress/supervisor -> llama-3.3-70b-versatile (shared bucket with writer)
-      #   - verifier -> gpt-oss-20b        (skipped when LLM_SKIP_VERIFIER=true)
-      #   - light (intent/entity/summaries/continuation) -> llama-3.1-8b-instant
-      #
-      # NOTE: Groq limits are PER-ORG, not per-key — rotating GROQ_API_KEY on the
-      # same account does NOT reset an exhausted quota. Sustained/concurrent load
-      # can still hit daily caps; for guaranteed no-limits either upgrade the Groq
-      # tier or route the writer to the self-hosted Nemotron (LLM_BASE_URL_WRITER
-      # + LLM_MODEL_WRITER=nvidia/nemotron-3-nano). Nemotron stays as the fallback.
-      #
-      # LLM_API_KEY is set empty on purpose: model_config._env() treats "" as
-      # unset, so get_chat_model falls through to GROQ_API_KEY (from the env_file,
-      # NOT visible to compose ${...} substitution). Do not put ${GROQ_API_KEY}
-      # here — it resolves against infra/.env / the shell, not the container.
       LLM_BASE_URL: ${LLM_BASE_URL:-https://api.groq.com/openai/v1}
       LLM_API_KEY: ""
       LLM_PROVIDER: openai
@@ -217,15 +153,9 @@ services:
       LLM_MODEL_COMPRESS: llama-3.3-70b-versatile
       LLM_MODEL_SUPERVISOR: llama-3.3-70b-versatile
       LLM_MODEL_VERIFIER: openai/gpt-oss-20b
-      # Failover to the self-hosted Nemotron gateway (unlimited throughput, no
-      # rate limit) when Groq is unreachable/throttled. Used by the intent
-      # LlmClient path (LangChainLlmClient) via model_config's fallback; a raw
-      # Tailscale peer IP with no DNS behind it.
       LLM_BASE_URL_FALLBACK: ${NEMOTRON_BASE_URL:-http://100.71.181.78:8000/v1}
       LLM_MODEL_FALLBACK: nvidia/nemotron-3-nano
       LLM_API_KEY_FALLBACK: not-needed
-      # Review lane ONLY → local Nemotron (policy_compare / contract_qa /
-      # scoped_check / review-intent). Research stays on Groq roles above.
       REVIEW_LLM_BASE_URL: ${NEMOTRON_BASE_URL:-http://100.71.181.78:8000/v1}
       REVIEW_LLM_MODEL: nvidia/nemotron-3-nano
       REVIEW_LLM_PROVIDER: openai
@@ -236,11 +166,6 @@ services:
       SCOPED_CHECK_LLM_MODEL: nvidia/nemotron-3-nano
       REVIEW_INTENT_LLM_BASE_URL: ${NEMOTRON_BASE_URL:-http://100.71.181.78:8000/v1}
       REVIEW_INTENT_LLM_MODEL: nvidia/nemotron-3-nano
-      # Was "false": get_current_principal short-circuited to an anonymous
-      # principal, and enrich_agent_request trusted body-supplied user_id/
-      # tenant_id/role with zero verification — anyone hitting /query directly
-      # could impersonate any tenant. Java now mints a real Bearer token
-      # (JwtService.generateInternalServiceToken) on every call.
       AUTH_REQUIRED: "true"
       DATABASE_URL: postgresql://legalai:${POSTGRES_PASSWORD}@postgres:5432/legalai
       RETRIEVAL_SERVER_URL: http://retrieval-mcp:8001
@@ -272,12 +197,6 @@ services:
     deploy:
       resources:
         limits:
-          # Bumped from 1G: a real contract review loads a reranker model
-          # in-process (document_core.embeddings.reranker_service,
-          # BAAI/bge-reranker-v2-m3) on top of the LLM/langchain stack — 1G
-          # was silently OOM-killing the container mid-review with no
-          # traceback (the process just vanishes; restart: unless-stopped
-          # masked it as a clean restart).
           memory: 3G
 
   java-backend:
@@ -298,9 +217,6 @@ services:
       PYTHON_CLIENT_URL: http://legal-ai-platform:8000
       DOCUMENT_MCP_URL: http://document-mcp:8002
       JWT_SECRET: ${JWT_SECRET}
-      # Was "false" over plain HTTP. Now safe: nginx terminates TLS (self-signed,
-      # see infra/nginx/nginx.conf) and redirects all HTTP to HTTPS, so the
-      # Secure cookie attribute is honored instead of being silently dropped.
       COOKIE_SECURE: "true"
       APP_BASE_URL: http://localhost:8081/api/v1
     networks:
@@ -327,25 +243,11 @@ services:
       context: ../client/legalai-frontend
       dockerfile: Dockerfile
       args:
-        # Baked into the BROWSER bundle at build time — must stay relative so
-        # requests go back to whichever host:port served the page (nginx below
-        # forwards /api/v1 to java-backend). Never a hardcoded IP: those break
-        # on every WSL/host reboot when the address changes.
         VITE_API_URL: /api/v1
     container_name: legalai-frontend
-    # No host port mapping deliberately: nginx is the single entrypoint
-    # (see nginx.conf location /). Exposing 3000 directly let a stale
-    # bookmarked http://<wsl-ip>:3000 URL bypass TLS + the reverse proxy
-    # entirely — COOKIE_SECURE dropped the auth cookie and client-side
-    # /api/v1 fetches had nothing to resolve to, hanging on the loading
-    # spinner forever. Still reachable container-to-container as `frontend:3000`.
     expose:
       - "3000"
     environment:
-      # Server-side (SSR) fetches run inside this container, not the browser —
-      # they need the internal docker DNS name, read at runtime (see
-      # src/lib/api/user-server-fn.ts), which is why this is a separate var
-      # from the build-time VITE_API_URL above.
       API_INTERNAL_URL: http://java-backend:8080/api/v1
     networks:
       - legalai-internal
@@ -358,11 +260,6 @@ services:
         limits:
           memory: 512M
 
-  # Single entrypoint for the whole stack (host port 80/443) — reverse-proxies
-  # the frontend and /api/v1 so the browser only ever talks to one origin. This
-  # is what makes the frontend's relative /api/v1 calls resolve correctly from
-  # any host/IP the stack is reached on. Port 80 redirects to 443 (self-signed
-  # cert, local/LAN dev — see infra/nginx/certs/) so COOKIE_SECURE=true works.
   nginx:
     image: nginx:1.27-alpine
     container_name: legalai-nginx
@@ -400,20 +297,11 @@ services:
       DATABASE_URL: postgresql://legalai:${POSTGRES_PASSWORD}@postgres:5432/legalai
       SEARCH_BACKEND: hybrid
       EMBEDDING_MODEL: nomic-ai/modernbert-embed-base
-      # Previously had NO auth of any kind — wide open on host port 8003, holding
-      # tenant policy documents. Now mirrors retrieval-mcp's auth.py (same shared
-      # secret/claim shape) via mcp/document_server/auth.py.
       AUTH_REQUIRED: "true"
       JWT_SECRET: ${JWT_SECRET}
-      # category_tagger/policy_profiler ("ingest LLM mode") silently fell back to
-      # keyword-only tagging without one of these — env_file above (infra/.env)
-      # already supplies GROQ_API_KEY/MISTRAL_API_KEY for reasoning-mcp; reuse it.
       GROQ_API_KEY: ${GROQ_API_KEY:-}
       MISTRAL_API_KEY: ${MISTRAL_API_KEY:-}
     volumes:
-      # Same named volume as retrieval-mcp: both load EMBEDDING_MODEL
-      # (nomic-ai/modernbert-embed-base) — sharing the cache means document-mcp
-      # doesn't re-download the ~600MB model separately.
       - hf_cache:/root/.cache/huggingface
     networks:
       - legalai-internal
@@ -425,13 +313,8 @@ services:
     deploy:
       resources:
         limits:
-          # Bumped from 1G: sentence-transformers + torch CPU (added for real
-          # embeddings, see infra/Dockerfile.document) need headroom beyond
-          # the previous keyword-fallback-only footprint.
           memory: 2G
 
-  # Centralized LLM reasoning layer (summarize, verify_citation, structured_output, …)
-  # Host 8004 → container 8003 (host 8003 is already document-mcp)
   reasoning-mcp:
     build:
       context: ../legal_ai_reasoning
@@ -440,10 +323,6 @@ services:
     ports:
       - "8004:8003"
     environment:
-      # Groq by default — the self-hosted Nemotron box (100.71.181.78:8000) is
-      # a raw Tailscale-peer single point of failure with no DNS/redundancy
-      # behind it; it was causing persistent 502s on /tools/summarize. Override
-      # LLM_PROVIDER in infra/.env (e.g. vllm_selfhosted) to switch back.
       LLM_PROVIDER: ${LLM_PROVIDER:-groq}
       GROQ_API_KEY: ${GROQ_API_KEY:-}
       MISTRAL_API_KEY: ${MISTRAL_API_KEY:-}
@@ -454,7 +333,6 @@ services:
     networks:
       - legalai-internal
     healthcheck:
-      # Liveness only — /health may be "degraded" without a provider key
       test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8003/health')\""]
       interval: 15s
       timeout: 15s
@@ -520,8 +398,6 @@ services:
         limits:
           memory: 256M
 
-  # Nightly pg_dump to a local volume, retaining 14 days. This is a floor, not a
-  # full DR story — for real production, ship BACKUP_DIR off-host (S3/GCS) too.
   postgres-backup:
     image: postgres:16-alpine
     container_name: legalai-postgres-backup

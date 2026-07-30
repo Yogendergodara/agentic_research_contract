@@ -51,7 +51,7 @@ RUN --mount=type=cache,target=/root/.cache/pip \
 # least.
 COPY research_agent /research_agent
 COPY document_core ./document_core
-COPY review_agent ./review_agent
+COPY review_agent/review_agent ./review_agent
 COPY legal_ai_platform /legal_ai_platform
 RUN --mount=type=cache,target=/root/.cache/pip \
     pip install /research_agent /legal_ai_platform -e ./document_core -e ./review_agent

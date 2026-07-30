@@ -35,7 +35,7 @@ class PlatformSettings(BaseSettings):
     document_mcp_health_timeout_seconds: float = 5.0
     legal_search_backend: str = "custom"
     # Upper bound on a single agent run. 45 s enforces the <30 s target with margin.
-    agent_timeout_seconds: float = 45.0
+    agent_timeout_seconds: float = 300.0
     platform_host: str = "0.0.0.0"
     platform_port: int = 8000
     platform_log_level: str = "INFO"
@@ -43,18 +43,18 @@ class PlatformSettings(BaseSettings):
     platform_http2: bool = False
     platform_ssl_certfile: str = ""
     platform_ssl_keyfile: str = ""
-    database_url: str = "sqlite:///./legal_ai_platform.db"
-    jwt_secret: str = "change-me-in-production"
+    database_url: str = "postgresql://legalai:legalai@127.0.0.1:5435/legalai"
+    jwt_secret: str = "legalai-dev-shared-secret-change-me-32bytes-min"
     jwt_expire_minutes: int = 60 * 24
     auth_required: bool = True
     dev_anonymous_user_id: str = "dev-anonymous"
     dev_anonymous_tenant_id: str | None = "demo-tenant"
 
     platform_session_dir: str = "memory/sessions"
-    session_store_backend: Literal["file", "postgres"] = "file"
+    session_store_backend: Literal["file", "postgres"] = "postgres"
     session_transcript_load_limit: int = 500
     session_transcript_max_turns: int = 20
-    memory_store_backend: Literal["mcp", "postgres"] = "mcp"
+    memory_store_backend: Literal["mcp", "postgres"] = "postgres"
     platform_owns_long_term_memory: bool = True
     platform_owns_session: bool = True
     session_memory_max_hits: int = 5
@@ -62,9 +62,9 @@ class PlatformSettings(BaseSettings):
 
     # Review lane: small LLM intent router on registry key "review"
     review_intent_llm_enabled: bool = True
-    review_intent_llm_timeout_seconds: float = 5.0
-    review_intent_llm_model: str | None = None
-    review_intent_llm_base_url: str | None = None
+    review_intent_llm_timeout_seconds: float = 20.0
+    review_intent_llm_model: str | None = "gemma-4-e2b"
+    review_intent_llm_base_url: str | None = "https://server3.ai.miniorange.in/gemma2b/v1"
     review_intent_fallback_mode: Literal[
         "contract_qa", "policy_compare", "scoped_check", "adhoc_test"
     ] = "policy_compare"
@@ -74,14 +74,13 @@ class PlatformSettings(BaseSettings):
     review_llm_retry_backoff_max_seconds: float = 8.0
 
     # Case 1 — ContractAgent (separate QA model from intent / review compare)
-    contract_qa_llm_model: str | None = None
-    contract_qa_llm_base_url: str | None = None
-    contract_qa_llm_timeout_seconds: float = 30.0
+    contract_qa_llm_model: str | None = "qwen3.6-27b"
+    contract_qa_llm_base_url: str | None = "https://server3.ai.miniorange.in/qwen27b/v1"
+    contract_qa_llm_timeout_seconds: float = 60.0
     contract_qa_max_contract_chars: int = 80_000
     contract_qa_history_turns: int = 10
     contract_qa_history_max_chars: int = 8_000
     contract_qa_memory_max_chars: int = 2_000
-    # Phase 2 — strict success (code default false; set true in prod/staging env)
     contract_qa_strict_success: bool = False
     review_strict_success_on_incomplete: bool = False
 
@@ -94,15 +93,12 @@ class PlatformSettings(BaseSettings):
     scoped_check_hit_text_chars: int = 4000
     scoped_check_hit_preview_chars: int = 800
     scoped_check_quote_query_chars: int = 300
-    scoped_check_min_score_ratio: float = 0.5  # 0 disables relative filter
+    scoped_check_min_score_ratio: float = 0.5
     scoped_check_min_score_abs: float = 0.05
     scoped_check_fts_fallback_enabled: bool = True
     scoped_check_history_turns: int = 5
 
-    # V1 chat — persist uploaded contract on session matter and reuse on follow-ups
-    # (no re-upload). Kill-switch: V1_SESSION_CONTRACT_REUSE_ENABLED=false
     v1_session_contract_reuse_enabled: bool = True
-    # Cap persisted extract (align with Case 1 / Java Tika practical limits)
     v1_session_contract_max_chars: int = 80_000
 
 

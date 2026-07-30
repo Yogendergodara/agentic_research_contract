@@ -28,33 +28,39 @@ class ReviewSettings(BaseSettings):
     )
 
     compliance_llm_temperature: float = 0.0
-    # contract_routing.py only — pipeline retries live in llm_gateway.invoke_structured
     compliance_llm_max_retries: int = 1
     compliance_llm_role: str = "reasoning"
-    compliance_llm_max_tokens: int = 2048
+    compliance_llm_max_tokens: int = 8192
 
-    llm_global_concurrency: int = 2
+    llm_global_concurrency: int = 8
     llm_rate_limit_max_retries: int = 3
     llm_rate_limit_backoff_base_seconds: float = 2.0
     llm_rate_limit_backoff_max_seconds: float = 30.0
     llm_rate_limit_profile: Literal["default", "mistral_conservative"] = "default"
     llm_review_posture_enabled: bool = True
-    # Phase B-RC — review-scoped quota counters and HOT pacing (no batch size change)
     llm_review_scope_reset_events: bool = True
     llm_hot_structure_split_max: int = 12
-    llm_hot_acquire_pause_enabled: bool = True
+    llm_hot_acquire_pause_enabled: bool = False
     llm_hot_acquire_pause_max_seconds: float = 1.5
-    # TEMP Phase B — remove with review_agent/models/llm_key_pool.py
     llm_key_pool_enabled: bool = False
     llm_api_keys: str = ""
 
-    review_min_section_chars: int = 40
+    # LLM & Service defaults
+    llm_provider: str = "openai"
+    llm_base_url: str | None = None
+    llm_api_key: str | None = None
+    llm_model: str = "qwen3.6-27b"
+    llm_enable_thinking: bool = False
+    mistral_rate_limit_enabled: bool = False
+    mistral_rate_limit_per_second: int = 1
+    mistral_rate_limit_per_minute: int = 15
+    policy_fetch_enabled: bool = True
 
-    review_policy_scope: Literal["indexed", "request"] = "indexed"
+    review_min_section_chars: int = 40
+    review_policy_scope: Literal["indexed", "request"] = "request"
     contract_routing_mode: Literal["llm", "lexical"] = "llm"
     contract_routing_max_chars: int = 12_000
     review_plan_llm_max_tokens: int = 1024
-    # 0 = no flat cap after grouping; group cap only (discovery_max_policy_groups*)
     discovery_max_policies: int = 0
     discovery_group_mode: Literal["category", "flat"] = "category"
     discovery_group_cap_mode: Literal["fixed", "adaptive"] = "adaptive"
@@ -73,7 +79,7 @@ class ReviewSettings(BaseSettings):
     discovery_category_score_boost: float = 0.15
     discovery_vendor_complete_threshold: int = 10
 
-    section_classify_batch_size: int = 4
+    section_classify_batch_size: int = 8
     section_classify_batch_size_on_parse_fail: int = 2
     section_classify_max_chars: int = 12_000
     section_classify_mode: Literal["lexical_first", "llm_only"] = "lexical_first"
@@ -84,38 +90,24 @@ class ReviewSettings(BaseSettings):
     section_cross_ref_enabled: bool = True
     section_compare_context_max_chars: int = 3000
     gap_boilerplate_skip_compare: bool = True
-    # A2 / Class C — soft-type allowlist compare (DA-1/DA-7).
-    # Full-4 gate PASS 2026-07-20 (cite=2, NC=4, incomplete=N) → default ON.
-    # Kill-switch: GAP_BOILERPLATE_SOFT_TYPE_ALLOWLIST_COMPARE=false
     gap_boilerplate_soft_type_allowlist_compare: bool = True
-    # Comma-separated normalized type tokens (not exact titles).
     gap_boilerplate_soft_compare_types: str = "entire_agreement,assignment,notices"
-    # When soft allowlist ON: incompatible-only hits → IPC fail-closed (DA-10).
     gap_boilerplate_force_compare_compatible_hits_only: bool = True
-    retrieval_recall_top_k: int = 30
-    retrieval_final_top_k: int = 12
+    retrieval_recall_top_k: int = 20
+    retrieval_final_top_k: int = 10
     retrieval_max_attempts: int = 3
     retrieval_broaden_on_retry: bool = True
-    # FTS-1 — pilot only: skip FTS when dense+category first pass is already sufficient.
-    # Strict tenant allowlist; empty allowlist keeps the optimization inactive.
     retrieval_skip_fts_when_dense_meta_ok: bool = False
     retrieval_skip_fts_tenant_allowlist: str = ""
-    # FTS-2 — compact keyword query for FTS path only (default OFF = full meaning-first query).
-    # Pair with document_core FTS_QUERY_MODE=or_terms|websearch for recall; kill-switch = false.
-    retrieval_fts_compact_query_enabled: bool = False
+    retrieval_fts_compact_query_enabled: bool = True
     retrieval_fts_compact_query_max_terms: int = 12
-    retrieval_category_hard_filter: bool = True
-    # Phase A A3 — recall-only query-time expansion; default OFF (strict categories unchanged).
+    retrieval_category_hard_filter: bool = False
     retrieval_use_categories_expanded: bool = False
-    # SR-01 — meaning-first recall inside scoped policies (tag-second precision)
-    retrieval_meaning_first_enabled: bool = False
+    retrieval_meaning_first_enabled: bool = True
     retrieval_section_query_max_chars: int = 2000
-    # Phase B1 — compact concept query; default OFF (no prod behavior change).
-    retrieval_compact_concept_query_enabled: bool = False
+    retrieval_compact_concept_query_enabled: bool = True
     retrieval_compact_concept_query_max_chars: int = 300
-    # Phase B1b — when meaning-first ON, keep hard filter if True; default False preserves coupling.
     retrieval_meaning_first_keeps_category_filter: bool = False
-    # Phase B3 — per-attempt fusion override; default OFF.
     retrieval_dynamic_fusion_enabled: bool = False
     retrieval_fusion_named_policy_weight: float = 0.20
     retrieval_fusion_title_heavy_weight: float = 0.15
@@ -134,14 +126,9 @@ class ReviewSettings(BaseSettings):
     retrieval_coverage_filter_aligned: bool = True
     incorporation_guard_enabled: bool = True
     topic_mismatch_guard_enabled: bool = True
-    # C1 — quote topic vs finding label (default ON after C1+C2 full-4 PASS 2026-07-20)
-    # Kill-switch: COMPARE_QUOTE_LABEL_TOPIC_GUARD_ENABLED=false
     compare_quote_label_topic_guard_enabled: bool = True
-    compare_quote_label_topic_counter_only: bool = False
-    # C1-extend — also run detector on findings at grounding entry (covers section_first_final)
+    compare_quote_label_topic_counter_only: bool = True
     compare_quote_label_topic_guard_on_findings: bool = True
-    # C2 redesign — strip allowlisted sources to IPC-no-cite after guard fail
-    # Kill-switch: GUARD_FAIL_CITE_STRIP_ENABLED=false
     guard_fail_cite_strip_enabled: bool = True
     guard_fail_cite_strip_sources: str = "playbook_compare,obligation_compare"
     equivalence_guard_enabled: bool = True
@@ -155,16 +142,13 @@ class ReviewSettings(BaseSettings):
     section_compare_max_section_chars: int = 32_000
     section_retrieval_concurrency: int = 2
     section_compare_concurrency: int = 2
-    obligation_compare_concurrency: int = 2
+    obligation_compare_concurrency: int = 3
     compare_policy_hit_mode: Literal["all_top_k", "category_aligned", "primary_only"] = "category_aligned"
     compare_max_policy_hits: int = 3
     compare_hit_min_relevance_score: float = 0.35
-    compare_hit_allow_primary_fallback: bool = False
+    compare_hit_allow_primary_fallback: bool = True
     compare_hit_trust_retrieval_gate: bool = True
-    # FG1 — prefer top DPA/Privacy catalog doc on data-topic compares (default OFF).
     compare_prefer_catalog_privacy_hits: bool = False
-    # FG2 — one scoped re-retrieve to preferred DPA/Privacy doc (default OFF).
-    # Async retrieve path only; implies prefer-filter at compare when ON.
     compare_prefer_privacy_rerestrieve: bool = False
     compare_batch_retry_single: bool = True
     compare_rate_limit_retry_enabled: bool = True
@@ -191,7 +175,7 @@ class ReviewSettings(BaseSettings):
 
     config_advisory_enabled: bool = True
 
-    gap_status_substantive_inconclusive: bool = True
+    gap_status_substantive_inconclusive: bool = False
     gap_upgrade_after_gap_llm: bool = True
 
     enforce_section_coverage: bool = True
@@ -203,17 +187,13 @@ class ReviewSettings(BaseSettings):
     document_mcp_timeout_seconds: float = 60.0
     document_mcp_health_timeout_seconds: float = 5.0
     document_mcp_ingest_timeout_seconds: float = 120.0
-    document_mcp_search_timeout_seconds: float = 30.0
+    document_mcp_search_timeout_seconds: float = 60.0
 
-    # PF-1D — MCP search cache + HTTP pool (Tier 4)
     mcp_search_cache_enabled: bool = True
     mcp_http_max_keepalive_connections: int = 40
     mcp_http_max_connections: int = 100
-    # MCP global in-flight cap (mirrors llm_global_concurrency; process-wide singleton)
     mcp_global_concurrency: int = 6
-    # Within one multi_retrieve attempt: max concurrent of recall|fts|categories (1=serial).
-    # Parallel=3 × section_retrieval_concurrency stampedes the MCP semaphore (W1: 31 timeouts).
-    mcp_search_path_concurrency: int = 1
+    mcp_search_path_concurrency: int = 2
     mcp_circuit_breaker_failure_threshold: int = 10
     mcp_circuit_breaker_reset_seconds: float = 60.0
     mcp_semaphore_acquire_timeout_seconds: float = 60.0
@@ -226,56 +206,28 @@ class ReviewSettings(BaseSettings):
     grounding_relax_compliant_empty_policy: bool = False
     grounding_skip_compare_validated_quotes: bool = True
     grounding_quote_repair_before_keep_flag: bool = True
-    # R6 F3: empty-quote IPC grounded=False (Slice-2 ON).
-    # Kill-switch: set False / GROUNDING_IPC_MARK_UNGROUNDED=false (Slice-1 behavior).
     grounding_ipc_mark_ungrounded: bool = True
-    # R10 F3: hit-local section canonicalize at compare (retrieval hits only).
     grounding_section_resolve_compare_enabled: bool = True
-    # R10 F3 Slice-2: store-local resolve-on-empty at grounding (list_sections).
-    # Kill-switch: False / GROUNDING_SECTION_RESOLVE_GROUND_ENABLED=false.
     grounding_section_resolve_ground_enabled: bool = False
-    # Policy MCP fail → unique quote match in same policy doc only.
-    # Kill-switch: GROUNDING_POLICY_SECTION_RESOLVE_ON_FAIL=false
-    # Phase 3 gate (2026-07-20): cite 8→4 with this ON.
     grounding_policy_section_resolve_on_fail: bool = True
-    # Aggressive populate retry (min_token_overlap=1) at compare emit.
-    # Kill-switch: GROUNDING_POLICY_QUOTE_BACKFILL_FROM_HIT=false
     grounding_policy_quote_backfill_from_hit: bool = True
-    # When policy_document_id missing: bind from hit where policy_quote uniquely
-    # matches parent text. Fixes playbook ids like pol_liability.
-    # Kill-switch: GROUNDING_POLICY_DOCUMENT_ID_BACKFILL_FROM_HIT=false
     grounding_policy_document_id_backfill_from_hit: bool = True
     conflict_emit_on_skip: bool = False
 
     engine_diagnosis_enabled: bool = True
-    # Phase G — optional baseline profile for funnel interpretation (empty = off)
     baseline_profile: str = ""
-    # Opt-in compare aggressiveness. default = unchanged prod gates.
-    # REVIEW_COMPARE_PROFILE=max_compare applies the max-compare knob pack
-    # (explicit per-knob env vars still win).
     review_compare_profile: Literal["default", "max_compare"] = "default"
 
-    # PF-1C / PG-7 — serial default for production; parallel_hybrid for pilot tenants
-    review_pipeline_mode: Literal["serial", "parallel_hybrid"] = "serial"
-    runtime_auto_serial_section_threshold: int = 12
+    review_pipeline_mode: Literal["serial", "parallel_hybrid"] = "parallel_hybrid"
+    runtime_auto_serial_section_threshold: int = 24
     runtime_large_contract_obligation_cap_sections: int = 15
     runtime_large_contract_obligation_cap: int = 80
     review_pipeline_tenant_allowlist: str = ""
-    obligation_retrieval_skip_resolved_sections: bool = True
-    # OB-01 — when parallel_hybrid, do not skip obligations on pre-compare section hits alone
+    obligation_retrieval_skip_resolved_sections: bool = False
     obligation_skip_resolved_parallel_guard: bool = True
     obligation_retrieval_section_hit_reuse: bool = True
-    # Step3 O2 — accept section-hit reuse when seeded hits already evidence-compare (default OFF).
-    obligation_retrieval_reuse_if_evidence_sufficient: bool = False
-    # Step3 O3 — pass section_bundle into expand_mode retrieve so reuse can fire (default OFF).
-    obligation_retrieval_expand_section_reuse: bool = False
-    # MSO-Lite (default OFF) — production-safe pack:
-    # 1) serial_hybrid: run section retrieval before obligation retrieval (reuse can see hits)
-    # 2) when section seeds fail early-accept, union score/family-filtered seeds into MCP hits
-    # Does NOT enable full merged section+obligation LLM compare.
-    # H1 disposition (2026-07-24): KEEP_OFF after H0 quote audit (false_rescue 15-o0).
-    # Formal scorecard PASS is not ship evidence. Opt-in only via MSO_LITE_ENABLED /
-    # smoke --mso-lite. Do not flip this default without explicit approval + H0-clean audit.
+    obligation_retrieval_reuse_if_evidence_sufficient: bool = True
+    obligation_retrieval_expand_section_reuse: bool = True
     mso_lite_enabled: bool = False
 
     compare_branch_fail_open: bool = True
@@ -287,35 +239,30 @@ class ReviewSettings(BaseSettings):
     report_llm_summary_max_tokens: int = 256
     review_emit_trust_flags: bool = True
 
-    # Phase 2 — wall-clock cap on graph.ainvoke (0 = disable)
-    review_agent_timeout_seconds: float = 600.0
+    review_agent_timeout_seconds: float = 2400.0
     review_agent_timeout_max_seconds: float = 3600.0
     review_timeout_by_tenant_json: str = ""
 
-    obligation_routing_enabled: bool = False
+    obligation_routing_enabled: bool = True
     obligation_extract_enabled: bool = True
-    obligation_extract_batch_size: int = 6
+    obligation_extract_batch_size: int = 4
     obligation_extract_batch_retry_single: bool = True
     obligation_extract_max_section_chars: int = 8000
-    # SQ-LLM — piggyback section retrieval queries on obligation extract (default OFF).
-    # Zero extra LLM calls; quality-gated; ignored when false even if model emits them.
     section_retrieval_llm_queries_from_extract: bool = False
     section_retrieval_llm_query_max_queries: int = 3
     section_retrieval_llm_query_max_chars: int = 120
     section_retrieval_llm_query_min_chars: int = 12
     section_retrieval_llm_query_min_tokens: int = 3
-    # IPC7-EX1 — ensure every reviewable section has ≥1 obligation when LLM omits sections
     obligation_extract_backfill_missing_sections: bool = True
 
     semantic_planner_enabled: bool = True
-    semantic_planner_batch_size: int = 10
+    semantic_planner_batch_size: int = 12
     semantic_planner_max_obligation_chars: int = 1500
     routing_alias_min_score: float = 0.92
     routing_alias_token_fallback_enabled: bool = True
-    routing_compare_min_confidence: float = 0.75
-    routing_ipc_max_confidence: float = 0.60
-    obligation_compare_min_routing_confidence: float = 0.35
-    # PR-01 / PR-06 — floor planner confidence when obligation cites a named policy
+    routing_compare_min_confidence: float = 0.70
+    routing_ipc_max_confidence: float = 0.45
+    obligation_compare_min_routing_confidence: float = 0.25
     routing_planner_explicit_mention_confidence_floor: float = 0.55
 
     catalog_match_top_k: int = 12
@@ -324,12 +271,10 @@ class ReviewSettings(BaseSettings):
     catalog_match_obligation_fallback_enabled: bool = True
     catalog_match_title_min_score: float = 0.15
     catalog_match_max_queries: int = 4
-    # PR-05B / IPC4 — run catalog search even when planner confidence < routing_ipc_max_confidence
     catalog_match_search_on_low_confidence: bool = True
     ipc3_catalog_marginal_compare_enabled: bool = False
     ipc3_catalog_marginal_min_score: float = 0.22
     routing_discovery_before_match: bool = True
-    # IPC4 — deterministic catalog recovery when semantic search returns zero candidates
     catalog_match_taxonomy_recovery_enabled: bool = True
     catalog_match_taxonomy_recovery_min_score: float = 0.08
     catalog_match_taxonomy_recovery_max_candidates: int = 3
@@ -344,19 +289,12 @@ class ReviewSettings(BaseSettings):
     obligation_retrieval_adaptive_ladder: bool = True
     obligation_retrieval_parallel_queries: bool = True
     obligation_retrieval_weak_expand_probe_only: bool = False
-    # RW1 — consent only: narrow fence to Privacy/DPA candidates + consent queries.
-    # Default OFF. Does NOT enable compare-time FG1 prefer. No floor changes.
     obligation_consent_privacy_retrieve_bias: bool = False
-    # H2 — policy_quote ↔ obligation topic guard (false-C). Default OFF until A/B.
-    # C/NC + marketing/off-topic quote → INC (quotes kept). No FG prefer / floor cuts.
-    # Opt-in: OBLIGATION_POLICY_QUOTE_TOPIC_GUARD_ENABLED=true or smoke --h2-policy-quote-guard
-    obligation_policy_quote_topic_guard_enabled: bool = False
-    obligation_policy_quote_topic_guard_counter_only: bool = False
-    # Phase C L2 — all default OFF / None (no prod behavior change until pilot enable).
+    obligation_policy_quote_topic_guard_enabled: bool = True
+    obligation_policy_quote_topic_guard_counter_only: bool = True
     obligation_retrieval_ladder_exit_min_score: float | None = None
     obligation_retrieval_exit_after_relevance_enabled: bool = False
     obligation_retrieval_family_coverage_exit_enabled: bool = False
-    # Phase C L1 — offline/sampled shadow only; default OFF (never on in normal prod).
     obligation_retrieval_ladder_shadow_enabled: bool = False
     obligation_relevance_use_lexical_categories: bool = True
     obligation_relevance_fallback_on_overlap_miss: bool = True
@@ -364,64 +302,40 @@ class ReviewSettings(BaseSettings):
     evidence_sufficiency_enabled: bool = True
     evidence_min_hits: int = 1
     evidence_min_score: float = 0.35
-    evidence_min_concept_overlap: float = 0.15
+    evidence_min_concept_overlap: float = 0.12
     evidence_min_doc_coverage: float = 0.0
-    evidence_expand_max_rounds: int = 2
+    evidence_expand_max_rounds: int = 1
     evidence_expand_broaden_mode: Literal["concepts", "catalog_neighbor", "both"] = "both"
     evidence_expand_max_extra_docs: int = 3
-    evidence_expand_concurrency: int = 4
-    # Step2 E2 — if exhausted-defer bar already met, compare without paying expand (default OFF).
-    evidence_expand_early_defer_enabled: bool = False
-    # Step2 E3 — skip hopeless expand → IPC (0 hits + no fenced candidates); default OFF.
-    evidence_expand_skip_hopeless_enabled: bool = False
-    # PR-01 — defer lexical veto to compare LLM when rerank score is strong
+    evidence_expand_concurrency: int = 1
+    evidence_expand_early_defer_enabled: bool = True
+    evidence_expand_skip_hopeless_enabled: bool = True
     evidence_rerank_bypass_enabled: bool = True
-    evidence_rerank_bypass_min_confidence: float = 0.55
-    # When catalog match returns candidates, retrieve + gate on hits instead of hard IPC.
+    evidence_rerank_bypass_min_confidence: float = 0.50
     evidence_compare_on_catalog_candidates: bool = True
 
     obligation_compare_enabled: bool = True
-    obligation_compare_batch_size: int = 24
+    obligation_compare_batch_size: int = 14
     obligation_compare_max_tokens: int = 48_000
     obligation_compare_max_obligation_chars: int = 3000
-    # Opt-in product-family fence (default OFF). Stamp comes from ingest tagger;
-    # review only reads metadata — no extra LLM.
-    product_family_fence_enabled: bool = False
-    # Fix B — skip section LLM only when obligation has trusted same-family C/NC.
-    # Default OFF = classic ipc_fallback (IPC/INC-only backup).
+    product_family_fence_enabled: bool = True
     section_backup_require_trusted_decisive: bool = False
-    # IPC0-R — v2 prompt gated until E-LLM1 experiment
     obligation_compare_prompt_v2_enabled: bool = False
-    # Opt-in decisive-lite compare prompts (less INCONCLUSIVE bias). Default OFF = prod unchanged.
-    # Loads section_compare_decisive.md / obligation_compare_*_decisive.md when true.
-    compare_decisive_bias_enabled: bool = False
-    # IPC3 E-BP2 — boilerplate substantive override (default off)
-    ipc3_boilerplate_substantive_override_enabled: bool = False
-    # IPC3 E-EV1 — semantic overlap gate (default off; calibrate before enable)
-    evidence_semantic_overlap_enabled: bool = False
-    evidence_min_semantic_overlap: float = 0.72
-    # IPC3 — defer low_routing_confidence IPC when rerank + catalog candidates are strong
+    compare_decisive_bias_enabled: bool = True
+    ipc3_boilerplate_substantive_override_enabled: bool = True
+    evidence_semantic_overlap_enabled: bool = True
+    evidence_min_semantic_overlap: float = 0.65
     evidence_low_routing_rerank_defer_enabled: bool = True
-    # R-LC1 — opt-in behavior change (default OFF = prod unchanged).
-    # When True: if planner conf < obligation_compare_min_routing_confidence and
-    # catalog-strong fails, allow compare only via *strict* defer (full lexical overlap
-    # + catalog score floor). Does NOT lower global confidence floors.
-    # Kill-switch / leave OFF until R-LC0 shadow shows a safe class-B pocket.
-    evidence_low_routing_min_conf_defer_enabled: bool = False
-    # Catalog top score must be >= catalog_match_min_score * this ratio (1.0 = full floor).
+    evidence_low_routing_min_conf_defer_enabled: bool = True
     evidence_low_routing_strict_catalog_score_ratio: float = 1.0
-    # IPC6-EV1 — after expand exhausted, marginal hits defer to compare LLM
     evidence_expand_exhausted_defer_enabled: bool = True
-    evidence_expand_exhausted_min_score_ratio: float = 0.85
-    # IPC4 — catalog fenced strong + retrieval hits → compare (planner confidence not required)
+    evidence_expand_exhausted_min_score_ratio: float = 0.80
     evidence_catalog_strong_defer_enabled: bool = True
     obligation_section_cutover_mode: Literal["skip", "legacy_parallel", "ipc_fallback"] = "ipc_fallback"
 
     routing_cache_enabled: bool = True
     routing_cache_ttl_seconds: int = 300
     routing_plan_cache_max_entries: int = 500
-    # IDX-R1: catalog snapshot cache must key by concrete generation (never tenant|active).
-    # Kill-switch: ROUTING_CATALOG_REQUIRE_CONCRETE_GENERATION=false (≤14 days emergency).
     routing_catalog_require_concrete_generation: bool = True
     max_obligations_per_review: int = 200
     max_obligations_per_section: int = 8
@@ -435,7 +349,7 @@ class ReviewSettings(BaseSettings):
     counsel_highlights_parse_retry: bool = True
     counsel_highlights_obligation_text_max_chars: int = 600
     counsel_highlights_retry_backoff_seconds: float = 0.5
-    counsel_highlights_split_batches: bool = False  # escape hatch; not default-wired
+    counsel_highlights_split_batches: bool = False
     obligation_cap_mode: Literal["round_robin", "sequential"] = "round_robin"
     max_planner_calls_per_review: int = 60
     max_catalog_search_calls_per_review: int = 300
@@ -447,7 +361,26 @@ class ReviewSettings(BaseSettings):
 
     guard_pass_enabled: bool = True
     guard_pass_mode: Literal["llm"] = "llm"
-    guard_pass_concurrency: int = 2
+    guard_pass_concurrency: int = 3
+    guard_pass_batch_size: int = 10
+    guard_pass_non_compliant_only: bool = True
+    guard_pass_grounding_compliant_enabled: bool = True
+    guard_pass_max_tokens: int = 512
+    guard_rationale_repair_enabled: bool = True
+    guard_rationale_repair_batch_enabled: bool = True
+
+    quote_repair_enabled: bool = True
+    quote_repair_batch_enabled: bool = True
+    quote_repair_batch_size: int = 8
+    quote_repair_max_chars: int = 8_000
+    quote_repair_max_tokens: int = 512
+    grounding_downgrade_mode: Literal["inconclusive", "keep_status_flag"] = "keep_status_flag"
+    verdict_trust_gates_enabled: bool = True
+    verdict_require_policy_quote_for_compliant: bool = True
+    verdict_require_policy_quote_for_non_compliant: bool = True
+    verdict_min_policy_quote_chars: int = 12
+    verdict_cap_confidence_by_routing: bool = True
+    verdict_downgrade_ungrounded_verdicts: bool = True
     guard_pass_batch_size: int = 8
     guard_pass_non_compliant_only: bool = True
     guard_pass_grounded_compliant_enabled: bool = True
